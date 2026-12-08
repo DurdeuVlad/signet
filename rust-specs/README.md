@@ -22,4 +22,4 @@ Start with the [system contract](00-system-contract.md), which defines workspace
 | 14 | [Installation and updates](14-installation.md) | [14](../checklists/14-installation.md) |
 | 15 | [Private identities and PDF form filling](15-identity.md) | New user requirement |
 
-**Known gates:** no Rust implementation, Rust/eToken integration or independent PDF-reader proof exists yet; the live Python signature's revocation-enabled validation failed. TSA entitlement, XML/encryption formats, provider renewal integration and crate suitability must be established through the specified tests. Do not treat a complete design document as evidence of implemented functionality or recipient acceptance.
+**Known gates:** the Rust CLI is only a foundation; no Rust signing, Rust/eToken integration or independent PDF-reader proof exists yet. The live Python signature's revocation-enabled validation failed. TSA entitlement, XML/encryption formats, provider renewal integration and crate suitability must be established through the specified tests. Do not treat a complete design document as evidence of implemented functionality or recipient acceptance.

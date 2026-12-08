@@ -1,0 +1,48 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release tag, version and notes
+        shell: pwsh
+        run: ./scripts/prepare-release.ps1
+      - name: Test and build Windows CLI
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = & target/x86_64-pc-windows-msvc/release/signet.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne "signet $($env:GITHUB_REF_NAME.Substring(1))") { throw 'Binary version mismatch' }
+          & target/x86_64-pc-windows-msvc/release/signet.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/signet.exe dist/signet.exe
+          Compress-Archive -Path dist/signet.exe -DestinationPath "dist/signet-$env:GITHUB_REF_NAME-windows-x86_64.zip"
+          $hash = (Get-FileHash "dist/signet-$env:GITHUB_REF_NAME-windows-x86_64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  signet-$env:GITHUB_REF_NAME-windows-x86_64.zip" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create $env:GITHUB_REF_NAME "dist/signet-$env:GITHUB_REF_NAME-windows-x86_64.zip" dist/SHA256SUMS.txt --verify-tag --draft --title "Signet $env:GITHUB_REF_NAME" --notes-file release-notes.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit $env:GITHUB_REF_NAME --draft=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

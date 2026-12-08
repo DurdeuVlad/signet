@@ -1,6 +1,6 @@
 # 14 — Rust installation, updates and compatibility
 
-Status: **specified; no Rust package, installer or release exists**. Checklist [14](../checklists/14-installation.md); shared [contract](00-system-contract.md), [CLI](10-cli-audit.md), [token](08-certificates.md).
+Status: **installation and migration remain specified, not implemented**. A Rust CLI foundation and Windows release workflow are being introduced separately; they do not implement installation, signing or migration. Checklist [14](../checklists/14-installation.md); shared [contract](00-system-contract.md), [CLI](10-cli-audit.md), [token](08-certificates.md).
 
 ## Objective and compatibility
 

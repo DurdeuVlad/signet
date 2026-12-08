@@ -2,3 +2,5 @@ __pycache__/
 *.py[cod]
 target/
 .env
+release-notes.txt
+!Cargo.lock
