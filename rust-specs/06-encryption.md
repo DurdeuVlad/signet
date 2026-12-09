@@ -1,6 +1,6 @@
 # 06 — Certificate-based file encryption and decryption
 
-Status: **specified; DigiSigner envelope and suitable encryption key unverified**. Checklist [06](../checklists/06-encryption.md); shared [contract](00-system-contract.md), trust [01](01-pdf-verification.md), token discovery [08](08-certificates.md).
+Status: **specified; DigiSigner-compatible envelope unsupported pending exact wire-format evidence; user token encryption key unknown**. Evidence: [encryption envelope evidence](../docs/encryption-envelope-evidence.md). Checklist [06](../checklists/06-encryption.md); shared [contract](00-system-contract.md), trust [01](01-pdf-verification.md), token discovery [08](08-certificates.md).
 
 ## Objective and scope
 
