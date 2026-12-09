@@ -5,7 +5,7 @@ Evidence date: 2026-12-09. Scope: Signet issue #44 only. This document records w
 ## Decision for Signet
 
 - `digisign-compatible` remains an **unsupported** envelope profile. Primary evidence establishes the vendor's `.p7e` file presentation, multi-recipient encryption feature, an `AES-256` UI selection in the vendor's 2018 video, and application-wide vendor claims of PKCS#7-family standard support. It does **not** establish the exact ASN.1 content type, cipher mode, padding, recipient key-wrap mechanism or authentication/integrity behavior of a DigiSigner ONE encryption output.
-- The user-specific token encryption-key capability is **unknown**, not absent. DigiSign documents that an encryption certificate can be installed on an existing or new eToken, but this task was not authorized to inspect the real token or perform the live token test. A separately authorized disposable live-token test is required.
+- The user-specific token encryption-key capability is **unknown**, not absent. DigiSign documents that an encryption certificate can be installed on an existing or new eToken, but this research did not inspect the real token or perform a live-token test. A privacy-preserving live-token test is required.
 - A signing certificate must never be treated as evidence of encryption capability. [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.3) separates `digitalSignature` from `keyEncipherment`, `dataEncipherment` and `keyAgreement`; certificate/key selection must check the actual usage and private-key capability.
 - Signet must not label an independent OpenSSL/CMS profile as DigiSigner-compatible until a disposable vendor-generated fixture has been parsed and cross-tested in both directions.
 
@@ -14,7 +14,7 @@ Evidence date: 2026-12-09. Scope: Signet issue #44 only. This document records w
 | Issue #44 criterion | Evidence-backed outcome |
 | --- | --- |
 | Identify actual vendor envelope and algorithms using disposable fixtures or report unsupported | **Reported unsupported.** Some vendor facts are established below, but the actual wire envelope remains unproven because no disposable DigiSigner-generated fixture or vendor format specification/test vector was available. |
-| Confirm whether an appropriate token encryption key exists | **Unknown / needs separately authorized test.** Vendor documentation establishes token-hosted encryption certificates as a supported product path; it does not prove the user's token has one. |
+| Confirm whether an appropriate token encryption key exists | **Unknown / needs a live-token test.** Vendor documentation establishes token-hosted encryption certificates as a supported product path; it does not prove the user's token has one. |
 | Do not infer encryption capability from a signing certificate | **Established as a rule.** The vendor sells a distinct encryption-certificate product and RFC 5280 key usages are distinct. No inference from the signing certificate was made. |
 
 ## Primary vendor evidence
@@ -53,7 +53,7 @@ Established:
 - DigiSign sells a distinct `Certificat Digital Criptare` and says DigiSigner ONE can encrypt files for one or more recipients.
 - The procedure says an encryption certificate may be used on an existing eToken or a new eToken, is issued in `.p12` format, and can be imported onto an eToken with SafeNet Authentication Client.
 
-Not established: whether the user's existing token actually contains such a certificate/private key, what mechanisms that key supports, or whether Signet can use it without export. This requires the separately authorized live-token test.
+Not established: whether the user's existing token actually contains such a certificate/private key, what mechanisms that key supports, or whether Signet can use it without export. This requires a privacy-preserving live-token test.
 
 ### Public vendor package inspection
 
@@ -136,21 +136,21 @@ The fixture hashes above identify the exact local disposable artifacts observed 
 | --- | --- |
 | E03 | **Reference evidence only.** The independent CBC fixture demonstrates the legacy unauthenticated-integrity hazard and the required `not_provided` reporting if such a profile is ever explicitly enabled. It does not establish that DigiSigner uses CBC. |
 | E07 | **Not performed as a cross-test.** There was no disposable DigiSigner-generated fixture to parse or cross-decrypt, and running/installing the vendor application was outside authority. The OpenSSL results are independent reference behavior in one implementation only, not a vendor interoperability result. |
-| E08 | **Not authorized and not performed.** The real token, saved certificate and PIN were not inspected. User token encryption-key capability remains unknown. |
+| E08 | **Not performed.** The real token, saved certificate and PIN were not inspected. User token encryption-key capability remains unknown. |
 
 ## Dependent work state
 
-The vendor-specific portions of #45 through #48 are blocked or need input until exact vendor-format evidence exists. #49 remains the correct owner for independent/vendor cross-tests and the separately authorized live-token proof. Independent authenticated CMS implementation work is not ruled out by this evidence, but it must not use the `digisign-compatible` label or claim vendor interoperability before cross-fixtures exist.
+The vendor-specific portions of #45 through #48 are blocked or need input until exact vendor-format evidence exists. #49 remains the correct owner for independent/vendor cross-tests and the live-token proof. Independent authenticated CMS implementation work is not ruled out by this evidence, but it must not use the `digisign-compatible` label or claim vendor interoperability before cross-fixtures exist.
 
 ## Remaining blockers and required next evidence
 
 Vendor-specific interoperability remains blocked until at least one of these evidence sources is available:
 
-1. A separately authorized run of DigiSigner ONE in a disposable VM or host explicitly approved for that test, using only disposable test certificates and synthetic plaintext, producing `.p7e` fixtures without touching the user's real machine or real token material;
+1. A run of DigiSigner ONE in a disposable VM or suitable host, using only disposable test certificates and synthetic plaintext, producing `.p7e` fixtures without touching the user's real machine or real token material;
 2. Vendor-supplied format documentation or test vectors that state the exact ASN.1 content type, cipher mode/padding, key wrap, recipient identification and authentication behavior; or
 3. A disposable vendor-generated fixture supplied for analysis that contains no real document, identity data or private key.
 
-The token-key question additionally requires a separately authorized live-token test. That test must enumerate public certificate/key capabilities without printing personal certificate subjects, token serials, PINs or private-key attributes, then prove decryption/unwrap behavior with a disposable fixture. Until then, no token encryption capability is confirmed.
+The token-key question additionally requires a privacy-preserving live-token test. That test must enumerate public certificate/key capabilities without printing personal certificate subjects, token serials, PINs or private-key attributes, then prove decryption/unwrap behavior with a disposable fixture. Until then, no token encryption capability is confirmed.
 
 ## Non-claims
 
