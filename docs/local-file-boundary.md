@@ -7,9 +7,9 @@ Audience: maintainers reviewing or reusing the boundary in later inspection and 
 
 `open_read_only` accepts a Windows absolute drive-letter path to one ordinary local file and returns a read-only file handle. It does not read file contents. The CLI command `signet inspect-path PATH` exposes this as a diagnostic boundary and reports only the classification and reason, never file data.
 
-The boundary fails closed rather than falling back to a race-prone path open. `supported` means only that the tested open sequence produced a handle whose metadata is consistent with an ordinary non-reparse, non-device, non-offline local file. It is not a trust, integrity, privacy, or availability guarantee for the file contents.
+The boundary fails closed rather than falling back to a race-prone path open. `success` means only that the tested open sequence produced a handle whose metadata is consistent with an ordinary non-reparse, non-device, non-offline local file. It is not a trust, integrity, privacy, or availability guarantee for the file contents.
 
-The diagnostic CLI emits key/value lines with `operation`, `status`, and either `access`/`contents-read` or `reason`. Exit codes are 0 for supported, 2 for invalid input, 3 for a blocked path, and 6 for unsupported host or filesystem behavior. This is a narrow human diagnostic surface, not yet the versioned JSON result envelope planned for the full system contract.
+The diagnostic CLI uses the versioned human and JSON envelope in [CLI results and exit codes](cli-results.md). For this boundary, malformed input exits 2, a blocked path exits 3, and unsupported host or filesystem behavior is reported as an operational `failed` outcome with exit 6. Successful inspection uses `status=success`, `access=read-only` and `contents_read=false`; success is only the boundary classification, not trust, integrity, privacy or availability of contents.
 
 ## Accepted input shape
 
