@@ -8,6 +8,7 @@ use std::{
 
 use signet::{
     file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
+    identity::{self, CatalogError},
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
@@ -17,12 +18,14 @@ const FILE_HASH_WARNINGS: &[&str] = &[
     "physical-locality-and-os-network-unverified",
     "pdf-validation-not-performed",
 ];
+const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
 
 enum Invocation {
     Help,
     Version,
     InspectPath(PathBuf),
     FileHash(PathBuf),
+    IdentityList,
 }
 
 fn main() -> ExitCode {
@@ -37,6 +40,7 @@ fn main() -> ExitCode {
             ),
             Invocation::InspectPath(path) => inspect_path(path, json),
             Invocation::FileHash(path) => hash_path(path, json),
+            Invocation::IdentityList => identity_list(json),
         },
         Err((result, json)) => emit(result, json),
     }
@@ -104,6 +108,12 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             json,
         ));
     }
+    if positional.len() == 2
+        && first == Some(OsStr::new("identity"))
+        && positional[1].as_os_str() == OsStr::new("list")
+    {
+        return Ok((Invocation::IdentityList, json));
+    }
     Err(invalid(operation))
 }
 
@@ -133,6 +143,18 @@ fn hash_path(path: PathBuf, json: bool) -> ExitCode {
     emit(result, json)
 }
 
+fn identity_list(json: bool) -> ExitCode {
+    let result = match identity::catalog_dir().and_then(|dir| identity::list(&dir)) {
+        Ok(entries) => ResultEnvelope::success(
+            "identity-list",
+            ResultData::IdentityList(entries),
+            IDENTITY_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("identity-list", catalog_error(error)),
+    };
+    emit(result, json)
+}
+
 fn hash_error(error: HashError) -> SemanticError {
     let (kind, message) = match error {
         HashError::Open(error) => return boundary_error(error),
@@ -144,6 +166,24 @@ fn hash_error(error: HashError) -> SemanticError {
         _ => (ErrorKind::IoFailure, "Input hashing failed."),
     };
     SemanticError::new(kind, error.reason(), message)
+}
+
+fn catalog_error(error: CatalogError) -> SemanticError {
+    let (kind, message) = match error {
+        CatalogError::LocationUnavailable => (
+            ErrorKind::OperationalFailure,
+            "Identity catalog location unavailable.",
+        ),
+        CatalogError::Unavailable => (
+            ErrorKind::OperationalFailure,
+            "Identity catalog unavailable.",
+        ),
+        CatalogError::Io => (
+            ErrorKind::IoFailure,
+            "Identity catalog input or output failed.",
+        ),
+    };
+    SemanticError::new(kind, error.code(), message)
 }
 
 fn boundary_error(error: BoundaryError) -> SemanticError {

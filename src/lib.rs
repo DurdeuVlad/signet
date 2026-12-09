@@ -1,3 +1,4 @@
 pub mod file_hash;
+pub mod identity;
 pub mod local_boundary;
 pub mod result;

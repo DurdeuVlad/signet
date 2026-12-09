@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     env, fs, io,
     io::{BufRead, Write},
-    os::windows::io::AsRawHandle,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     ptr,
@@ -605,4 +605,117 @@ fn file_hash_fails_closed_while_a_writer_or_writable_mapping_exists() {
         drop(input);
         assert!(hash(&file).status.success(), "{mode} cleanup failed");
     }
+}
+
+fn identity_list(path: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command
+        .args(["identity", "list"])
+        .env("SIGNET_TEST_CATALOG_DIR", path);
+    if json {
+        command.arg("--json");
+    }
+    command.output().unwrap()
+}
+
+fn write_catalog(directory: &Path, contents: &str) {
+    fs::write(directory.join("identity-catalog.json"), contents).unwrap();
+}
+
+#[test]
+fn identity_list_returns_only_names_and_ids_without_unlocking_vault() {
+    let fixture = new_fixture("identity-list");
+    write_catalog(
+        &fixture,
+        concat!(
+            r#"{"schema_version":"signet.identity-catalog.v1","identities":["#,
+            r#"{"id":"id:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Personal"},"#,
+            r#"{"id":"id:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"Business"}]}"#,
+        ),
+    );
+    let vault = fixture.join("identity-vault.bin");
+    fs::write(&vault, b"synthetic locked vault marker").unwrap();
+    let _vault_guard = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&vault)
+        .unwrap();
+
+    let human = identity_list(&fixture, false);
+    let machine = identity_list(&fixture, true);
+    assert_eq!(human.status.code(), Some(0));
+    assert_eq!(machine.status.code(), Some(0));
+    let human_text = String::from_utf8(human.stdout).unwrap();
+    assert!(human_text.contains("identity.1.name=Personal"));
+    assert!(human_text.contains("identity.2.name=Business"));
+    assert!(human_text.contains("warning=catalog-hints-not-authorization"));
+
+    let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    let entries = json["data"]["identities"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["id"], "id:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(entries[0]["name"], "Personal");
+    assert_eq!(entries[1]["name"], "Business");
+    for entry in entries {
+        let keys: Vec<&str> = entry
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["id", "name"]);
+    }
+    let output = String::from_utf8_lossy(&machine.stdout);
+    assert!(!output.contains("token"));
+    assert!(!output.contains("pin"));
+    assert!(!output.contains("synthetic locked vault marker"));
+    drop(_vault_guard);
+    assert_eq!(fs::read(&vault).unwrap(), b"synthetic locked vault marker");
+}
+
+#[test]
+fn inconsistent_catalog_fails_closed_without_path_or_details() {
+    let cases = [
+        ("schema", r#"{"schema_version":"other","identities":[]}"#),
+        (
+            "duplicate-name",
+            r#"{"schema_version":"signet.identity-catalog.v1","identities":[{"id":"id:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Personal"},{"id":"id:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"PERSONAL"}]}"#,
+        ),
+        (
+            "duplicate-id",
+            r#"{"schema_version":"signet.identity-catalog.v1","identities":[{"id":"id:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Personal"},{"id":"id:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Business"}]}"#,
+        ),
+        (
+            "secret-field",
+            r#"{"schema_version":"signet.identity-catalog.v1","identities":[],"pin":"0000"}"#,
+        ),
+    ];
+    for (name, contents) in cases {
+        let fixture = new_fixture(name);
+        write_catalog(&fixture, contents);
+        let output = identity_list(&fixture, false);
+        assert_eq!(output.status.code(), Some(6));
+        let text = stderr(&output);
+        assert!(text.contains("catalog-unavailable"));
+        assert!(!text.contains(&fixture.display().to_string()));
+        assert!(!text.contains("0000"));
+    }
+}
+
+#[test]
+fn catalog_path_junction_fails_closed() {
+    let fixture = new_fixture("catalog-junction");
+    let real = fixture.join("real");
+    fs::create_dir(&real).unwrap();
+    write_catalog(
+        &real,
+        r#"{"schema_version":"signet.identity-catalog.v1","identities":[]}"#,
+    );
+    let link = fixture.join("link");
+    make_junction(&real, &link);
+
+    let output = identity_list(&link, false);
+    assert_eq!(output.status.code(), Some(6));
+    assert!(stderr(&output).contains("catalog-unavailable"));
 }
