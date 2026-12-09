@@ -342,3 +342,54 @@ fn nt_open(root: &File, name: &[u16], access: u32) -> io::Result<File> {
     }
     Ok(unsafe { File::from_raw_handle(handle) })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ErrorClass, validate_volume_mapping};
+
+    fn mappings(entries: &[&str]) -> Vec<u16> {
+        entries
+            .iter()
+            .flat_map(|entry| entry.encode_utf16().chain([0]))
+            .chain([0])
+            .collect()
+    }
+
+    #[test]
+    fn local_harddisk_mapping_is_accepted() {
+        let mapping = mappings(&[r"\Device\HarddiskVolume4"]);
+        let target = validate_volume_mapping(&mapping).unwrap();
+        assert_eq!(
+            String::from_utf16(&target).unwrap(),
+            r"\Device\HarddiskVolume4"
+        );
+    }
+
+    #[test]
+    fn network_and_hostile_unicode_mappings_fail_closed() {
+        for mapping in [
+            r"\Device\LanmanRedirector\;W:0\127.0.0.1\share",
+            r"\Device\HarddiskVolumé999",
+            r"\Device\HarddiskVolume１２",
+        ] {
+            let error = validate_volume_mapping(&mappings(&[mapping])).unwrap_err();
+            assert_eq!(error.class, ErrorClass::Blocked);
+            assert_eq!(error.reason, "non-local-volume");
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_malformed_volume_mappings_are_unsupported() {
+        let ambiguous = mappings(&[r"\Device\HarddiskVolume4", r"\Device\HarddiskVolume5"]);
+        let error = validate_volume_mapping(&ambiguous).unwrap_err();
+        assert_eq!(error.reason, "volume-mapping-ambiguous");
+
+        let empty = mappings(&[]);
+        let error = validate_volume_mapping(&empty).unwrap_err();
+        assert_eq!(error.reason, "volume-mapping-unavailable");
+
+        let malformed = [0xDC00u16, 0];
+        let error = validate_volume_mapping(&malformed).unwrap_err();
+        assert_eq!(error.reason, "volume-mapping-unavailable");
+    }
+}
