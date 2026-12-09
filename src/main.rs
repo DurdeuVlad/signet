@@ -1,90 +1,181 @@
-use std::{env, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    io::Write,
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use signet::{
     file_hash::{HashError, MAX_INPUT_BYTES, hash_bounded},
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
+    result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
+
+const INSPECT_WARNINGS: &[&str] = &["physical-locality-and-os-network-unverified"];
+const FILE_HASH_WARNINGS: &[&str] = &[
+    "physical-locality-and-os-network-unverified",
+    "pdf-validation-not-performed",
+];
+
+enum Invocation {
+    Help,
+    Version,
+    InspectPath(PathBuf),
+    FileHash(PathBuf),
+}
 
 fn main() -> ExitCode {
     let mut args = env::args_os();
     let _program = args.next();
-    match (args.next(), args.next(), args.next(), args.next()) {
-        (None, None, None, None) => {
-            println!("Signet: local signing toolkit (foundation only). Use --help for details.");
-            ExitCode::SUCCESS
-        }
-        (Some(arg), None, None, None) if arg == "--version" || arg == "-V" => {
-            println!("signet {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        (Some(arg), None, None, None) if arg == "--help" || arg == "-h" => {
-            println!(
-                "Signet {}\n\nUsage: signet [--help | --version]\n       signet inspect-path PATH\n       signet file hash PATH\n\ninspect-path opens a file read-only without reading its contents. file hash reports SHA-256 and byte length for at most 64 MiB of ordinary file bytes; it is not PDF validation. Physical locality and OS-managed network activity are not verified. Signing and identity features are not implemented yet.",
-                env!("CARGO_PKG_VERSION")
-            );
-            ExitCode::SUCCESS
-        }
-        (Some(command), Some(path), None, None) if command == "inspect-path" => {
-            inspect_path(PathBuf::from(path))
-        }
-        (Some(file), Some(hash), Some(path), None) if file == "file" && hash == "hash" => {
-            hash_path(PathBuf::from(path))
-        }
-        _ => {
-            eprintln!("Unknown arguments. Use --help for usage.");
-            ExitCode::FAILURE
-        }
+    match parse_args(args.collect()) {
+        Ok((invocation, json)) => match invocation {
+            Invocation::Help => emit(ResultEnvelope::success("help", ResultData::Help, &[]), json),
+            Invocation::Version => emit(
+                ResultEnvelope::success("version", ResultData::Version, &[]),
+                json,
+            ),
+            Invocation::InspectPath(path) => inspect_path(path, json),
+            Invocation::FileHash(path) => hash_path(path, json),
+        },
+        Err((result, json)) => emit(result, json),
     }
 }
 
-fn inspect_path(path: PathBuf) -> ExitCode {
-    match open_read_only(&path) {
+fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope, bool)> {
+    let json_count = args
+        .iter()
+        .filter(|arg| arg.as_os_str() == OsStr::new("--json"))
+        .count();
+    let json = json_count > 0;
+    let invalid = |operation: &'static str| {
+        (
+            ResultEnvelope::failure(
+                operation,
+                SemanticError::new(
+                    ErrorKind::InvalidInput,
+                    "invalid-arguments",
+                    "Unsupported command line.",
+                ),
+            ),
+            json,
+        )
+    };
+    if json_count > 1 {
+        return Err(invalid("cli"));
+    }
+
+    let positional: Vec<OsString> = args
+        .into_iter()
+        .filter(|arg| arg.as_os_str() != OsStr::new("--json"))
+        .collect();
+    let first = positional.first().map(|arg| arg.as_os_str());
+    let inspect = first == Some(OsStr::new("inspect-path"));
+    let file = first == Some(OsStr::new("file"));
+    let operation = if inspect {
+        "inspect-path"
+    } else if file {
+        "file-hash"
+    } else {
+        "cli"
+    };
+    let one = positional.len() == 1;
+    if positional.is_empty()
+        || (one && (first == Some(OsStr::new("--help")) || first == Some(OsStr::new("-h"))))
+    {
+        return Ok((Invocation::Help, json));
+    }
+    if one && (first == Some(OsStr::new("--version")) || first == Some(OsStr::new("-V"))) {
+        return Ok((Invocation::Version, json));
+    }
+    if positional.len() == 2 && inspect && !positional[1].to_string_lossy().starts_with('-') {
+        return Ok((
+            Invocation::InspectPath(PathBuf::from(positional[1].as_os_str())),
+            json,
+        ));
+    }
+    if positional.len() == 3
+        && file
+        && positional[1].as_os_str() == OsStr::new("hash")
+        && !positional[2].to_string_lossy().starts_with('-')
+    {
+        return Ok((
+            Invocation::FileHash(PathBuf::from(positional[2].as_os_str())),
+            json,
+        ));
+    }
+    Err(invalid(operation))
+}
+
+fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match open_read_only(&path) {
         Ok(_file) => {
-            println!(
-                "operation=inspect-path\nstatus=supported\naccess=read-only\ncontents-read=false\nwarning=physical-locality-and-os-network-unverified"
-            );
-            ExitCode::SUCCESS
+            ResultEnvelope::success("inspect-path", ResultData::InspectPath, INSPECT_WARNINGS)
         }
-        Err(error) => boundary_failure("inspect-path", error),
-    }
+        Err(error) => ResultEnvelope::failure("inspect-path", boundary_error(error)),
+    };
+    emit(result, json)
 }
 
-fn hash_path(path: PathBuf) -> ExitCode {
-    let mut file = match open_read_only(&path) {
-        Ok(file) => file,
-        Err(error) => return boundary_failure("file-hash", error),
+fn hash_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match open_read_only(&path) {
+        Ok(mut file) => match hash_bounded(&mut file, MAX_INPUT_BYTES) {
+            Ok(fingerprint) => {
+                let byte_length = fingerprint.byte_length;
+                ResultEnvelope::success(
+                    "file-hash",
+                    ResultData::FileHash {
+                        sha256: fingerprint.sha256,
+                        byte_length,
+                        limit_bytes: MAX_INPUT_BYTES,
+                    },
+                    FILE_HASH_WARNINGS,
+                )
+            }
+            Err(error) => ResultEnvelope::failure("file-hash", hash_error(error)),
+        },
+        Err(error) => ResultEnvelope::failure("file-hash", boundary_error(error)),
     };
-    match hash_bounded(&mut file, MAX_INPUT_BYTES) {
-        Ok(fingerprint) => {
-            println!(
-                "operation=file-hash\nstatus=success\nsha256={}\nbyte-length={}\nlimit-bytes={}\npdf-validation=not-performed\nwarning=physical-locality-and-os-network-unverified",
-                fingerprint.sha256, fingerprint.byte_length, MAX_INPUT_BYTES
-            );
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            let (status, code) = match error {
-                HashError::InputTooLarge => ("invalid", 2),
-                _ => ("failed", 6),
-            };
-            eprintln!(
-                "operation=file-hash\nstatus={status}\nreason={}",
-                error.reason()
-            );
-            ExitCode::from(code)
-        }
-    }
+    emit(result, json)
 }
 
-fn boundary_failure(operation: &str, error: BoundaryError) -> ExitCode {
-    let (status, code) = match error.class {
-        ErrorClass::Invalid => ("invalid", 2),
-        ErrorClass::Blocked => ("blocked", 3),
-        ErrorClass::Unsupported => ("unsupported", 6),
+fn hash_error(error: HashError) -> SemanticError {
+    let (kind, message) = match error {
+        HashError::InputTooLarge => (
+            ErrorKind::InvalidInput,
+            "Input exceeds the 64 MiB size limit.",
+        ),
+        HashError::InputChanged => (ErrorKind::IoFailure, "Input changed while reading."),
+        _ => (ErrorKind::IoFailure, "Input hashing failed."),
     };
-    eprintln!(
-        "operation={operation}\nstatus={status}\nreason={}",
-        error.reason
-    );
-    ExitCode::from(code)
+    SemanticError::new(kind, error.reason(), message)
+}
+
+fn boundary_error(error: BoundaryError) -> SemanticError {
+    let (kind, message) = match error.class {
+        ErrorClass::Invalid => (ErrorKind::InvalidInput, "Invalid input path."),
+        ErrorClass::Blocked => (ErrorKind::OperationBlocked, "Path blocked."),
+        ErrorClass::Unsupported => (ErrorKind::OperationalFailure, "Inspection unsupported."),
+    };
+    SemanticError::new(kind, error.reason, message)
+}
+
+fn emit(result: ResultEnvelope, json: bool) -> ExitCode {
+    let text = if json {
+        result.render_json()
+    } else {
+        result.render_human()
+    };
+    let stdout = json || result.status() == Status::Success;
+    let written = if stdout {
+        writeln!(std::io::stdout().lock(), "{text}")
+    } else {
+        writeln!(std::io::stderr().lock(), "{text}")
+    };
+    if written.is_ok() {
+        return ExitCode::from(result.exit_code());
+    }
+    let diagnostic = ResultEnvelope::failure("cli", SemanticError::canonical(ErrorKind::IoFailure));
+    let _ = writeln!(std::io::stderr().lock(), "{}", diagnostic.render_human());
+    ExitCode::from(6)
 }

@@ -23,7 +23,7 @@ impl HashError {
             Self::MetadataUnavailable => "metadata-unavailable",
             Self::ReadFailed => "input-read-failed",
             Self::SeekFailed => "input-seek-failed",
-            Self::InputTooLarge => "input-exceeds-64-mib",
+            Self::InputTooLarge => "input-exceeds-size-limit",
             Self::InputChanged => "input-changed-while-reading",
         }
     }

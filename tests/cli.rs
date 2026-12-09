@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 use std::{
+    collections::HashMap,
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -33,20 +34,37 @@ fn new_fixture(name: &str) -> PathBuf {
     panic!("could not allocate a unique test fixture");
 }
 
+fn inspect_mode(path: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command.arg("inspect-path");
+    if json {
+        command.arg("--json");
+    }
+    command.arg(path).output().unwrap()
+}
+
 fn inspect(path: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_signet"))
-        .args(["inspect-path"])
-        .arg(path)
-        .output()
-        .unwrap()
+    inspect_mode(path, false)
+}
+
+fn key_values(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+fn hash_mode(path: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command.args(["file", "hash"]);
+    if json {
+        command.arg("--json");
+    }
+    command.arg(path).output().unwrap()
 }
 
 fn hash(path: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_signet"))
-        .args(["file", "hash"])
-        .arg(path)
-        .output()
-        .unwrap()
+    hash_mode(path, false)
 }
 
 fn make_junction(target: &Path, link: &Path) {
@@ -85,15 +103,15 @@ fn help_and_version_are_honest() {
     let help = Command::new(exe).arg("--help").output().unwrap();
     assert!(help.status.success());
     let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(help_text.contains("operation=help"));
     assert!(help_text.contains("not implemented"));
-    assert!(help_text.contains("file hash PATH"));
+    assert!(help_text.contains("file hash [--json] PATH"));
     assert!(help_text.contains("not PDF validation"));
     let version = Command::new(exe).arg("--version").output().unwrap();
     assert!(version.status.success());
-    assert_eq!(
-        String::from_utf8(version.stdout).unwrap().trim(),
-        format!("signet {}", env!("CARGO_PKG_VERSION"))
-    );
+    let version_text = String::from_utf8(version.stdout).unwrap();
+    assert!(version_text.contains("operation=version"));
+    assert!(version_text.contains(&format!("version={}", env!("CARGO_PKG_VERSION"))));
 }
 
 #[test]
@@ -112,10 +130,95 @@ fn ordinary_local_file_is_supported_without_content_output() {
     let output = inspect(&file);
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("status=supported"));
-    assert!(stdout.contains("contents-read=false"));
+    assert!(stdout.contains("status=success"));
+    assert!(stdout.contains("contents_read=false"));
     assert!(stdout.contains("warning=physical-locality-and-os-network-unverified"));
     assert!(!stdout.contains("synthetic secret marker"));
+}
+
+#[test]
+fn human_and_json_success_are_equivalent_and_write_nothing() {
+    let fixture = new_fixture("result-success");
+    let file = fixture.join("unicode-文件 name.txt");
+    fs::write(&file, b"synthetic secret marker").unwrap();
+
+    let human = inspect_mode(&file, false);
+    let machine = inspect_mode(&file, true);
+    assert_eq!(human.status.code(), Some(0));
+    assert_eq!(machine.status.code(), Some(0));
+    assert!(human.stderr.is_empty());
+    assert!(machine.stderr.is_empty());
+
+    let text = String::from_utf8(human.stdout).unwrap();
+    let fields = key_values(&text);
+    let json = String::from_utf8(machine.stdout).unwrap();
+    assert_eq!(
+        json,
+        concat!(
+            "{\"schema_version\":\"1.0\",\"operation\":\"inspect-path\",\"status\":\"success\",",
+            "\"data\":{\"access\":\"read-only\",\"contents_read\":false},",
+            "\"warnings\":[\"physical-locality-and-os-network-unverified\"],\"error\":null}\n"
+        )
+    );
+    assert_eq!(fields["schema_version"], "1.0");
+    assert_eq!(fields["operation"], "inspect-path");
+    assert_eq!(fields["status"], "success");
+    assert_eq!(fields["access"], "read-only");
+    assert_eq!(fields["contents_read"], "false");
+    assert_eq!(
+        fields["warning"],
+        "physical-locality-and-os-network-unverified"
+    );
+    assert!(!text.contains("synthetic secret marker"));
+    assert_eq!(fs::read(&file).unwrap(), b"synthetic secret marker");
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
+}
+
+#[test]
+fn human_and_json_invalid_input_are_equivalent() {
+    let path = Path::new("C:relative.txt");
+    let human = inspect_mode(path, false);
+    let machine = inspect_mode(path, true);
+    assert_eq!(human.status.code(), Some(2));
+    assert_eq!(machine.status.code(), Some(2));
+    assert!(human.stdout.is_empty());
+    assert!(machine.stderr.is_empty());
+
+    let fields = key_values(&stderr(&human));
+    let json = String::from_utf8(machine.stdout).unwrap();
+    assert_eq!(
+        json,
+        concat!(
+            "{\"schema_version\":\"1.0\",\"operation\":\"inspect-path\",\"status\":\"invalid\",",
+            "\"data\":{},\"warnings\":[],\"error\":{\"code\":\"absolute-drive-path-required\",",
+            "\"message\":\"Invalid input path.\",\"retryable\":false}}\n"
+        )
+    );
+    assert_eq!(fields["schema_version"], "1.0");
+    assert_eq!(fields["operation"], "inspect-path");
+    assert_eq!(fields["status"], "invalid");
+    assert_eq!(fields["reason"], "absolute-drive-path-required");
+    assert_eq!(fields["retryable"], "false");
+}
+
+#[test]
+fn unimplemented_verify_is_rejected_instead_of_simulated() {
+    let output = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["verify", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stderr.is_empty());
+    let json = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        json,
+        concat!(
+            "{\"schema_version\":\"1.0\",\"operation\":\"cli\",\"status\":\"invalid\",",
+            "\"data\":{},\"warnings\":[],\"error\":{\"code\":\"invalid-arguments\",",
+            "\"message\":\"Unsupported command line.\",\"retryable\":false}}\n"
+        )
+    );
+    assert!(!json.contains("invalid-signature"));
 }
 
 #[test]
@@ -324,10 +427,20 @@ fn file_hash_reports_exact_digests_for_empty_and_unicode_named_files() {
         assert!(text.contains("operation=file-hash"));
         assert!(text.contains("status=success"));
         assert!(text.contains(&format!("sha256={digest}")));
-        assert!(text.contains(&format!("byte-length={}", contents.len())));
-        assert!(text.contains("limit-bytes=67108864"));
-        assert!(text.contains("pdf-validation=not-performed"));
+        assert!(text.contains(&format!("byte_length={}", contents.len())));
+        assert!(text.contains("limit_bytes=67108864"));
+        assert!(text.contains("warning=pdf-validation-not-performed"));
         assert!(!text.contains("synthetic secret marker"));
+
+        let machine = hash_mode(&file, true);
+        assert!(machine.status.success());
+        assert!(machine.stderr.is_empty());
+        let json = stdout(&machine);
+        assert!(json.contains("\"operation\":\"file-hash\""));
+        assert!(json.contains(&format!("\"sha256\":\"{digest}\"")));
+        assert!(json.contains(&format!("\"byte_length\":{}", contents.len())));
+        assert!(json.contains("\"limit_bytes\":67108864"));
+        assert!(json.contains("pdf-validation-not-performed"));
         assert_eq!(fs::read(&file).unwrap(), contents);
     }
 }
@@ -383,7 +496,7 @@ fn file_hash_enforces_the_exact_64_mib_boundary() {
     let output = hash(&file);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stdout(&output);
-    assert!(text.contains("byte-length=67108864"));
+    assert!(text.contains("byte_length=67108864"));
     assert!(
         text.contains("sha256=3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351")
     );
@@ -396,7 +509,7 @@ fn file_hash_enforces_the_exact_64_mib_boundary() {
         .unwrap();
     let output = hash(&file);
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("input-exceeds-64-mib"));
+    assert!(stderr(&output).contains("input-exceeds-size-limit"));
     assert_eq!(fs::metadata(&file).unwrap().len(), MAX_INPUT_BYTES + 1);
     assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
 }
