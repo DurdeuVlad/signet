@@ -4,7 +4,12 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
 };
+
+use signet::local_boundary::open_read_only;
 
 fn fixture_candidate(name: &str, attempt: u32) -> PathBuf {
     env::temp_dir().join(format!(
@@ -133,4 +138,150 @@ fn junction_is_blocked_before_the_redirected_file_opens() {
     let output = inspect(&link.join("file.txt"));
     assert_eq!(output.status.code(), Some(3));
     assert!(stderr(&output).contains("reparse-point"));
+}
+
+#[test]
+fn directory_is_blocked_instead_of_accepted_as_a_file() {
+    let fixture = new_fixture("directory");
+    let output = inspect(&fixture);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stderr(&output).contains("not-a-file"));
+}
+
+fn flip_directory(link: &Path, first: &Path, second: &Path, first_hidden: &mut bool) -> bool {
+    let (hide, show) = if *first_hidden {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    if fs::rename(link, hide).is_err() {
+        return false;
+    }
+    if fs::rename(show, link).is_err() {
+        let _ = fs::rename(hide, link);
+        return false;
+    }
+    *first_hidden = !*first_hidden;
+    true
+}
+
+#[test]
+fn junction_substitution_never_opens_the_redirected_file() {
+    let fixture = new_fixture("race");
+    let real = fixture.join("real");
+    let bad = fixture.join("bad");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(&bad).unwrap();
+    fs::write(real.join("file.txt"), b"x").unwrap();
+    fs::write(bad.join("file.txt"), b"xx").unwrap();
+    let link = fixture.join("link");
+    make_junction(&bad, &link);
+    let junction = fixture.join("junction");
+    fs::rename(&link, &junction).unwrap();
+    fs::rename(&real, &link).unwrap();
+    let probe = link.join("file.txt");
+
+    let stop = AtomicBool::new(false);
+    let (counts, swaps) = thread::scope(|scope| {
+        let mutator = scope.spawn(|| {
+            let mut first_hidden = true;
+            let mut swaps = 0usize;
+            while !stop.load(Ordering::Relaxed) {
+                if flip_directory(&link, &real, &junction, &mut first_hidden) {
+                    swaps += 1;
+                }
+            }
+            swaps
+        });
+        let mut counts = [0usize; 6];
+        for _ in 0..1000 {
+            match open_read_only(&probe) {
+                Ok(file) => {
+                    counts[0] += 1;
+                    match file.metadata() {
+                        Ok(metadata) if metadata.len() == 1 => {}
+                        Ok(_) => counts[5] += 1,
+                        Err(_) => counts[4] += 1,
+                    }
+                }
+                Err(error) if error.reason == "reparse-point" => counts[1] += 1,
+                Err(error) if error.reason == "path-not-found" => counts[2] += 1,
+                Err(error) if error.reason == "sharing-violation" => counts[3] += 1,
+                Err(_) => counts[4] += 1,
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        (counts, mutator.join().unwrap())
+    });
+    let [
+        successes,
+        reparse_blocks,
+        missing,
+        sharing,
+        other_failures,
+        wrong_files,
+    ] = counts;
+    eprintln!(
+        "race outcomes: correct={successes} reparse={reparse_blocks} missing={missing} sharing={sharing} other={other_failures} wrong={wrong_files} swaps={swaps}"
+    );
+    assert_eq!(wrong_files, 0);
+    assert_eq!(other_failures, 0);
+    assert!(successes > 0, "directory state was not observed");
+    assert!(reparse_blocks > 0, "junction state was not observed");
+    assert!(swaps > 0, "no completed directory/junction substitution");
+}
+
+#[test]
+fn cli_probe_during_substitution_never_supports_the_redirected_path() {
+    let fixture = new_fixture("cli-race");
+    let real = fixture.join("real");
+    let bad = fixture.join("bad");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(&bad).unwrap();
+    fs::write(real.join("file.txt"), b"x").unwrap();
+    let link = fixture.join("link");
+    make_junction(&bad, &link);
+    let junction = fixture.join("junction");
+    fs::rename(&link, &junction).unwrap();
+    fs::rename(&real, &link).unwrap();
+    let probe = link.join("file.txt");
+    let stop = AtomicBool::new(false);
+
+    let (counts, swaps) = thread::scope(|scope| {
+        let mutator = scope.spawn(|| {
+            let mut first_hidden = true;
+            let mut swaps = 0usize;
+            while !stop.load(Ordering::Relaxed) {
+                if flip_directory(&link, &real, &junction, &mut first_hidden) {
+                    swaps += 1;
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            swaps
+        });
+        let mut counts = [0usize; 5];
+        for _ in 0..40 {
+            let output = Command::new(env!("CARGO_BIN_EXE_signet"))
+                .args(["inspect-path"])
+                .arg(&probe)
+                .output();
+            match output {
+                Ok(output) if output.status.success() => counts[0] += 1,
+                Ok(output) if stderr(&output).contains("reparse-point") => counts[1] += 1,
+                Ok(output) if stderr(&output).contains("path-not-found") => counts[2] += 1,
+                Ok(output) if stderr(&output).contains("sharing-violation") => counts[3] += 1,
+                _ => counts[4] += 1,
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        (counts, mutator.join().unwrap())
+    });
+    let [successes, reparse_blocks, missing, sharing, other_failures] = counts;
+    eprintln!(
+        "cli race outcomes: correct={successes} reparse={reparse_blocks} missing={missing} sharing={sharing} other={other_failures} swaps={swaps}"
+    );
+    assert_eq!(other_failures, 0);
+    assert!(successes > 0, "CLI did not observe the directory state");
+    assert!(reparse_blocks > 0, "CLI did not observe the junction state");
+    assert!(swaps > 0, "no completed directory/junction substitution");
 }

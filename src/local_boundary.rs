@@ -33,10 +33,10 @@ use windows_sys::{
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_VIRTUAL, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_NO_RECALL as WIN32_OPEN_NO_RECALL,
             FILE_FLAG_OPEN_REPARSE_POINT as WIN32_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_EXISTING,
-            QueryDosDeviceW, SYNCHRONIZE,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW, SYNCHRONIZE,
         },
-        System::IO::IO_STATUS_BLOCK,
+        System::{IO::IO_STATUS_BLOCK, SystemServices::FILE_SUPPORTS_REPARSE_POINTS},
     },
 };
 
@@ -99,6 +99,7 @@ pub fn open_read_only(path: &Path) -> Result<File, BoundaryError> {
     let (drive, components) = parse_path(path)?;
     let target = local_volume_target(drive)?;
     let mut current = open_volume_root(&target).map_err(|_| unsupported("volume-open-failed"))?;
+    validate_volume(&current)?;
 
     for (index, component) in components.iter().enumerate() {
         let final_component = index + 1 == components.len();
@@ -256,6 +257,29 @@ fn open_volume_root(target: &[u16]) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
+fn validate_volume(file: &File) -> Result<(), BoundaryError> {
+    let mut flags = 0u32;
+    let success = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut flags,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if success == 0 {
+        return Err(unsupported("filesystem-info-unavailable"));
+    }
+    if flags & FILE_SUPPORTS_REPARSE_POINTS == 0 {
+        return Err(unsupported("filesystem-unsupported"));
+    }
+    Ok(())
+}
+
 fn validate_handle(file: &File, directory: bool) -> Result<(), BoundaryError> {
     let metadata = file
         .metadata()
@@ -317,4 +341,55 @@ fn nt_open(root: &File, name: &[u16], access: u32) -> io::Result<File> {
         return Err(io::Error::from_raw_os_error(error as i32));
     }
     Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ErrorClass, validate_volume_mapping};
+
+    fn mappings(entries: &[&str]) -> Vec<u16> {
+        entries
+            .iter()
+            .flat_map(|entry| entry.encode_utf16().chain([0]))
+            .chain([0])
+            .collect()
+    }
+
+    #[test]
+    fn local_harddisk_mapping_is_accepted() {
+        let mapping = mappings(&[r"\Device\HarddiskVolume4"]);
+        let target = validate_volume_mapping(&mapping).unwrap();
+        assert_eq!(
+            String::from_utf16(&target).unwrap(),
+            r"\Device\HarddiskVolume4"
+        );
+    }
+
+    #[test]
+    fn network_and_hostile_unicode_mappings_fail_closed() {
+        for mapping in [
+            r"\Device\LanmanRedirector\;W:0\127.0.0.1\share",
+            r"\Device\HarddiskVolumé999",
+            r"\Device\HarddiskVolume１２",
+        ] {
+            let error = validate_volume_mapping(&mappings(&[mapping])).unwrap_err();
+            assert_eq!(error.class, ErrorClass::Blocked);
+            assert_eq!(error.reason, "non-local-volume");
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_malformed_volume_mappings_are_unsupported() {
+        let ambiguous = mappings(&[r"\Device\HarddiskVolume4", r"\Device\HarddiskVolume5"]);
+        let error = validate_volume_mapping(&ambiguous).unwrap_err();
+        assert_eq!(error.reason, "volume-mapping-ambiguous");
+
+        let empty = mappings(&[]);
+        let error = validate_volume_mapping(&empty).unwrap_err();
+        assert_eq!(error.reason, "volume-mapping-unavailable");
+
+        let malformed = [0xDC00u16, 0];
+        let error = validate_volume_mapping(&malformed).unwrap_err();
+        assert_eq!(error.reason, "volume-mapping-unavailable");
+    }
 }
