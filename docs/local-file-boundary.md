@@ -18,7 +18,7 @@ Only paths with an ASCII drive-letter prefix such as `C:\dir\file.txt` are candi
 - relative and drive-relative paths;
 - UNC paths in either slash direction;
 - `\\?\` and `\\.\` device or verbatim namespaces;
-- parent traversal and non-normal path components;
+- parent traversal and non-normal path components after Rust path parsing; semantically redundant current-dir components may already have been normalized away;
 - an empty final path or a path ending at the drive root;
 - names containing control characters, path separators, or Win32-ambiguous characters;
 - names ending in a space or dot, alternate-stream syntax, and reserved DOS device names.
