@@ -87,6 +87,7 @@ fn ordinary_local_file_is_supported_without_content_output() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("status=supported"));
     assert!(stdout.contains("contents-read=false"));
+    assert!(stdout.contains("warning=physical-locality-and-os-network-unverified"));
     assert!(!stdout.contains("synthetic secret marker"));
 }
 

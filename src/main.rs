@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         }
         (Some(arg), None, None) if arg == "--help" || arg == "-h" => {
             println!(
-                "Signet {}\n\nUsage: signet [--help | --version]\n       signet inspect-path PATH\n\ninspect-path opens an ordinary local file read-only without reading its contents. Signing and identity features are not implemented yet.",
+                "Signet {}\n\nUsage: signet [--help | --version]\n       signet inspect-path PATH\n\ninspect-path opens a file read-only without reading its contents. Physical locality and OS-managed network activity are not verified. Signing and identity features are not implemented yet.",
                 env!("CARGO_PKG_VERSION")
             );
             ExitCode::SUCCESS
@@ -35,7 +35,7 @@ fn inspect_path(path: PathBuf) -> ExitCode {
     match open_read_only(&path) {
         Ok(_file) => {
             println!(
-                "operation=inspect-path\nstatus=supported\naccess=read-only\ncontents-read=false"
+                "operation=inspect-path\nstatus=supported\naccess=read-only\ncontents-read=false\nwarning=physical-locality-and-os-network-unverified"
             );
             ExitCode::SUCCESS
         }
