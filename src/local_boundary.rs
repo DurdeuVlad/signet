@@ -95,6 +95,14 @@ impl Drop for ExposedPlaceholders {
 }
 
 pub fn open_read_only(path: &Path) -> Result<File, BoundaryError> {
+    open_with_final_share(path, SHARE_MODE)
+}
+
+pub fn open_read_only_excluding_writers(path: &Path) -> Result<File, BoundaryError> {
+    open_with_final_share(path, FILE_SHARE_READ)
+}
+
+fn open_with_final_share(path: &Path, final_share: u32) -> Result<File, BoundaryError> {
     let _placeholders = ExposedPlaceholders::new()?;
     let (drive, components) = parse_path(path)?;
     let target = local_volume_target(drive)?;
@@ -108,7 +116,12 @@ pub fn open_read_only(path: &Path) -> Result<File, BoundaryError> {
         } else {
             DIRECTORY_ACCESS
         };
-        let next = nt_open(&current, component, access)
+        let share = if final_component {
+            final_share
+        } else {
+            SHARE_MODE
+        };
+        let next = nt_open(&current, component, access, share)
             .map_err(|error| classify_open_error(error.raw_os_error()))?;
         validate_handle(&next, !final_component)?;
         current = next;
@@ -311,7 +324,7 @@ fn validate_handle(file: &File, directory: bool) -> Result<(), BoundaryError> {
     Ok(())
 }
 
-fn nt_open(root: &File, name: &[u16], access: u32) -> io::Result<File> {
+fn nt_open(root: &File, name: &[u16], access: u32, share: u32) -> io::Result<File> {
     let object_name = UNICODE_STRING {
         Length: (name.len() * 2) as u16,
         MaximumLength: (name.len() * 2) as u16,
@@ -332,7 +345,7 @@ fn nt_open(root: &File, name: &[u16], access: u32) -> io::Result<File> {
             access,
             &attributes,
             &mut status_block,
-            SHARE_MODE,
+            share,
             OPEN_OPTIONS,
         )
     };

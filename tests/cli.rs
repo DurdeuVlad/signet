@@ -3,16 +3,21 @@
 use std::{
     collections::HashMap,
     env, fs, io,
+    io::{Read, Write},
+    os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, Command, Output, Stdio},
+    ptr,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
 
-use signet::{
-    file_hash::{HashError, MAX_INPUT_BYTES, hash_bounded},
-    local_boundary::open_read_only,
+use signet::file_hash::{MAX_INPUT_BYTES, hash_bounded};
+use signet::local_boundary::{open_read_only, open_read_only_excluding_writers};
+use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE},
 };
 
 fn fixture_candidate(name: &str, attempt: u32) -> PathBuf {
@@ -442,6 +447,9 @@ fn file_hash_reports_exact_digests_for_empty_and_unicode_named_files() {
         assert!(json.contains("\"limit_bytes\":67108864"));
         assert!(json.contains("pdf-validation-not-performed"));
         assert_eq!(fs::read(&file).unwrap(), contents);
+        let mut input = fs::File::open(&file).unwrap();
+        let _ = input.read_exact(&mut [0]);
+        assert_eq!(hash_bounded(&input).unwrap().sha256, digest);
     }
 }
 
@@ -466,10 +474,9 @@ fn file_hash_rejects_an_unreadable_input() {
     let fixture = new_fixture("hash-unreadable");
     let file = fixture.join("deny-read.bin");
     fs::write(&file, b"synthetic").unwrap();
-    let user = env::var("USERNAME").unwrap();
     let deny = Command::new("icacls")
         .arg(&file)
-        .args(["/deny", &format!("{user}:R")])
+        .args(["/deny", "*S-1-1-0:R"])
         .status()
         .unwrap();
     assert!(deny.success());
@@ -477,7 +484,7 @@ fn file_hash_rejects_an_unreadable_input() {
     let output = hash(&file);
     let restore = Command::new("icacls")
         .arg(&file)
-        .args(["/remove:d", &user])
+        .args(["/remove:d", "*S-1-1-0"])
         .status()
         .unwrap();
     assert!(restore.success());
@@ -509,63 +516,98 @@ fn file_hash_enforces_the_exact_64_mib_boundary() {
         .unwrap();
     let output = hash(&file);
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("input-exceeds-size-limit"));
+    assert!(stderr(&output).contains("input-exceeds-64-mib"));
     assert_eq!(fs::metadata(&file).unwrap().len(), MAX_INPUT_BYTES + 1);
     assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
 }
 
 #[test]
-fn file_hash_fails_when_the_input_size_changes_while_reading() {
-    let fixture = new_fixture("hash-resize");
-    let file = fixture.join("resized.bin");
-    let limit = 8 * 1024 * 1024;
-    fs::File::create(&file).unwrap();
-
-    for resized_length in [limit, 0] {
-        let mut detected = false;
-        for _ in 0..3 {
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&file)
-                .unwrap()
-                .set_len(limit - 1)
-                .unwrap();
-            let mut input = open_read_only(&file).unwrap();
-            let result = thread::scope(|scope| {
-                let writer = scope.spawn(|| {
-                    thread::sleep(Duration::from_millis(1));
-                    fs::OpenOptions::new()
-                        .write(true)
-                        .open(&file)
-                        .unwrap()
-                        .set_len(resized_length)
-                        .unwrap();
-                });
-                let result = hash_bounded(&mut input, limit);
-                writer.join().unwrap();
-                result
-            });
-            detected = matches!(result, Err(HashError::InputChanged));
-            if detected {
-                break;
-            }
+fn writer_child() {
+    let Ok(mode) = env::var("SIGNET_WRITER_CHILD") else {
+        return;
+    };
+    let path = PathBuf::from(env::var("SIGNET_WRITER_PATH").unwrap());
+    let mut file = Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap(),
+    );
+    if mode == "mapping" {
+        let section = unsafe {
+            CreateFileMappingW(
+                file.as_ref().unwrap().as_raw_handle(),
+                ptr::null(),
+                PAGE_READWRITE,
+                0,
+                4096,
+                ptr::null(),
+            )
+        };
+        assert_ne!(section, ptr::null_mut());
+        let view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 4096) };
+        assert!(!view.Value.is_null());
+        unsafe {
+            *view.Value.cast::<u8>() = b'm';
+            assert_ne!(CloseHandle(section), 0);
         }
-        assert!(detected, "size change to {resized_length} was not observed");
+        drop(file.take());
+    } else {
+        assert_eq!(mode, "handle");
+    }
+    println!("signet-writer-ready");
+    io::stdout().flush().unwrap();
+    let mut done = String::new();
+    io::stdin().read_line(&mut done).unwrap();
+}
+
+struct WriterProcess(Child);
+
+impl Drop for WriterProcess {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
     }
 }
 
-#[test]
-fn file_hash_starts_at_the_beginning_after_a_prior_read() {
-    let fixture = new_fixture("hash-rewind");
-    let file = fixture.join("abc.bin");
-    fs::write(&file, b"abc").unwrap();
-    let mut input = open_read_only(&file).unwrap();
-    std::io::Read::read_exact(&mut input, &mut [0u8; 1]).unwrap();
+fn writer_process(file: &Path, mode: &str) -> WriterProcess {
+    let mut child = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "writer_child", "--nocapture"])
+        .env("SIGNET_WRITER_CHILD", mode)
+        .env("SIGNET_WRITER_PATH", file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut seen = Vec::new();
+    while !seen
+        .windows(b"signet-writer-ready".len())
+        .any(|window| window == b"signet-writer-ready")
+    {
+        let mut byte = [0];
+        assert_eq!(child.stdout.as_mut().unwrap().read(&mut byte).unwrap(), 1);
+        seen.push(byte[0]);
+    }
+    WriterProcess(child)
+}
 
-    let fingerprint = hash_bounded(&mut input, MAX_INPUT_BYTES).unwrap();
-    assert_eq!(fingerprint.byte_length, 3);
-    assert_eq!(
-        fingerprint.sha256,
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
+#[test]
+fn file_hash_fails_closed_while_a_writer_or_writable_mapping_exists() {
+    let fixture = new_fixture("hash-writer-exclusion");
+    for mode in ["handle", "mapping"] {
+        let file = fixture.join(format!("{mode}.bin"));
+        fs::write(&file, vec![b'x'; 4096]).unwrap();
+        {
+            let _writer = writer_process(&file, mode);
+            assert!(fs::File::open(&file).is_ok(), "{mode} read control failed");
+            let output = hash(&file);
+            assert_eq!(output.status.code(), Some(3), "{mode}: {}", stderr(&output));
+            assert!(stderr(&output).contains("sharing-violation"));
+        }
+        let input = open_read_only_excluding_writers(&file).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&file).is_err());
+        drop(input);
+        assert!(hash(&file).status.success(), "{mode} cleanup failed");
+    }
 }
