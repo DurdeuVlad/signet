@@ -1,55 +1,123 @@
-use std::{env, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    io::Write,
+    path::PathBuf,
+    process::ExitCode,
+};
 
-use signet::local_boundary::{ErrorClass, open_read_only};
+use signet::{
+    local_boundary::{BoundaryError, ErrorClass, open_read_only},
+    result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
+};
+
+const INSPECT_WARNINGS: &[&str] = &["physical-locality-and-os-network-unverified"];
+
+enum Invocation {
+    Help,
+    Version,
+    InspectPath(PathBuf),
+}
 
 fn main() -> ExitCode {
     let mut args = env::args_os();
     let _program = args.next();
-    match (args.next(), args.next(), args.next()) {
-        (None, None, None) => {
-            println!("Signet: local signing toolkit (foundation only). Use --help for details.");
-            ExitCode::SUCCESS
-        }
-        (Some(arg), None, None) if arg == "--version" || arg == "-V" => {
-            println!("signet {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        (Some(arg), None, None) if arg == "--help" || arg == "-h" => {
-            println!(
-                "Signet {}\n\nUsage: signet [--help | --version]\n       signet inspect-path PATH\n\ninspect-path opens a file read-only without reading its contents. Physical locality and OS-managed network activity are not verified. Signing and identity features are not implemented yet.",
-                env!("CARGO_PKG_VERSION")
-            );
-            ExitCode::SUCCESS
-        }
-        (Some(command), Some(path), None) if command == "inspect-path" => {
-            inspect_path(PathBuf::from(path))
-        }
-        _ => {
-            eprintln!("Unknown arguments. Use --help for usage.");
-            ExitCode::FAILURE
-        }
+    match parse_args(args.collect()) {
+        Ok((invocation, json)) => match invocation {
+            Invocation::Help => emit(ResultEnvelope::success("help", ResultData::Help, &[]), json),
+            Invocation::Version => emit(
+                ResultEnvelope::success("version", ResultData::Version, &[]),
+                json,
+            ),
+            Invocation::InspectPath(path) => inspect_path(path, json),
+        },
+        Err((result, json)) => emit(result, json),
     }
 }
 
-fn inspect_path(path: PathBuf) -> ExitCode {
-    match open_read_only(&path) {
-        Ok(_file) => {
-            println!(
-                "operation=inspect-path\nstatus=supported\naccess=read-only\ncontents-read=false\nwarning=physical-locality-and-os-network-unverified"
-            );
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            let (status, code) = match error.class {
-                ErrorClass::Invalid => ("invalid", 2),
-                ErrorClass::Blocked => ("blocked", 3),
-                ErrorClass::Unsupported => ("unsupported", 6),
-            };
-            eprintln!(
-                "operation=inspect-path\nstatus={status}\nreason={}",
-                error.reason
-            );
-            ExitCode::from(code)
-        }
+fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope, bool)> {
+    let json_count = args
+        .iter()
+        .filter(|arg| arg.as_os_str() == OsStr::new("--json"))
+        .count();
+    let json = json_count > 0;
+    let invalid = |operation: &'static str| {
+        (
+            ResultEnvelope::failure(
+                operation,
+                SemanticError::new(
+                    ErrorKind::InvalidInput,
+                    "invalid-arguments",
+                    "Unsupported command line.",
+                ),
+            ),
+            json,
+        )
+    };
+    if json_count > 1 {
+        return Err(invalid("cli"));
     }
+
+    let positional: Vec<OsString> = args
+        .into_iter()
+        .filter(|arg| arg.as_os_str() != OsStr::new("--json"))
+        .collect();
+    let first = positional.first().map(|arg| arg.as_os_str());
+    let inspect = first == Some(OsStr::new("inspect-path"));
+    let operation = if inspect { "inspect-path" } else { "cli" };
+    let one = positional.len() == 1;
+    if positional.is_empty()
+        || (one && (first == Some(OsStr::new("--help")) || first == Some(OsStr::new("-h"))))
+    {
+        return Ok((Invocation::Help, json));
+    }
+    if one && (first == Some(OsStr::new("--version")) || first == Some(OsStr::new("-V"))) {
+        return Ok((Invocation::Version, json));
+    }
+    if positional.len() == 2 && inspect && !positional[1].to_string_lossy().starts_with('-') {
+        return Ok((
+            Invocation::InspectPath(PathBuf::from(positional[1].as_os_str())),
+            json,
+        ));
+    }
+    Err(invalid(operation))
+}
+
+fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match open_read_only(&path) {
+        Ok(_file) => {
+            ResultEnvelope::success("inspect-path", ResultData::InspectPath, INSPECT_WARNINGS)
+        }
+        Err(error) => ResultEnvelope::failure("inspect-path", boundary_error(error)),
+    };
+    emit(result, json)
+}
+
+fn boundary_error(error: BoundaryError) -> SemanticError {
+    let (kind, message) = match error.class {
+        ErrorClass::Invalid => (ErrorKind::InvalidInput, "Invalid input path."),
+        ErrorClass::Blocked => (ErrorKind::OperationBlocked, "Path blocked."),
+        ErrorClass::Unsupported => (ErrorKind::OperationalFailure, "Inspection unsupported."),
+    };
+    SemanticError::new(kind, error.reason, message)
+}
+
+fn emit(result: ResultEnvelope, json: bool) -> ExitCode {
+    let text = if json {
+        result.render_json()
+    } else {
+        result.render_human()
+    };
+    let stdout = json || result.status() == Status::Success;
+    let written = if stdout {
+        writeln!(std::io::stdout().lock(), "{text}")
+    } else {
+        writeln!(std::io::stderr().lock(), "{text}")
+    };
+    if written.is_ok() {
+        return ExitCode::from(result.exit_code());
+    }
+    let diagnostic = ResultEnvelope::failure("cli", SemanticError::canonical(ErrorKind::IoFailure));
+    let _ = writeln!(std::io::stderr().lock(), "{}", diagnostic.render_human());
+    ExitCode::from(6)
 }
