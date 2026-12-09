@@ -1,6 +1,9 @@
 #![cfg(windows)]
 
-use signet::result::{ErrorKind::*, ResultEnvelope, SemanticError, Status};
+use signet::{
+    identity::IdentityEntry,
+    result::{ErrorKind::*, ResultData, ResultEnvelope, SemanticError, Status},
+};
 
 #[test]
 fn semantic_taxonomy_has_documented_status_reason_and_exit_mapping() {
@@ -39,4 +42,19 @@ fn semantic_taxonomy_has_documented_status_reason_and_exit_mapping() {
         assert!(human.contains(&format!("status={}", status.as_str())));
         assert!(human.contains(&format!("reason={code}")));
     }
+}
+
+#[test]
+fn identity_list_json_escapes_dynamic_names() {
+    let entry = IdentityEntry {
+        id: "id:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+        name: "Business \"synthetic\" Caf\u{e9}".to_string(),
+    };
+    let json = ResultEnvelope::success("identity-list", ResultData::IdentityList(vec![entry]), &[])
+        .render_json();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        parsed["data"]["identities"][0]["name"],
+        "Business \"synthetic\" Caf\u{e9}"
+    );
 }

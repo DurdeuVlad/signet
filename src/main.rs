@@ -7,16 +7,19 @@ use std::{
 };
 
 use signet::{
+    identity::{self, CatalogError},
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
 
 const INSPECT_WARNINGS: &[&str] = &["physical-locality-and-os-network-unverified"];
+const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
 
 enum Invocation {
     Help,
     Version,
     InspectPath(PathBuf),
+    IdentityList,
 }
 
 fn main() -> ExitCode {
@@ -30,6 +33,7 @@ fn main() -> ExitCode {
                 json,
             ),
             Invocation::InspectPath(path) => inspect_path(path, json),
+            Invocation::IdentityList => identity_list(json),
         },
         Err((result, json)) => emit(result, json),
     }
@@ -80,6 +84,12 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             json,
         ));
     }
+    if positional.len() == 2
+        && first == Some(OsStr::new("identity"))
+        && positional[1].as_os_str() == OsStr::new("list")
+    {
+        return Ok((Invocation::IdentityList, json));
+    }
     Err(invalid(operation))
 }
 
@@ -91,6 +101,36 @@ fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
         Err(error) => ResultEnvelope::failure("inspect-path", boundary_error(error)),
     };
     emit(result, json)
+}
+
+fn identity_list(json: bool) -> ExitCode {
+    let result = match identity::catalog_dir().and_then(|dir| identity::list(&dir)) {
+        Ok(entries) => ResultEnvelope::success(
+            "identity-list",
+            ResultData::IdentityList(entries),
+            IDENTITY_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("identity-list", catalog_error(error)),
+    };
+    emit(result, json)
+}
+
+fn catalog_error(error: CatalogError) -> SemanticError {
+    let (kind, message) = match error {
+        CatalogError::LocationUnavailable => (
+            ErrorKind::OperationalFailure,
+            "Identity catalog location unavailable.",
+        ),
+        CatalogError::Unavailable => (
+            ErrorKind::OperationalFailure,
+            "Identity catalog unavailable.",
+        ),
+        CatalogError::Io => (
+            ErrorKind::IoFailure,
+            "Identity catalog input or output failed.",
+        ),
+    };
+    SemanticError::new(kind, error.code(), message)
 }
 
 fn boundary_error(error: BoundaryError) -> SemanticError {
