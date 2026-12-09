@@ -8,6 +8,7 @@ use std::{
 
 use signet::{
     identity::{self, CatalogError},
+    identity_ui,
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
@@ -20,6 +21,7 @@ enum Invocation {
     Version,
     InspectPath(PathBuf),
     IdentityList,
+    IdentitySetup,
 }
 
 fn main() -> ExitCode {
@@ -34,6 +36,7 @@ fn main() -> ExitCode {
             ),
             Invocation::InspectPath(path) => inspect_path(path, json),
             Invocation::IdentityList => identity_list(json),
+            Invocation::IdentitySetup => identity_setup(json),
         },
         Err((result, json)) => emit(result, json),
     }
@@ -84,11 +87,12 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             json,
         ));
     }
-    if positional.len() == 2
-        && first == Some(OsStr::new("identity"))
-        && positional[1].as_os_str() == OsStr::new("list")
-    {
-        return Ok((Invocation::IdentityList, json));
+    if positional.len() == 2 && first == Some(OsStr::new("identity")) {
+        return match positional[1].as_os_str() {
+            command if command == OsStr::new("list") => Ok((Invocation::IdentityList, json)),
+            command if command == OsStr::new("setup") => Ok((Invocation::IdentitySetup, json)),
+            _ => Err(invalid(operation)),
+        };
     }
     Err(invalid(operation))
 }
@@ -111,6 +115,14 @@ fn identity_list(json: bool) -> ExitCode {
             IDENTITY_WARNINGS,
         ),
         Err(error) => ResultEnvelope::failure("identity-list", catalog_error(error)),
+    };
+    emit(result, json)
+}
+
+fn identity_setup(json: bool) -> ExitCode {
+    let result = match identity::catalog_dir().and_then(|dir| identity_ui::run(&dir)) {
+        Ok(()) => ResultEnvelope::success("identity-setup", ResultData::Empty, &[]),
+        Err(error) => ResultEnvelope::failure("identity-setup", catalog_error(error)),
     };
     emit(result, json)
 }

@@ -15,7 +15,7 @@ Results do not echo input paths or file contents and must not contain PINs, priv
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema_version` | string | Always `"1.0"` for this schema. |
-| `operation` | string | Stable operation: `help`, `version`, `inspect-path`, `identity-list`, or `cli` when no valid operation could be selected. |
+| `operation` | string | Stable operation: `help`, `version`, `inspect-path`, `identity-list`, `identity-setup`, or `cli` when no valid operation could be selected. |
 | `status` | string | One of `success`, `invalid`, `indeterminate`, `blocked`, `unknown`, `failed`. |
 | `data` | object | Operation-specific typed data; empty for failures. |
 | `warnings` | array of strings | Machine-stable warning identifiers. |
@@ -23,10 +23,11 @@ Results do not echo input paths or file contents and must not contain PINs, priv
 
 Current success data shapes are:
 
-- `help`: `{ "usage": string, "detail": string }`; the detail states that signing, verification and private identity setup are not implemented.
+- `help`: `{ "usage": string, "detail": string }`; the detail states that signing, verification, vault fields and token links are not implemented.
 - `version`: `{ "version": string }`.
 - `inspect-path`: `{ "access": "read-only", "contents_read": false }`, with warning `physical-locality-and-os-network-unverified`.
 - `identity-list`: `{ "identities": [ { "id": string, "name": string } ] }`, with warning `catalog-hints-not-authorization`. The entries contain only approved display names and opaque IDs; no attributes, token links, PIN status, values, catalog path, generation or vault metadata are exposed.
+- `identity-setup`: `{}` on successful completion or user-initiated exit. The private console prompts are not part of the machine-readable result stream.
 
 Human output uses `key=value` lines with the same schema version, operation, status, data fields, warnings, reason code, safe message and retryable value. Failure output omits success-only data fields. Identity entries use one-based keys `identity.N.id` and `identity.N.name`; names cannot contain control characters, so one entry remains on one line.
 
@@ -58,5 +59,6 @@ The canonical reasons above name outcome families. Commands may use a more speci
 - `inspect-path` policy- or boundary-blocked input is `status=blocked`, exit 3, with the boundary reason.
 - `inspect-path` unsupported host or filesystem behavior is `status=failed`, exit 6, with the boundary reason.
 - `identity-list` success is `status=success`, exit 0. A missing catalog currently means an empty catalog. Malformed, inconsistent, oversized or inaccessible catalog data is `catalog-unavailable` or `catalog-io-failure`, `status=failed`, exit 6; no partial entries are returned.
+- `identity-setup` success or user-initiated quit is `status=success`, exit 0. Noninteractive standard input or missing console input is `private-console-unavailable`, `status=failed`, exit 6. Lock contention is `catalog-busy`, `status=blocked`, exit 3. Catalog publication failure is `catalog-write-unknown`, `status=unknown`, exit 6. Validation and duplicate-name errors are normally resolved inside the interactive flow; if they escape it they are invalid input, exit 2.
 
 No production command currently performs signature verification, trust evaluation, token authorization, content reads/writes or batch processing. The invalid-signature, indeterminate-trust, missing-token, unknown and batch-partial outcomes are therefore exercised only as typed synthetic `ResultEnvelope` values. Result-write failure is a real `io-failure` path. Other inspection host/filesystem failures remain conservatively classified as boundary `blocked` or operational `failed` outcomes until content-reading operations define finer file-I/O semantics.

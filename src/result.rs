@@ -3,8 +3,8 @@ use std::fmt::Write;
 use crate::identity::IdentityEntry;
 
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet identity list [--json]";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; identity list reads only the public catalog; signing, verification and private identity setup are not implemented yet";
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet identity list [--json] | signet identity setup [--json]";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; identity list reads only the public catalog; identity setup manages only catalog names; signing, verification, vault fields and token links are not implemented yet";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
