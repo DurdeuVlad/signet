@@ -1,12 +1,15 @@
-use std::{fs::File, os::windows::fs::FileExt};
+use std::{fs::File, os::windows::fs::FileExt, path::Path};
+
+use crate::local_boundary::{BoundaryError, open_read_only_excluding_writers};
 
 use sha2::{Digest, Sha256};
 
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum HashError {
+    Open(BoundaryError),
     MetadataUnavailable,
     ReadFailed,
     InputTooLarge,
@@ -16,6 +19,7 @@ pub enum HashError {
 impl HashError {
     pub fn reason(&self) -> &'static str {
         match self {
+            Self::Open(error) => error.reason,
             Self::MetadataUnavailable => "metadata-unavailable",
             Self::ReadFailed => "input-read-failed",
             Self::InputTooLarge => "input-exceeds-64-mib",
@@ -29,7 +33,16 @@ pub struct FileFingerprint {
     pub sha256: String,
 }
 
-pub fn hash_bounded(file: &File) -> Result<FileFingerprint, HashError> {
+/// ```compile_fail
+/// use signet::file_hash::hash_bounded;
+/// fn arbitrary(file: &std::fs::File) { hash_bounded(file); }
+/// ```
+pub fn hash_path(path: &Path) -> Result<FileFingerprint, HashError> {
+    let file = open_read_only_excluding_writers(path).map_err(HashError::Open)?;
+    hash_bounded(&file)
+}
+
+fn hash_bounded(file: &File) -> Result<FileFingerprint, HashError> {
     let initial_length = file_length(file)?;
     if initial_length > MAX_INPUT_BYTES {
         return Err(HashError::InputTooLarge);

@@ -7,8 +7,8 @@ use std::{
 };
 
 use signet::{
-    file_hash::{HashError, MAX_INPUT_BYTES, hash_bounded},
-    local_boundary::{BoundaryError, ErrorClass, open_read_only, open_read_only_excluding_writers},
+    file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
+    local_boundary::{BoundaryError, ErrorClass, open_read_only},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
 
@@ -118,29 +118,24 @@ fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
 }
 
 fn hash_path(path: PathBuf, json: bool) -> ExitCode {
-    let result = match open_read_only_excluding_writers(&path) {
-        Ok(file) => match hash_bounded(&file) {
-            Ok(fingerprint) => {
-                let byte_length = fingerprint.byte_length;
-                ResultEnvelope::success(
-                    "file-hash",
-                    ResultData::FileHash {
-                        sha256: fingerprint.sha256,
-                        byte_length,
-                        limit_bytes: MAX_INPUT_BYTES,
-                    },
-                    FILE_HASH_WARNINGS,
-                )
-            }
-            Err(error) => ResultEnvelope::failure("file-hash", hash_error(error)),
-        },
-        Err(error) => ResultEnvelope::failure("file-hash", boundary_error(error)),
+    let result = match hash_file_path(&path) {
+        Ok(fingerprint) => ResultEnvelope::success(
+            "file-hash",
+            ResultData::FileHash {
+                sha256: fingerprint.sha256,
+                byte_length: fingerprint.byte_length,
+                limit_bytes: MAX_INPUT_BYTES,
+            },
+            FILE_HASH_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("file-hash", hash_error(error)),
     };
     emit(result, json)
 }
 
 fn hash_error(error: HashError) -> SemanticError {
     let (kind, message) = match error {
+        HashError::Open(error) => return boundary_error(error),
         HashError::InputTooLarge => (
             ErrorKind::InvalidInput,
             "Input exceeds the 64 MiB size limit.",

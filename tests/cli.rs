@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     env, fs, io,
-    io::{Read, Write},
+    io::{BufRead, Write},
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use signet::file_hash::{MAX_INPUT_BYTES, hash_bounded};
+use signet::file_hash::{MAX_INPUT_BYTES, hash_path};
 use signet::local_boundary::{open_read_only, open_read_only_excluding_writers};
 use windows_sys::Win32::{
     Foundation::CloseHandle,
@@ -447,9 +447,6 @@ fn file_hash_reports_exact_digests_for_empty_and_unicode_named_files() {
         assert!(json.contains("\"limit_bytes\":67108864"));
         assert!(json.contains("pdf-validation-not-performed"));
         assert_eq!(fs::read(&file).unwrap(), contents);
-        let mut input = fs::File::open(&file).unwrap();
-        let _ = input.read_exact(&mut [0]);
-        assert_eq!(hash_bounded(&input).unwrap().sha256, digest);
     }
 }
 
@@ -580,15 +577,11 @@ fn writer_process(file: &Path, mode: &str) -> WriterProcess {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut seen = Vec::new();
-    while !seen
-        .windows(b"signet-writer-ready".len())
-        .any(|window| window == b"signet-writer-ready")
-    {
-        let mut byte = [0];
-        assert_eq!(child.stdout.as_mut().unwrap().read(&mut byte).unwrap(), 1);
-        seen.push(byte[0]);
-    }
+    assert!(
+        io::BufReader::new(child.stdout.as_mut().unwrap())
+            .lines()
+            .any(|line| line.unwrap().contains("signet-writer-ready"))
+    );
     WriterProcess(child)
 }
 
@@ -601,6 +594,8 @@ fn file_hash_fails_closed_while_a_writer_or_writable_mapping_exists() {
         {
             let _writer = writer_process(&file, mode);
             assert!(fs::File::open(&file).is_ok(), "{mode} read control failed");
+            let error = hash_path(&file).err().unwrap();
+            assert_eq!(error.reason(), "sharing-violation");
             let output = hash(&file);
             assert_eq!(output.status.code(), Some(3), "{mode}: {}", stderr(&output));
             assert!(stderr(&output).contains("sharing-violation"));
