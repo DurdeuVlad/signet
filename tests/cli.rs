@@ -9,7 +9,10 @@ use std::{
     time::Duration,
 };
 
-use signet::local_boundary::open_read_only;
+use signet::{
+    file_hash::{HashError, MAX_INPUT_BYTES, hash_bounded},
+    local_boundary::open_read_only,
+};
 
 fn fixture_candidate(name: &str, attempt: u32) -> PathBuf {
     env::temp_dir().join(format!(
@@ -33,6 +36,14 @@ fn new_fixture(name: &str) -> PathBuf {
 fn inspect(path: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_signet"))
         .args(["inspect-path"])
+        .arg(path)
+        .output()
+        .unwrap()
+}
+
+fn hash(path: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["file", "hash"])
         .arg(path)
         .output()
         .unwrap()
@@ -73,11 +84,10 @@ fn help_and_version_are_honest() {
     let exe = env!("CARGO_BIN_EXE_signet");
     let help = Command::new(exe).arg("--help").output().unwrap();
     assert!(help.status.success());
-    assert!(
-        String::from_utf8(help.stdout)
-            .unwrap()
-            .contains("not implemented")
-    );
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(help_text.contains("not implemented"));
+    assert!(help_text.contains("file hash PATH"));
+    assert!(help_text.contains("not PDF validation"));
     let version = Command::new(exe).arg("--version").output().unwrap();
     assert!(version.status.success());
     assert_eq!(
@@ -285,4 +295,164 @@ fn cli_probe_during_substitution_never_supports_the_redirected_path() {
     assert!(successes > 0, "CLI did not observe the directory state");
     assert!(reparse_blocks > 0, "CLI did not observe the junction state");
     assert!(swaps > 0, "no completed directory/junction substitution");
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn file_hash_reports_exact_digests_for_empty_and_unicode_named_files() {
+    let fixture = new_fixture("hash-success");
+    for (name, contents, digest) in [
+        (
+            "empty.bin",
+            &b""[..],
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "binary héllo 文本.bin",
+            &b"synthetic secret marker"[..],
+            "cd8861d7f8ffc617ac29cd55505d7da0195c1f79017285ca23c41e9af7f38431",
+        ),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, contents).unwrap();
+        let output = hash(&file);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let text = stdout(&output);
+        assert!(text.contains("operation=file-hash"));
+        assert!(text.contains("status=success"));
+        assert!(text.contains(&format!("sha256={digest}")));
+        assert!(text.contains(&format!("byte-length={}", contents.len())));
+        assert!(text.contains("limit-bytes=67108864"));
+        assert!(text.contains("pdf-validation=not-performed"));
+        assert!(!text.contains("synthetic secret marker"));
+        assert_eq!(fs::read(&file).unwrap(), contents);
+    }
+}
+
+#[test]
+fn file_hash_rejects_missing_and_directory_inputs() {
+    let fixture = new_fixture("hash-failures");
+    for (path, reason) in [
+        (fixture.join("missing.bin"), "path-not-found"),
+        (fixture.to_path_buf(), "not-a-file"),
+    ] {
+        let output = hash(&path);
+        assert_eq!(output.status.code(), Some(3));
+        let error = stderr(&output);
+        assert!(error.contains("operation=file-hash"));
+        assert!(error.contains("status=blocked"));
+        assert!(error.contains(reason));
+    }
+}
+
+#[test]
+fn file_hash_rejects_an_unreadable_input() {
+    let fixture = new_fixture("hash-unreadable");
+    let file = fixture.join("deny-read.bin");
+    fs::write(&file, b"synthetic").unwrap();
+    let user = env::var("USERNAME").unwrap();
+    let deny = Command::new("icacls")
+        .arg(&file)
+        .args(["/deny", &format!("{user}:R")])
+        .status()
+        .unwrap();
+    assert!(deny.success());
+
+    let output = hash(&file);
+    let restore = Command::new("icacls")
+        .arg(&file)
+        .args(["/remove:d", &user])
+        .status()
+        .unwrap();
+    assert!(restore.success());
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stderr(&output).contains("access-denied"));
+}
+
+#[test]
+fn file_hash_enforces_the_exact_64_mib_boundary() {
+    let fixture = new_fixture("hash-size-boundary");
+    let file = fixture.join("zeros.bin");
+    fs::File::create(&file)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES)
+        .unwrap();
+    let output = hash(&file);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("byte-length=67108864"));
+    assert!(
+        text.contains("sha256=3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351")
+    );
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES + 1)
+        .unwrap();
+    let output = hash(&file);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("input-exceeds-64-mib"));
+    assert_eq!(fs::metadata(&file).unwrap().len(), MAX_INPUT_BYTES + 1);
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
+}
+
+#[test]
+fn file_hash_fails_when_the_input_size_changes_while_reading() {
+    let fixture = new_fixture("hash-resize");
+    let file = fixture.join("resized.bin");
+    let limit = 8 * 1024 * 1024;
+    fs::File::create(&file).unwrap();
+
+    for resized_length in [limit, 0] {
+        let mut detected = false;
+        for _ in 0..3 {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_len(limit - 1)
+                .unwrap();
+            let mut input = open_read_only(&file).unwrap();
+            let result = thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(1));
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&file)
+                        .unwrap()
+                        .set_len(resized_length)
+                        .unwrap();
+                });
+                let result = hash_bounded(&mut input, limit);
+                writer.join().unwrap();
+                result
+            });
+            detected = matches!(result, Err(HashError::InputChanged));
+            if detected {
+                break;
+            }
+        }
+        assert!(detected, "size change to {resized_length} was not observed");
+    }
+}
+
+#[test]
+fn file_hash_starts_at_the_beginning_after_a_prior_read() {
+    let fixture = new_fixture("hash-rewind");
+    let file = fixture.join("abc.bin");
+    fs::write(&file, b"abc").unwrap();
+    let mut input = open_read_only(&file).unwrap();
+    std::io::Read::read_exact(&mut input, &mut [0u8; 1]).unwrap();
+
+    let fingerprint = hash_bounded(&mut input, MAX_INPUT_BYTES).unwrap();
+    assert_eq!(fingerprint.byte_length, 3);
+    assert_eq!(
+        fingerprint.sha256,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }
