@@ -1,6 +1,6 @@
 # Identity catalog v1
 
-Status: **partially implemented**. `signet identity list` reads and validates the public catalog. Private setup, creation, rename, vault storage, token links and MCP access are not implemented in this slice.
+Status: **partially implemented**. `signet identity list` reads and validates the public catalog. The local catalog mutation engine can create and rename entries, but the private console interface is not exposed in this slice. Vault storage, token links and MCP access are not implemented.
 
 ## Location and contents
 
@@ -25,8 +25,18 @@ Duplicate detection uses canonical Unicode caseless matching: canonical decompos
 
 Successful list output contains only entry `id` and `name` fields inside `data.identities`; human mode emits one-based `identity.N.id` and `identity.N.name` lines. The warning `catalog-hints-not-authorization` is required context: entries are hints for selection, never authorization or proof that an identity still exists in an authoritative vault.
 
+## Mutation, locking and publication
+
+Creation validates the name before touching disk, serializes the read-modify-write transaction, validates the complete replacement catalog, generates a 128-bit opaque ID with `BCryptGenRandom` using the system-preferred RNG, and publishes only after validation. Rename selects only by exact opaque ID, preserves that ID, applies the same normalized duplicate-name rule, and cannot target a missing identity. The implementation has no deletion operation and therefore no ID reuse path.
+
+`identity-catalog.lock` is held with Windows share mode zero for the whole mutation. Readers open an existing lock exclusively before reading, so cooperating readers and mutations are serialized; a missing lock before first setup is equivalent to the empty catalog state. Contention is retried for about two seconds and then reported as `catalog-busy`. The lock is not a security boundary against a same-user adversary, and lock-path reparse points fail closed.
+
+Publication writes `identity-catalog.tmp` in the catalog directory, flushes it with `sync_all`, then renames it over `identity-catalog.json` with `SetFileInformationByHandle(..., FileRenameInfoEx, ...)` using `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`. This is the strongest supported Windows primitive found for POSIX-like replacement semantics: Microsoft documents that existing handles keep the replaced file while subsequent opens of the target name open the renamed file. The same-directory temporary file keeps the rename on one volume. Microsoft does not document a general cross-filesystem transaction or power-loss guarantee, so unsupported filesystems fail closed and durability remains explicitly limited. The temporary file and lock are opened with `FILE_FLAG_OPEN_REPARSE_POINT` and rejected if they are reparse points or directories.
+
+A failed write before publication leaves the prior catalog intact. Any failed rename is conservatively reported as `catalog-write-unknown` because the API does not prove which side of the publication boundary was reached. Because the temporary file is complete and flushed before publication, the application never intentionally publishes a partially serialized entry; readers validate the complete schema and fail closed on malformed JSON. However, filesystem power-loss durability is not independently proven here, a missing catalog after a crash is indistinguishable from a catalog that never existed, and there is no vault generation or repair protocol in this slice.
+
 ## Security limits
 
 The catalog is not a security boundary. It is not encrypted because its intended contents are agent-visible, but a syntactically valid same-user forgery is indistinguishable until an encrypted authoritative vault exists. Malformed or internally inconsistent entries are rejected, but valid forged entries cannot be detected in this slice. No isolation from an unrestricted same-Windows-user process is claimed. The default `%LOCALAPPDATA%` location normally inherits the Windows user profile ACL; this implementation does not independently verify or harden that ACL.
 
-The strict path boundary blocks reparse points, device objects, offline/virtualized placeholders and UNC/device namespaces observed by the existing tests. It reduces accidental path confusion but does not stop a same-user adversary racing replacement of path components after validation. Cross-process writer locking, mutation and atomic publication are deferred to the private-setup slice.
+The strict path boundary blocks reparse points, device objects, offline/virtualized placeholders and UNC/device namespaces observed by the existing tests. It reduces accidental path confusion but does not stop a same-user adversary racing replacement of path components after validation. Cross-process locking, mutation and atomic publication are implemented only for the public catalog; the private console interface and all vault interactions remain deferred.

@@ -121,9 +121,28 @@ fn catalog_error(error: CatalogError) -> SemanticError {
             ErrorKind::OperationalFailure,
             "Identity catalog location unavailable.",
         ),
+        CatalogError::InvalidName => (ErrorKind::InvalidInput, "Invalid identity name."),
+        CatalogError::DuplicateName => (
+            ErrorKind::InvalidInput,
+            "Duplicate normalized identity name.",
+        ),
+        CatalogError::IdentityNotFound => (ErrorKind::InvalidInput, "Identity not found."),
+        CatalogError::Busy => (ErrorKind::OperationBlocked, "Identity catalog busy."),
         CatalogError::Unavailable => (
             ErrorKind::OperationalFailure,
             "Identity catalog unavailable.",
+        ),
+        CatalogError::WriteUnknown => (
+            ErrorKind::Unknown,
+            "Identity catalog write outcome unknown.",
+        ),
+        CatalogError::ConsoleUnavailable => (
+            ErrorKind::OperationalFailure,
+            "Private local console unavailable.",
+        ),
+        CatalogError::OperationFailed => (
+            ErrorKind::OperationalFailure,
+            "Identity catalog operation failed.",
         ),
         CatalogError::Io => (
             ErrorKind::IoFailure,
