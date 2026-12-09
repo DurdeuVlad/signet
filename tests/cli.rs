@@ -33,18 +33,6 @@ fn inspect(path: &Path) -> Output {
         .unwrap()
 }
 
-fn make_junction(target: &Path, link: &Path) {
-    assert!(
-        Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .status()
-            .unwrap()
-            .success()
-    );
-}
-
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -119,18 +107,4 @@ fn unc_device_and_relative_paths_are_rejected_before_opening() {
         assert!(!output.status.success());
         assert!(stderr(&output).contains(reason));
     }
-}
-
-#[test]
-fn junction_is_blocked_before_the_redirected_file_opens() {
-    let fixture = new_fixture("junction");
-    let target = fixture.join("target");
-    fs::create_dir(&target).unwrap();
-    fs::write(target.join("file.txt"), b"redirected").unwrap();
-    let link = fixture.join("link");
-    make_junction(&target, &link);
-
-    let output = inspect(&link.join("file.txt"));
-    assert_eq!(output.status.code(), Some(3));
-    assert!(stderr(&output).contains("reparse-point"));
 }

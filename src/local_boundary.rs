@@ -33,10 +33,10 @@ use windows_sys::{
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_VIRTUAL, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_NO_RECALL as WIN32_OPEN_NO_RECALL,
             FILE_FLAG_OPEN_REPARSE_POINT as WIN32_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_EXISTING,
-            QueryDosDeviceW, SYNCHRONIZE,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW, SYNCHRONIZE,
         },
-        System::IO::IO_STATUS_BLOCK,
+        System::{IO::IO_STATUS_BLOCK, SystemServices::FILE_SUPPORTS_REPARSE_POINTS},
     },
 };
 
@@ -99,6 +99,7 @@ pub fn open_read_only(path: &Path) -> Result<File, BoundaryError> {
     let (drive, components) = parse_path(path)?;
     let target = local_volume_target(drive)?;
     let mut current = open_volume_root(&target).map_err(|_| unsupported("volume-open-failed"))?;
+    validate_volume(&current)?;
 
     for (index, component) in components.iter().enumerate() {
         let final_component = index + 1 == components.len();
@@ -254,6 +255,29 @@ fn open_volume_root(target: &[u16]) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+fn validate_volume(file: &File) -> Result<(), BoundaryError> {
+    let mut flags = 0u32;
+    let success = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut flags,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if success == 0 {
+        return Err(unsupported("filesystem-info-unavailable"));
+    }
+    if flags & FILE_SUPPORTS_REPARSE_POINTS == 0 {
+        return Err(unsupported("filesystem-unsupported"));
+    }
+    Ok(())
 }
 
 fn validate_handle(file: &File, directory: bool) -> Result<(), BoundaryError> {
