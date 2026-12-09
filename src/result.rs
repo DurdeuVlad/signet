@@ -1,8 +1,10 @@
 use std::fmt::Write;
 
+use crate::identity::IdentityEntry;
+
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; signing, verification and identity features are not implemented yet";
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet identity list [--json]";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; identity list reads only the public catalog; signing, verification and private identity setup are not implemented yet";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -102,12 +104,13 @@ impl SemanticError {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResultData {
     Empty,
     InspectPath,
     Help,
     Version,
+    IdentityList(Vec<IdentityEntry>),
 }
 
 pub struct ResultEnvelope {
@@ -178,7 +181,7 @@ impl ResultEnvelope {
             self.operation,
             self.status().as_str()
         );
-        match self.data {
+        match &self.data {
             ResultData::Empty => {}
             ResultData::InspectPath => output.push_str("\naccess=read-only\ncontents_read=false"),
             ResultData::Help => {
@@ -186,6 +189,19 @@ impl ResultEnvelope {
             }
             ResultData::Version => {
                 output.push_str(&format!("\nversion={}", env!("CARGO_PKG_VERSION")))
+            }
+            ResultData::IdentityList(entries) => {
+                for (index, entry) in entries.iter().enumerate() {
+                    write!(
+                        output,
+                        "\nidentity.{}.id={}\nidentity.{}.name={}",
+                        index + 1,
+                        entry.id,
+                        index + 1,
+                        entry.name
+                    )
+                    .expect("writing to a string");
+                }
             }
         }
         for warning in self.warnings {
@@ -203,7 +219,7 @@ impl ResultEnvelope {
     }
 
     fn data_json(&self) -> String {
-        match self.data {
+        match &self.data {
             ResultData::Empty => "{}".to_string(),
             ResultData::InspectPath => {
                 "{\"access\":\"read-only\",\"contents_read\":false}".to_string()
@@ -216,6 +232,13 @@ impl ResultEnvelope {
             ResultData::Version => {
                 format!("{{\"version\":{}}}", json_string(env!("CARGO_PKG_VERSION")))
             }
+            ResultData::IdentityList(entries) => {
+                let entries: Vec<String> = entries
+                    .iter()
+                    .map(|entry| serde_json::to_string(entry).expect("string serialization"))
+                    .collect();
+                format!("{{\"identities\":[{}]}}", entries.join(","))
+            }
         }
     }
 }
@@ -226,6 +249,5 @@ fn json_array(values: &[&str]) -> String {
 }
 
 fn json_string(text: &str) -> String {
-    assert!(text.is_ascii() && !text.chars().any(char::is_control));
-    format!("{text:?}")
+    serde_json::to_string(text).expect("string serialization")
 }
