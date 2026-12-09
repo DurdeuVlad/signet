@@ -6,6 +6,3 @@ publish = false
 
 [dependencies]
 windows-sys = { version = "0.101.0", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemServices"] }
-
-[dev-dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_NetworkManagement_IpHelper"] }
