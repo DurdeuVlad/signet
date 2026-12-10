@@ -8,11 +8,11 @@
 
 ## Checklist
 
-- [ ] **pending** — Identify DigiSign XML output and actual recipient requirements for XMLDSig/XAdES, transforms and placement; document uncertainties before choosing a profile.
+- [ ] **blocked** — Identify DigiSign XML output and actual recipient requirements for XMLDSig/XAdES, transforms and placement; the 2026-12-09 determination is `supported_profile=none` because recipient rules and a disposable vendor fixture are missing. See [the XML specification](../rust-specs/05-xml.md#profile-determination--2026-12-09) and [XML profile evidence](../docs/xml-profile-evidence.md).
 - [ ] **pending** — Evaluate SignXML or a maintained alternative with SafeNet PKCS#11. Prove hardware-key signing without exporting the private key.
-- [ ] **pending** — Implement sign and verify with exact reference resolution, canonicalization and namespace handling; disable external entities and unsafe external references/transforms.
-- [ ] **pending** — Test signature wrapping, duplicate IDs, modified signed nodes, altered unsigned nodes, invalid trust and malformed XML; expose exactly which element was signed.
-- [ ] **pending** — Cross-verify DigiSigner and independent-validator fixtures in both directions. Do not infer XAdES or recipient compliance from a valid XML signature alone.
+- [ ] **blocked** — Implement sign and verify with exact reference resolution, canonicalization and namespace handling; disable external entities and unsafe external references/transforms. Blocked until a supported profile exists.
+- [ ] **blocked** — Test signature wrapping, duplicate IDs, modified signed nodes, altered unsigned nodes, invalid trust and malformed XML; expose exactly which element was signed. Blocked until implementation is authorized by a supported profile.
+- [ ] **blocked** — Cross-verify DigiSigner and independent-validator fixtures in both directions. Do not infer XAdES or recipient compliance from a valid XML signature alone. Blocked until both fixtures exist.
 
 ## Skill, eye and execute functions
 
@@ -35,7 +35,7 @@ These are proposed interfaces to implement, not commands available today. Apply 
 
 **Risk and rollback:** Keep XML support isolated; do not alter source documents or disable safe parser restrictions to improve compatibility.
 
-**Unresolved evidence / required capabilities:** SignXML hardware-token compatibility, DigiSigner XML profile and ONRC/other recipient expectations are unproven; stop profile-specific claims until measured.
+**Unresolved evidence / required capabilities:** SignXML hardware-token compatibility remains unproven. Commission Implementing Regulation (EU) 2026/248 supplies a public-sector XAdES baseline recognition floor, but DigiSigner XML output bytes, a disposable vendor fixture and concrete recipient XML workflow/reference rules remain missing; the 2026-12-09 supported-profile result is `none`, so stop profile-specific claims until the evidence in [XML profile evidence](../docs/xml-profile-evidence.md) exists.
 
 ## Evaluation and evidence
 
