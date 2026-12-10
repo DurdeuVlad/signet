@@ -282,10 +282,9 @@ fn validate_plan(expected: Option<String>, json: bool) -> ExitCode {
     let result = match read_plan_stdin() {
         Err(error) => ResultEnvelope::failure("plan-validate", error),
         Ok(text) => match CanonicalPlan::validate_text(&text, expected.as_deref()) {
-            Ok((canonical, digest)) => ResultEnvelope::success(
+            Ok((_canonical, digest)) => ResultEnvelope::success(
                 "plan-validate",
                 ResultData::Plan {
-                    canonical: canonical.into_boxed_str(),
                     digest: digest.into_boxed_str(),
                 },
                 PLAN_WARNINGS,

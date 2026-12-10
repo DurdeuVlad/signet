@@ -4,7 +4,7 @@ Status: implemented only for schema validation, canonicalization and digest calc
 
 ## Interface
 
-`signet plan validate [EXPECTED_DIGEST] [--json] < PLAN` reads one UTF-8 JSON plan from standard input, limited to 16,384 bytes. It writes no files and uses no network, token or credential store. It returns the common result envelope with warning `digest-not-authorization`; `validation` is `schema-only` and `execution_authorization` is `none`.
+`signet plan validate [EXPECTED_DIGEST] [--json] < PLAN` reads one UTF-8 JSON plan from standard input, limited to 16,384 bytes. It writes no files and uses no network, token or credential store. It returns the common result envelope with warning `digest-not-authorization`; `validation` is `schema-only` and `execution_authorization` is `none`. The CLI result intentionally contains the digest but not the canonical plan text, so free-form plan identity or parameter strings are not echoed across the result boundary; the caller retains the submitted review artifact.
 
 The library entry point is `CanonicalPlan::validate_text(text, expected_digest)`. It returns the canonical JSON string and lowercase SHA-256 digest or a typed `PlanError`. `CanonicalPlan` values can also be constructed in Rust and checked with `validate`; serializing them with `serde_json` uses the same canonical field order.
 

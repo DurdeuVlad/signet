@@ -138,3 +138,28 @@ fn unicode_space_identities_and_concurrent_processes_repeat_the_digest() {
         }
     });
 }
+
+#[test]
+fn plan_free_text_canaries_do_not_cross_result_output() {
+    let pin = "synthetic-pin-canary-3f9a";
+    let credential = "synthetic-credential-canary-b52c";
+    let document = "synthetic-document-canary-e91d";
+    let input = CANONICAL
+        .replace("synthetic-input-文件 alpha", pin)
+        .replace("synthetic-output-文件 beta", document)
+        .replace("synthetic-test", credential);
+    for json_mode in [false, true] {
+        let args: &[&str] = if json_mode { &["--json"] } else { &[] };
+        let output = run(&input, args, None);
+        assert_eq!(output.status.code(), Some(0));
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for canary in [pin, credential, document] {
+            assert!(!combined.contains(canary), "plan output leaked {canary}");
+        }
+        assert!(combined.contains("digest=") || combined.contains("\"digest\""));
+    }
+}

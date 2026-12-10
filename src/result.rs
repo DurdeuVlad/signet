@@ -1,6 +1,14 @@
 use std::fmt::Write;
 
-use crate::{diagnostics::DoctorPreview, identity::IdentityEntry};
+use crate::{
+    diagnostics::DoctorPreview,
+    identity::IdentityEntry,
+    output_safety::{
+        MAX_DISPLAY_CHARS, MAX_WARNINGS, digest_or_redacted, display_or_redacted,
+        machine_or_redacted, message_or_redacted, operation_or_redacted, reason_or_redacted,
+        warning_or_redacted,
+    },
+};
 
 pub const SCHEMA_VERSION: &str = "1.0";
 const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
@@ -118,7 +126,6 @@ pub enum ResultData {
     DoctorPreview(Box<DoctorPreview>),
     IdentityList(Vec<IdentityEntry>),
     Plan {
-        canonical: Box<str>,
         digest: Box<str>,
     },
     PdfParse {
@@ -173,15 +180,15 @@ impl ResultEnvelope {
             |error| {
                 format!(
                     "{{\"code\":{},\"message\":{},\"retryable\":false}}",
-                    json_string(error.code),
-                    json_string(error.message)
+                    json_string(reason_or_redacted(error.code)),
+                    json_string(message_or_redacted(error.message))
                 )
             },
         );
         format!(
             "{{\"schema_version\":{},\"operation\":{},\"status\":{},\"data\":{},\"warnings\":{},\"error\":{}}}",
             json_string(SCHEMA_VERSION),
-            json_string(self.operation),
+            json_string(operation_or_redacted(self.operation)),
             json_string(self.status().as_str()),
             self.data_json(),
             json_array(self.warnings),
@@ -192,7 +199,7 @@ impl ResultEnvelope {
     pub fn render_human(&self) -> String {
         let mut output = format!(
             "schema_version={SCHEMA_VERSION}\noperation={}\nstatus={}",
-            self.operation,
+            operation_or_redacted(self.operation),
             self.status().as_str()
         );
         match &self.data {
@@ -211,17 +218,18 @@ impl ResultEnvelope {
             } => {
                 write!(
                     output,
-                    "\nsha256={sha256}\nbyte_length={byte_length}\nlimit_bytes={limit_bytes}"
+                    "\nsha256={}\nbyte_length={byte_length}\nlimit_bytes={limit_bytes}",
+                    digest_or_redacted(sha256)
                 )
                 .expect("writing to a string");
             }
-            ResultData::Plan { canonical, digest } => write!(
+            ResultData::Plan { digest } => write!(
                 output,
                 "
 validation=schema-only
 execution_authorization=none
-digest={digest}
-canonical={canonical}"
+digest={}",
+                digest_or_redacted(digest)
             )
             .expect("writing to a string"),
             ResultData::PdfParse {
@@ -240,9 +248,9 @@ limit_bytes={limit_bytes}"
                     output,
                     "\nchecks_run={}\nnetwork_mode={}\nnetwork_contact={}\nnetwork_authorization={}\ntoken_access={}\ntoken_login={}\nbrowser_launch={}\npersistent_write={}",
                     preview.checks_run,
-                    preview.network_mode,
+                    machine_or_redacted(preview.network_mode),
                     preview.network_contact,
-                    preview.network_authorization,
+                    machine_or_redacted(preview.network_authorization),
                     preview.token_access,
                     preview.token_login,
                     preview.browser_launch,
@@ -254,40 +262,42 @@ limit_bytes={limit_bytes}"
                     write!(
                         output,
                         "\ncheck.{number}.id={}\ncheck.{number}.kind={}\ncheck.{number}.state={}\ncheck.{number}.readiness={}\ncheck.{number}.description={}\ncheck.{number}.data_sent={}\ncheck.{number}.target={}\ncheck.{number}.side_effects={}",
-                        check.id,
-                        check.kind,
-                        check.state,
-                        check.readiness,
-                        check.description,
-                        check.data_sent,
-                        check.target,
-                        check.side_effects
+                        machine_or_redacted(&check.id),
+                        machine_or_redacted(check.kind),
+                        machine_or_redacted(check.state),
+                        machine_or_redacted(check.readiness),
+                        display_or_redacted(check.description, MAX_DISPLAY_CHARS),
+                        display_or_redacted(check.data_sent, MAX_DISPLAY_CHARS),
+                        display_or_redacted(&check.target, MAX_DISPLAY_CHARS),
+                        display_or_redacted(check.side_effects, MAX_DISPLAY_CHARS)
                     )
                     .expect("writing to a string");
                 }
             }
             ResultData::IdentityList(entries) => {
-                for (index, entry) in entries.iter().enumerate() {
+                for (index, entry) in entries.iter().take(256).enumerate() {
                     write!(
                         output,
                         "\nidentity.{}.id={}\nidentity.{}.name={}",
                         index + 1,
-                        entry.id,
+                        identity_id_or_redacted(&entry.id),
                         index + 1,
-                        entry.name
+                        display_or_redacted(&entry.name, 80)
                     )
                     .expect("writing to a string");
                 }
             }
         }
-        for warning in self.warnings {
-            write!(output, "\nwarning={warning}").expect("writing to a string");
+        for warning in self.warnings.iter().take(MAX_WARNINGS) {
+            write!(output, "\nwarning={}", warning_or_redacted(warning))
+                .expect("writing to a string");
         }
         if let Some(error) = &self.error {
             write!(
                 output,
                 "\nreason={}\nmessage={}\nretryable=false",
-                error.code, error.message
+                reason_or_redacted(error.code),
+                message_or_redacted(error.message)
             )
             .expect("writing to a string");
         }
@@ -314,14 +324,13 @@ limit_bytes={limit_bytes}"
                 limit_bytes,
             } => format!(
                 "{{\"sha256\":{},\"byte_length\":{},\"limit_bytes\":{}}}",
-                json_string(sha256),
+                json_string(digest_or_redacted(sha256)),
                 byte_length,
                 limit_bytes
             ),
-            ResultData::Plan { canonical, digest } => format!(
-                "{{\"canonical\":{},\"digest\":{},\"execution_authorization\":\"none\",\"validation\":\"schema-only\"}}",
-                canonical,
-                json_string(digest.as_ref())
+            ResultData::Plan { digest } => format!(
+                "{{\"digest\":{},\"execution_authorization\":\"none\",\"validation\":\"schema-only\"}}",
+                json_string(digest_or_redacted(digest))
             ),
             ResultData::PdfParse {
                 byte_length,
@@ -331,12 +340,19 @@ limit_bytes={limit_bytes}"
                 byte_length, limit_bytes
             ),
             ResultData::DoctorPreview(preview) => {
-                serde_json::to_string(preview).expect("preview serialization")
+                serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
             }
             ResultData::IdentityList(entries) => {
                 let entries: Vec<String> = entries
                     .iter()
-                    .map(|entry| serde_json::to_string(entry).expect("string serialization"))
+                    .take(256)
+                    .map(|entry| {
+                        format!(
+                            "{{\"id\":{},\"name\":{}}}",
+                            json_string(identity_id_or_redacted(&entry.id)),
+                            json_string(display_or_redacted(&entry.name, 80))
+                        )
+                    })
                     .collect();
                 format!("{{\"identities\":[{}]}}", entries.join(","))
             }
@@ -344,8 +360,42 @@ limit_bytes={limit_bytes}"
     }
 }
 
-fn json_array(values: &[&str]) -> String {
-    let values: Vec<String> = values.iter().map(|value| json_string(value)).collect();
+fn sanitized_preview(preview: &DoctorPreview) -> DoctorPreview {
+    let mut clean = preview.clone();
+    clean.network_mode = machine_or_redacted(clean.network_mode);
+    clean.network_authorization = machine_or_redacted(clean.network_authorization);
+    for check in &mut clean.checks {
+        check.id = machine_or_redacted(&check.id).to_string();
+        check.kind = machine_or_redacted(check.kind);
+        check.state = machine_or_redacted(check.state);
+        check.readiness = machine_or_redacted(check.readiness);
+        check.description = display_or_redacted(check.description, MAX_DISPLAY_CHARS);
+        check.data_sent = display_or_redacted(check.data_sent, MAX_DISPLAY_CHARS);
+        check.target = display_or_redacted(&check.target, MAX_DISPLAY_CHARS).to_string();
+        check.side_effects = display_or_redacted(check.side_effects, MAX_DISPLAY_CHARS);
+    }
+    clean
+}
+
+fn identity_id_or_redacted(id: &str) -> &str {
+    let valid = id.len() == 35
+        && id.starts_with("id:")
+        && id[3..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if valid {
+        id
+    } else {
+        crate::output_safety::REDACTED_MACHINE_TEXT
+    }
+}
+
+fn json_array(values: &[&'static str]) -> String {
+    let values: Vec<String> = values
+        .iter()
+        .take(MAX_WARNINGS)
+        .map(|value| json_string(warning_or_redacted(value)))
+        .collect();
     format!("[{}]", values.join(","))
 }
 

@@ -1,0 +1,220 @@
+//! Output-boundary text rules shared by human and machine renderers.
+//!
+//! Exact-match scrubbing is not the primary control because transformed or partial
+//! copies can evade it. Results therefore use closed machine identifiers, typed
+//! diagnostics, omission of unneeded input echoes, and bounded display validation.
+
+pub const MAX_MACHINE_TEXT_LEN: usize = 64;
+pub const MAX_HUMAN_TEXT_LEN: usize = 256;
+pub const MAX_DISPLAY_CHARS: usize = 512;
+pub const MAX_WARNINGS: usize = 8;
+pub const REDACTED_MACHINE_TEXT: &str = "output-field-redacted";
+pub const REDACTED_HUMAN_TEXT: &str = "Output field redacted.";
+pub const REDACTED_VALUE: &str = "[redacted]";
+
+const OPERATIONS: &[&str] = &[
+    "cli",
+    "doctor-preview",
+    "file-hash",
+    "help",
+    "identity-list",
+    "identity-setup",
+    "inspect-path",
+    "pdf-parse-check",
+    "plan-validate",
+    "version",
+];
+
+const WARNINGS: &[&str] = &[
+    "catalog-hints-not-authorization",
+    "checks-proposed-not-run",
+    "diagnostic-preview-not-signing-or-trust-evidence",
+    "digest-not-authorization",
+    "network-destinations-require-separate-authorization",
+    "output-writability-test-requires-explicit-request",
+    "pdf-structure-only-not-validation",
+    "pdf-validation-not-performed",
+    "physical-locality-and-os-network-unverified",
+    "signature-validation-and-trust-not-performed",
+];
+
+const REASONS: &[&str] = &[
+    "absolute-drive-path-required",
+    "access-denied",
+    "ambiguous-file-name",
+    "batch-partial",
+    "catalog-busy",
+    "catalog-io-failure",
+    "catalog-location-unavailable",
+    "catalog-operation-failed",
+    "catalog-unavailable",
+    "catalog-write-unknown",
+    "device-object",
+    "device-or-verbatim-namespace",
+    "duplicate-name",
+    "file-path-required",
+    "filesystem-info-unavailable",
+    "filesystem-unsupported",
+    "identity-not-found",
+    "indeterminate-trust",
+    "input-changed-while-reading",
+    "input-exceeds-64-mib",
+    "input-read-failed",
+    "invalid-arguments",
+    "invalid-input",
+    "invalid-name",
+    "invalid-plan",
+    "invalid-signature",
+    "io-failure",
+    "metadata-unavailable",
+    "missing-token",
+    "non-local-volume",
+    "not-a-directory",
+    "not-a-file",
+    "offline-or-virtualized",
+    "operation-blocked",
+    "operational-failure",
+    "outcome-unknown",
+    "parent-traversal-rejected",
+    "path-not-found",
+    "path-open-failed",
+    "pdf-decompressed-limit-exceeded",
+    "pdf-encrypted-unsupported",
+    "pdf-malformed",
+    "pdf-parser-limit-exceeded",
+    "pdf-unsupported",
+    "placeholder-mode-unavailable",
+    "plan-digest-mismatch",
+    "plan-too-large",
+    "private-console-unavailable",
+    "relative-open-unsupported",
+    "reparse-point",
+    "sharing-violation",
+    "unc-network-namespace",
+    "unknown-plan-schema-version",
+    "unsupported-path-component",
+    "volume-mapping-ambiguous",
+    "volume-mapping-unavailable",
+    "volume-open-failed",
+];
+
+const MESSAGES: &[&str] = &[
+    "Batch partially failed.",
+    "Duplicate normalized identity name.",
+    "Encrypted PDFs are unsupported; no document content is returned.",
+    "Identity catalog busy.",
+    "Identity catalog input or output failed.",
+    "Identity catalog location unavailable.",
+    "Identity catalog operation failed.",
+    "Identity catalog unavailable.",
+    "Identity catalog write outcome unknown.",
+    "Identity not found.",
+    "Input changed while reading.",
+    "Input exceeds the 64 MiB size limit.",
+    "Input hashing failed.",
+    "Input or output failed.",
+    "Invalid identity name.",
+    "Invalid input path.",
+    "Invalid input.",
+    "Invalid or unsigned document.",
+    "Invalid reviewable plan.",
+    "Operation blocked.",
+    "Operation failed.",
+    "Outcome unknown; reconcile first.",
+    "PDF input is invalid or unsupported.",
+    "PDF input reading failed.",
+    "Path blocked.",
+    "Private local console unavailable.",
+    "Required token unavailable.",
+    "Trust evidence unavailable.",
+    "Unsupported command line.",
+    "Inspection unsupported.",
+];
+
+pub(crate) fn operation_or_redacted(text: &'static str) -> &'static str {
+    schema_machine_or_redacted(text, OPERATIONS)
+}
+
+pub(crate) fn warning_or_redacted(text: &'static str) -> &'static str {
+    schema_machine_or_redacted(text, WARNINGS)
+}
+
+pub(crate) fn reason_or_redacted(text: &'static str) -> &'static str {
+    schema_machine_or_redacted(text, REASONS)
+}
+
+pub(crate) fn message_or_redacted(text: &'static str) -> &'static str {
+    if is_bounded_ascii(text, MAX_HUMAN_TEXT_LEN) && MESSAGES.contains(&text) {
+        text
+    } else {
+        REDACTED_HUMAN_TEXT
+    }
+}
+
+fn schema_machine_or_redacted(text: &'static str, schema: &[&str]) -> &'static str {
+    if is_machine_text(text) && schema.contains(&text) {
+        text
+    } else {
+        REDACTED_MACHINE_TEXT
+    }
+}
+
+pub(crate) fn machine_or_redacted(text: &str) -> &str {
+    if is_machine_text(text) {
+        text
+    } else {
+        REDACTED_MACHINE_TEXT
+    }
+}
+
+pub fn is_machine_text(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_MACHINE_TEXT_LEN
+        && text.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'-' | b'_' | b'.' | b'/')
+        })
+}
+
+pub fn is_bounded_ascii(text: &str, max_len: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max_len
+        && text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+}
+
+/// Return whether dynamic display text is bounded and safe for one output line.
+/// Unicode is allowed, but control, line/paragraph-separator and bidirectional-control characters are not.
+pub fn is_display_text(text: &str, max_chars: usize) -> bool {
+    (1..=max_chars).contains(&text.chars().count())
+        && !text.chars().any(|character| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+}
+
+pub fn display_or_redacted(text: &str, max_chars: usize) -> &str {
+    if is_display_text(text, max_chars) {
+        text
+    } else {
+        REDACTED_VALUE
+    }
+}
+
+pub fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub fn digest_or_redacted(text: &str) -> &str {
+    if is_sha256_hex(text) {
+        text
+    } else {
+        REDACTED_MACHINE_TEXT
+    }
+}
