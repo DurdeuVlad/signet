@@ -1,4 +1,5 @@
 pub mod batch_journal;
+pub mod diagnostics;
 pub mod file_hash;
 pub mod identity;
 pub mod identity_ui;
