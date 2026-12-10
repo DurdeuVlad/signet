@@ -738,6 +738,26 @@ fn pdf_parse_mode(path: &Path, json: bool) -> Output {
 fn pdf_parse(path: &Path) -> Output {
     pdf_parse_mode(path, false)
 }
+fn pdf_inspect_mode(path: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command.args(["pdf", "inspect"]);
+    if json {
+        command.arg("--json");
+    }
+    command.arg(path).output().unwrap()
+}
+fn signature_pdf(value: &str) -> Vec<u8> {
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Annots [6 0 R] >>".to_vec(),
+        b"<< /Fields [5 0 R] >>".to_vec(),
+        b"<< /FT /Sig /T (Parent) /Kids [6 0 R] >>".to_vec(),
+        format!("<< /Type /Annot /Subtype /Widget /T (Child) /Rect [0 0 0 0]{value} >>").into_bytes(),
+        b"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /M (D:20260101120000Z) /ByteRange [0 10 20 30] /Contents <0102> >>".to_vec(),
+    ];
+    build_pdf(&objects, "")
+}
 fn build_pdf(objects: &[Vec<u8>], trailer_extra: &str) -> Vec<u8> {
     let mut pdf = b"%PDF-1.3\n".to_vec();
     let mut offsets = Vec::new();
@@ -1115,6 +1135,83 @@ fn pdf_parse_check_human_and_json_results_are_equivalent() {
         json["error"]["retryable"].as_bool().unwrap(),
         fields["retryable"].parse::<bool>().unwrap()
     );
+}
+
+#[test]
+fn pdf_inspect_distinguishes_unsigned_empty_and_filled_fields() {
+    let fixture = new_fixture("pdf-inspect-states");
+    for (name, bytes, state) in [
+        ("unsigned.pdf", valid_pdf(), "unsigned"),
+        ("empty.pdf", signature_pdf(""), "empty-signature-fields"),
+        ("indeterminate.pdf", signature_pdf(" /V 7"), "indeterminate"),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, bytes).unwrap();
+        let output = pdf_inspect_mode(&file, false);
+        assert!(output.status.success(), "{name}: {}", stderr(&output));
+        assert!(stdout(&output).contains(&format!("signature_state={state}")));
+    }
+
+    let file = fixture.join("filled.pdf");
+    let bytes = signature_pdf(" /V 7 0 R");
+    fs::write(&file, &bytes).unwrap();
+    let human = pdf_inspect_mode(&file, false);
+    let machine = pdf_inspect_mode(&file, true);
+    let fields = key_values(&stdout(&human));
+    let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(json["operation"], "pdf-inspect");
+    assert_eq!(json["data"]["pdf_state"], "parseable");
+    assert_eq!(json["data"]["signature_state"], "filled-signature-fields");
+    assert_eq!(json["data"]["byte_length"], bytes.len() as u64);
+    assert_eq!(json["data"]["sha256"], hash_path(&file).unwrap().sha256);
+    let human_fields: serde_json::Value =
+        serde_json::from_str(&fields["signature_fields"]).unwrap();
+    assert_eq!(json["data"]["signature_fields"], human_fields);
+    let field = &json["data"]["signature_fields"][0];
+    assert_eq!(field["name"], "Parent.Child");
+    assert_eq!(field["filled"], true);
+    assert_eq!(field["byte_range"], serde_json::json!([0, 10, 20, 30]));
+    assert_eq!(field["subfilter"], "adbe.pkcs7.detached");
+    assert_eq!(field["signing_time"], "D:20260101120000Z");
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 4);
+}
+
+#[test]
+fn pdf_inspect_failure_states_are_typed_and_not_unsigned() {
+    let fixture = new_fixture("pdf-inspect-failures");
+    let malformed = b"%PDF-1.4\nnot a structure\n".to_vec();
+    let encrypted = encrypted_pdf(true);
+    for (name, bytes, exit, pdf_state, reason) in [
+        ("malformed.pdf", malformed, 2, "malformed", "pdf-malformed"),
+        (
+            "encrypted.pdf",
+            encrypted,
+            3,
+            "encrypted",
+            "pdf-encrypted-unsupported",
+        ),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, &bytes).unwrap();
+        let output = pdf_inspect_mode(&file, true);
+        assert_eq!(output.status.code(), Some(exit), "{name}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["data"]["pdf_state"], pdf_state, "{name}");
+        assert_eq!(json["data"]["signature_state"], "not-established", "{name}");
+        assert!(json["data"]["signature_fields"].is_null(), "{name}");
+        let sha256 = hash_path(&file).unwrap().sha256;
+        assert_eq!(json["data"]["sha256"], sha256, "{name}");
+        assert_eq!(json["data"]["byte_length"], bytes.len() as u64, "{name}");
+        assert_eq!(json["error"]["code"], reason, "{name}");
+    }
+
+    let missing = fixture.join("missing.pdf");
+    let output = pdf_inspect_mode(&missing, false);
+    assert_eq!(output.status.code(), Some(3));
+    let error = stderr(&output);
+    assert!(error.contains("path-not-found"));
+    assert!(!error.contains("signature_state=unsigned"));
 }
 
 #[test]
