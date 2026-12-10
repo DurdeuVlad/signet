@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     env, fs, io,
     io::{BufRead, Write},
+    net::TcpListener,
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -1133,4 +1134,194 @@ fn identity_setup_rejects_noninteractive_standard_input() {
         assert!(!text.contains(&fixture.display().to_string()));
     }
     assert!(!fixture.join("identity-catalog.json").exists());
+}
+
+fn doctor_preview(fixture: &Path, args: &[&str], json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command
+        .args(["doctor", "preview"])
+        .args(args)
+        .current_dir(fixture)
+        .env("LOCALAPPDATA", fixture)
+        .env("TEMP", fixture)
+        .env("TMP", fixture);
+    if json {
+        command.arg("--json");
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn doctor_preview_is_offline_by_default() {
+    let fixture = new_fixture("doctor-offline");
+    let default = doctor_preview(&fixture, &[], false);
+    let explicit = doctor_preview(&fixture, &["--offline"], false);
+    assert_eq!(default.status.code(), Some(0));
+    assert_eq!(explicit.status.code(), Some(0));
+    assert!(default.stderr.is_empty());
+    assert_eq!(default.stdout, explicit.stdout);
+
+    let text = String::from_utf8(default.stdout).unwrap();
+    assert!(text.contains("operation=doctor-preview"));
+    assert!(text.contains("checks_run=false"));
+    assert!(text.contains("network_mode=offline-default"));
+    assert!(text.contains("network_contact=false"));
+    assert!(text.contains("network_authorization=separate-online-opt-in-required"));
+    for id in [
+        "pkcs11-module",
+        "token-visibility",
+        "certificate-selection",
+        "clock",
+        "trust-source",
+    ] {
+        assert!(text.contains(&format!(".id={id}")));
+    }
+    assert!(!text.contains(".id=output-directory"));
+    assert!(!text.contains("kind=network"));
+}
+
+#[test]
+fn doctor_preview_human_and_json_are_equivalent() {
+    let fixture = new_fixture("doctor-equivalent");
+    let target = "http://127.0.0.1:9/ocsp";
+    let args = [
+        "--checks",
+        "pkcs11-module,clock,output-directory",
+        "--network-target",
+        target,
+        "--network-target",
+        "http://127.0.0.1:9/tsa",
+    ];
+    let human = doctor_preview(&fixture, &args, false);
+    let machine = doctor_preview(&fixture, &args, true);
+    assert_eq!(human.status.code(), Some(0));
+    assert_eq!(machine.status.code(), Some(0));
+    assert!(human.stderr.is_empty());
+    assert!(machine.stderr.is_empty());
+
+    let text = String::from_utf8(human.stdout).unwrap();
+    let fields = key_values(&text);
+    let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(fields["schema_version"], json["schema_version"]);
+    assert_eq!(fields["operation"], json["operation"]);
+    assert_eq!(fields["status"], json["status"]);
+    let data = json["data"].as_object().unwrap();
+    assert_eq!(data.len(), 9);
+    for (key, value) in data {
+        if key == "checks" {
+            continue;
+        }
+        let expected = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_string);
+        assert_eq!(fields[key.as_str()], expected);
+    }
+    let checks = json["data"]["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5);
+    for (index, check) in checks.iter().enumerate() {
+        let prefix = format!("check.{}", index + 1);
+        let object = check.as_object().unwrap();
+        assert_eq!(object.len(), 8);
+        for (key, value) in object {
+            assert_eq!(
+                fields[format!("{prefix}.{key}").as_str()],
+                value.as_str().unwrap()
+            );
+        }
+    }
+    assert_eq!(
+        text.matches("warning=").count(),
+        json["warnings"].as_array().unwrap().len()
+    );
+}
+
+#[test]
+fn doctor_preview_displays_target_without_contact_login_or_write() {
+    let fixture = new_fixture("doctor-effects");
+    let sentinel = fixture.join("sentinel.txt");
+    let module = fixture.join("eTPKCS11.dll");
+    fs::write(&sentinel, b"synthetic sentinel").unwrap();
+    fs::write(&module, b"synthetic locked module").unwrap();
+    let module_guard = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&module)
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let target = format!("http://{}/ocsp", listener.local_addr().unwrap());
+    let args = [
+        "--checks",
+        "output-directory",
+        "--network-target",
+        target.as_str(),
+    ];
+
+    let output = doctor_preview(&fixture, &args, false);
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(".id=output-directory"));
+    assert!(text.contains("kind=network"));
+    assert!(text.contains(&format!("target={target}")));
+    assert!(text.contains("network_contact=false"));
+    assert!(text.contains("token_access=false"));
+    assert!(text.contains("token_login=false"));
+    assert!(text.contains("browser_launch=false"));
+    assert!(text.contains("persistent_write=false"));
+    assert!(text.contains("state=proposed-not-run"));
+    assert!(text.contains("network-destinations-require-separate-authorization"));
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(fs::read(&sentinel).unwrap(), b"synthetic sentinel");
+    drop(module_guard);
+    assert_eq!(fs::read(&module).unwrap(), b"synthetic locked module");
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 2);
+}
+
+#[test]
+fn doctor_preview_rejects_invalid_and_extra_arguments() {
+    let fixture = new_fixture("doctor-invalid");
+    let cases: &[&[&str]] = &[
+        &["extra"],
+        &["--online"],
+        &["--offline", "--offline"],
+        &["--checks"],
+        &["--checks", "unknown-check"],
+        &["--checks", "clock,clock"],
+        &["--checks", "clock", "--checks", "clock"],
+        &["--network-target"],
+        &["--network-target", "ftp://127.0.0.1/"],
+        &["--network-target", "http://127.0.0.1/?secret=1"],
+        &["--network-target", "http://127.0.0.1:0/"],
+        &["--network-target", "http://127.0.0.1:abc/"],
+        &["--network-target", "http://127.0.0.1:65536/"],
+        &["--network-target", "http://127.0.0.1:/"],
+        &["--network-target", "http://127.0.0.1/\nwarning=fake"],
+        &[
+            "--network-target",
+            "http://127.0.0.1/",
+            "--network-target",
+            "http://127.0.0.1/",
+        ],
+    ];
+    for args in cases {
+        let output = doctor_preview(&fixture, args, false);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let text = stderr(&output);
+        assert!(text.contains("operation=doctor-preview"));
+        assert!(text.contains("invalid-arguments"));
+        let machine = doctor_preview(&fixture, args, true);
+        assert_eq!(machine.status.code(), Some(2));
+        assert!(machine.stderr.is_empty());
+        let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+        assert_eq!(json["operation"], "doctor-preview");
+        assert_eq!(json["status"], "invalid");
+        assert_eq!(json["error"]["code"], "invalid-arguments");
+    }
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 0);
 }

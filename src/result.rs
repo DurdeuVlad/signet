@@ -1,10 +1,10 @@
 use std::fmt::Write;
 
-use crate::identity::IdentityEntry;
+use crate::{diagnostics::DoctorPreview, identity::IdentityEntry};
 
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet identity list [--json] | signet identity setup [--json]";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; identity list reads only the public catalog; identity setup manages only catalog names; plan validate checks a reviewable plan without authorizing execution; signing, verification, vault fields and token links are not implemented yet";
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json]";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; signing, verification, vault fields and token links are not implemented yet";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -115,6 +115,7 @@ pub enum ResultData {
         byte_length: u64,
         limit_bytes: u64,
     },
+    DoctorPreview(Box<DoctorPreview>),
     IdentityList(Vec<IdentityEntry>),
     Plan {
         canonical: Box<str>,
@@ -234,6 +235,37 @@ byte_length={byte_length}
 limit_bytes={limit_bytes}"
             )
             .expect("writing to a string"),
+            ResultData::DoctorPreview(preview) => {
+                write!(
+                    output,
+                    "\nchecks_run={}\nnetwork_mode={}\nnetwork_contact={}\nnetwork_authorization={}\ntoken_access={}\ntoken_login={}\nbrowser_launch={}\npersistent_write={}",
+                    preview.checks_run,
+                    preview.network_mode,
+                    preview.network_contact,
+                    preview.network_authorization,
+                    preview.token_access,
+                    preview.token_login,
+                    preview.browser_launch,
+                    preview.persistent_write
+                )
+                .expect("writing to a string");
+                for (index, check) in preview.checks.iter().enumerate() {
+                    let number = index + 1;
+                    write!(
+                        output,
+                        "\ncheck.{number}.id={}\ncheck.{number}.kind={}\ncheck.{number}.state={}\ncheck.{number}.readiness={}\ncheck.{number}.description={}\ncheck.{number}.data_sent={}\ncheck.{number}.target={}\ncheck.{number}.side_effects={}",
+                        check.id,
+                        check.kind,
+                        check.state,
+                        check.readiness,
+                        check.description,
+                        check.data_sent,
+                        check.target,
+                        check.side_effects
+                    )
+                    .expect("writing to a string");
+                }
+            }
             ResultData::IdentityList(entries) => {
                 for (index, entry) in entries.iter().enumerate() {
                     write!(
@@ -298,6 +330,9 @@ limit_bytes={limit_bytes}"
                 "{{\"parseable\":true,\"byte_length\":{},\"limit_bytes\":{}}}",
                 byte_length, limit_bytes
             ),
+            ResultData::DoctorPreview(preview) => {
+                serde_json::to_string(preview).expect("preview serialization")
+            }
             ResultData::IdentityList(entries) => {
                 let entries: Vec<String> = entries
                     .iter()

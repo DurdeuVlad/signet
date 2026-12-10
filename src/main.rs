@@ -7,6 +7,7 @@ use std::{
 };
 
 use signet::{
+    diagnostics::{self, DEFAULT_CHECKS, LocalCheck, MAX_NETWORK_TARGETS, NetworkTarget},
     file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
     identity::{self, CatalogError},
     identity_ui,
@@ -23,6 +24,12 @@ const FILE_HASH_WARNINGS: &[&str] = &[
 ];
 const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
 const PLAN_WARNINGS: &[&str] = &["digest-not-authorization"];
+const DOCTOR_WARNINGS: &[&str] = &[
+    "checks-proposed-not-run",
+    "network-destinations-require-separate-authorization",
+    "output-writability-test-requires-explicit-request",
+    "diagnostic-preview-not-signing-or-trust-evidence",
+];
 const PDF_PARSE_WARNINGS: &[&str] = &[
     "physical-locality-and-os-network-unverified",
     "pdf-structure-only-not-validation",
@@ -38,6 +45,10 @@ enum Invocation {
     IdentitySetup,
     PlanValidate(Option<String>),
     PdfParse(PathBuf),
+    DoctorPreview {
+        checks: Vec<LocalCheck>,
+        targets: Vec<NetworkTarget>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -56,6 +67,14 @@ fn main() -> ExitCode {
             Invocation::IdentitySetup => identity_setup(json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
+            Invocation::DoctorPreview { checks, targets } => emit(
+                ResultEnvelope::success(
+                    "doctor-preview",
+                    ResultData::DoctorPreview(Box::new(diagnostics::preview(&checks, targets))),
+                    DOCTOR_WARNINGS,
+                ),
+                json,
+            ),
         },
         Err((result, json)) => emit(result, json),
     }
@@ -92,6 +111,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let inspect = first == Some(OsStr::new("inspect-path"));
     let file = first == Some(OsStr::new("file"));
     let pdf = first == Some(OsStr::new("pdf"));
+    let doctor = first == Some(OsStr::new("doctor"));
     let plan_validate = positional.len() >= 2
         && first == Some(OsStr::new("plan"))
         && positional[1].as_os_str() == OsStr::new("validate");
@@ -101,6 +121,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "file-hash"
     } else if pdf {
         "pdf-parse-check"
+    } else if doctor {
+        "doctor-preview"
     } else if plan_validate {
         "plan-validate"
     } else {
@@ -141,6 +163,11 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             _ => Err(invalid(operation)),
         };
     }
+    if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("preview") {
+        return parse_doctor_preview(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("doctor-preview"));
+    }
     if plan_validate {
         let expected = if positional.len() == 3 {
             Some(positional[2].to_string_lossy().into_owned())
@@ -154,6 +181,40 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         }
     }
     Err(invalid(operation))
+}
+
+fn parse_doctor_preview(args: &[OsString]) -> Option<Invocation> {
+    let mut checks = None;
+    let mut targets: Vec<NetworkTarget> = Vec::new();
+    let mut offline = false;
+    let mut index = 0;
+    while index < args.len() {
+        let argument = args[index].as_os_str();
+        if argument == OsStr::new("--offline") && !offline {
+            offline = true;
+            index += 1;
+            continue;
+        }
+        if argument == OsStr::new("--checks") && checks.is_none() && index + 1 < args.len() {
+            checks = Some(LocalCheck::parse_list(args[index + 1].to_str()?)?);
+            index += 2;
+            continue;
+        }
+        if argument == OsStr::new("--network-target") && index + 1 < args.len() {
+            let target = NetworkTarget::parse(args[index + 1].to_str()?)?;
+            if targets.contains(&target) || targets.len() >= MAX_NETWORK_TARGETS {
+                return None;
+            }
+            targets.push(target);
+            index += 2;
+            continue;
+        }
+        return None;
+    }
+    Some(Invocation::DoctorPreview {
+        checks: checks.unwrap_or_else(|| DEFAULT_CHECKS.to_vec()),
+        targets,
+    })
 }
 
 fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
