@@ -1108,3 +1108,29 @@ fn pdf_parse_check_human_and_json_results_are_equivalent() {
         fields["retryable"].parse::<bool>().unwrap()
     );
 }
+
+#[test]
+fn identity_setup_rejects_noninteractive_standard_input() {
+    let fixture = new_fixture("identity-setup-noninteractive");
+    for json in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+        command
+            .args(["identity", "setup"])
+            .env("SIGNET_TEST_CATALOG_DIR", &fixture);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(6));
+        let text = if json {
+            assert!(output.stderr.is_empty());
+            String::from_utf8(output.stdout).unwrap()
+        } else {
+            assert!(output.stdout.is_empty());
+            stderr(&output)
+        };
+        assert!(text.contains("private-console-unavailable"));
+        assert!(!text.contains(&fixture.display().to_string()));
+    }
+    assert!(!fixture.join("identity-catalog.json").exists());
+}

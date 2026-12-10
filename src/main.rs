@@ -9,6 +9,7 @@ use std::{
 use signet::{
     file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
     identity::{self, CatalogError},
+    identity_ui,
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
     pdf_parse::{PdfParseError, parse_path as parse_pdf_file},
     plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
@@ -34,6 +35,7 @@ enum Invocation {
     InspectPath(PathBuf),
     FileHash(PathBuf),
     IdentityList,
+    IdentitySetup,
     PlanValidate(Option<String>),
     PdfParse(PathBuf),
 }
@@ -51,6 +53,7 @@ fn main() -> ExitCode {
             Invocation::InspectPath(path) => inspect_path(path, json),
             Invocation::FileHash(path) => hash_path(path, json),
             Invocation::IdentityList => identity_list(json),
+            Invocation::IdentitySetup => identity_setup(json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
         },
@@ -131,11 +134,12 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         };
         return Ok((invocation, json));
     }
-    if positional.len() == 2
-        && first == Some(OsStr::new("identity"))
-        && positional[1].as_os_str() == OsStr::new("list")
-    {
-        return Ok((Invocation::IdentityList, json));
+    if positional.len() == 2 && first == Some(OsStr::new("identity")) {
+        return match positional[1].as_os_str() {
+            command if command == OsStr::new("list") => Ok((Invocation::IdentityList, json)),
+            command if command == OsStr::new("setup") => Ok((Invocation::IdentitySetup, json)),
+            _ => Err(invalid(operation)),
+        };
     }
     if plan_validate {
         let expected = if positional.len() == 3 {
@@ -272,6 +276,14 @@ fn hash_error(error: HashError) -> SemanticError {
         _ => (ErrorKind::IoFailure, "Input hashing failed."),
     };
     SemanticError::new(kind, error.reason(), message)
+}
+
+fn identity_setup(json: bool) -> ExitCode {
+    let result = match identity::catalog_dir().and_then(|dir| identity_ui::run(&dir)) {
+        Ok(()) => ResultEnvelope::success("identity-setup", ResultData::Empty, &[]),
+        Err(error) => ResultEnvelope::failure("identity-setup", catalog_error(error)),
+    };
+    emit(result, json)
 }
 
 fn catalog_error(error: CatalogError) -> SemanticError {

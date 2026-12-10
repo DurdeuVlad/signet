@@ -15,7 +15,7 @@ Except for the canonical plan object returned by `plan-validate`, results do not
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema_version` | string | Always `"1.0"` for this schema. |
-| `operation` | string | Stable operation: `help`, `version`, `inspect-path`, `file-hash`, `pdf-parse-check`, `identity-list`, `plan-validate`, or `cli` when no valid operation could be selected. |
+| `operation` | string | Stable operation: `help`, `version`, `inspect-path`, `file-hash`, `pdf-parse-check`, `identity-list`, `identity-setup`, `plan-validate`, or `cli` when no valid operation could be selected. |
 | `status` | string | One of `success`, `invalid`, `indeterminate`, `blocked`, `unknown`, `failed`. |
 | `data` | object | Operation-specific typed data; empty for failures. |
 | `warnings` | array of strings | Machine-stable warning identifiers. |
@@ -23,12 +23,13 @@ Except for the canonical plan object returned by `plan-validate`, results do not
 
 Current success data shapes are:
 
-- `help`: `{ "usage": string, "detail": string }`; the detail states that signing, verification and private identity setup are not implemented.
+- `help`: `{ "usage": string, "detail": string }`; the detail states that signing, verification, vault fields and token links are not implemented.
 - `version`: `{ "version": string }`.
 - `inspect-path`: `{ "access": "read-only", "contents_read": false }`, with warning `physical-locality-and-os-network-unverified`.
 - `file-hash`: `{ "sha256": string, "byte_length": number, "limit_bytes": 67108864 }`, with warnings `physical-locality-and-os-network-unverified` and `pdf-validation-not-performed`.
 - `pdf-parse-check`: `{ "parseable": true, "byte_length": number, "limit_bytes": 67108864 }`, with warnings `physical-locality-and-os-network-unverified`, `pdf-structure-only-not-validation` and `signature-validation-and-trust-not-performed`.
 - `identity-list`: `{ "identities": [ { "id": string, "name": string } ] }`, with warning `catalog-hints-not-authorization`.
+- `identity-setup`: `{}` on successful completion or user-initiated exit. The private console prompts are not part of the machine-readable result stream.
 - `identity-list` entries contain only approved display names and opaque IDs; no attributes, token links, PIN status, values, catalog path, generation or vault metadata are exposed.
 - `plan-validate`: `{ "canonical": object, "digest": lowercase-hex, "execution_authorization": "none", "validation": "schema-only" }`, with warning `digest-not-authorization`. The digest is tamper evidence only, never authorization. See [canonical plans](canonical-plans.md).
 
@@ -65,5 +66,6 @@ The canonical reasons above name outcome families. Commands may use a more speci
 - `pdf-parse-check` uses the writer-excluding boundary through its public parse path. Malformed or truncated PDFs use `pdf-malformed` with `status=invalid`, exit 2. Unsupported versions or structures use `pdf-unsupported` with the same outcome. Encrypted input, including empty-password encryption, is blocked with `pdf-encrypted-unsupported`, `status=blocked`, exit 3. Resource excess uses `input-exceeds-64-mib`, `pdf-decompressed-limit-exceeded` or `pdf-parser-limit-exceeded` with `status=invalid`, exit 2. Input read failures are `status=failed`, exit 6.
 - `plan-validate` success is `status=success`, exit 0. It means only that schema validation and any requested digest comparison succeeded. Malformed JSON, oversized input, unknown schema/fields, invalid values and digest mismatch are `status=invalid`, exit 2. Standard-input or result-output I/O failure is `status=failed`, exit 6.
 - `identity-list` success is `status=success`, exit 0. A missing catalog currently means an empty catalog. Malformed, inconsistent, oversized or inaccessible catalog data is `catalog-unavailable` or `catalog-io-failure`, `status=failed`, exit 6; no partial entries are returned.
+- `identity-setup` success or user-initiated quit is `status=success`, exit 0. Noninteractive standard input or missing console input is `private-console-unavailable`, `status=failed`, exit 6. Lock contention is `catalog-busy`, `status=blocked`, exit 3. Catalog publication failure is `catalog-write-unknown`, `status=unknown`, exit 6. Validation and duplicate-name errors are normally resolved inside the interactive flow; if they escape it they are invalid input, exit 2.
 
 `file-hash` reads at most 64 MiB of ordinary input bytes and does not parse or validate PDF structure. `pdf-parse-check` is structural only and is not validation; see [PDF parse-check](pdf-parse-check.md). No production command currently performs signature verification, trust evaluation, token authorization, file-content writes, output publication, plan execution or batch processing. `plan-validate` reads only its standard input and never executes the reviewed operation. The invalid-signature, indeterminate-trust, missing-token, unknown and batch-partial outcomes are therefore exercised only as typed synthetic `ResultEnvelope` values. Result-write failure is a real `io-failure` path. Other inspection host/filesystem failures remain conservatively classified as boundary `blocked` or operational `failed` outcomes until future operations define finer file-I/O semantics.
