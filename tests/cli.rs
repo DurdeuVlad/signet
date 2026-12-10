@@ -719,3 +719,197 @@ fn catalog_path_junction_fails_closed() {
     assert_eq!(output.status.code(), Some(6));
     assert!(stderr(&output).contains("catalog-unavailable"));
 }
+fn pdf_parse_mode(path: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command.args(["pdf", "parse-check"]);
+    if json {
+        command.arg("--json");
+    }
+    command.arg(path).output().unwrap()
+}
+fn pdf_parse(path: &Path) -> Output {
+    pdf_parse_mode(path, false)
+}
+fn build_pdf(objects: &[Vec<u8>], trailer_extra: &str) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj", index + 1).unwrap();
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R {trailer_extra} >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    )
+    .unwrap();
+    pdf
+}
+fn base_objects(catalog_extra: Vec<u8>) -> Vec<Vec<u8>> {
+    let mut catalog = b"<< /Type /Catalog /Pages 2 0 R".to_vec();
+    catalog.extend_from_slice(&catalog_extra);
+    catalog.extend_from_slice(b" >>");
+    vec![
+        catalog,
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_vec(),
+    ]
+}
+fn valid_pdf() -> Vec<u8> {
+    build_pdf(&base_objects(Vec::new()), "")
+}
+fn stream_pdf(payload: &[u8]) -> Vec<u8> {
+    let mut objects = base_objects(Vec::new());
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 4 0 R >>".to_vec();
+    let mut stream = format!("<< /Length {} >>\nstream\n", payload.len()).into_bytes();
+    stream.extend_from_slice(payload);
+    stream.extend_from_slice(b"\nendstream");
+    objects.push(stream);
+    build_pdf(&objects, "")
+}
+fn encrypted_pdf(empty: bool) -> Vec<u8> {
+    let material = if empty {
+        "36451bd39d753b7c1d10922c28e6665aa4f3353fb0348b536893e3b1db5c579bf73b4c4b93c1a967065460b1a6ccaaaa28bf4e5e4e758a4164004e56fffa0108"
+    } else {
+        "6ef3764ad26cfe3cab68706fc26c9413d80d47b053374529a32e1405eeba42c157274ef0a0863b6ceb1b8365850e925328bf4e5e4e758a4164004e56fffa0108"
+    };
+    let (owner, user) = material.split_at(64);
+    let mut objects = base_objects(Vec::new());
+    objects.push(
+        format!(
+            "<< /V 2 /R 3 /Length 128 /P 4294967292 /Filter /Standard /O <{owner}> /U <{user}> >>"
+        )
+        .into_bytes(),
+    );
+    let trailer = "/Encrypt 4 0 R /ID [<6466636166353432373930333230366464313134343164306235626139363162><6466636166353432373930333230366464313134343164306235626139363162>]";
+    build_pdf(&objects, trailer)
+}
+fn run_length_stream(prefix: &[u8], zeros: usize) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    if !prefix.is_empty() {
+        encoded.push(prefix.len() as u8 - 1);
+        encoded.extend_from_slice(prefix);
+    }
+    encoded.extend([129, 0].repeat(zeros / 128));
+    encoded.push(128);
+    encoded
+}
+fn stream_object(payload: Vec<u8>, object_type: &str) -> Vec<u8> {
+    let mut object = format!(
+        "<< {object_type}/Length {} /Filter /RunLengthDecode >>\nstream\n",
+        payload.len()
+    )
+    .into_bytes();
+    object.extend_from_slice(&payload);
+    object.extend_from_slice(b"\nendstream");
+    object
+}
+fn compressed_bomb_pdf() -> Vec<u8> {
+    let part = 40 * 1024 * 1024;
+    let mut objects = base_objects(Vec::new());
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 5 0 R >>".to_vec();
+    objects.push(stream_object(
+        run_length_stream(b"5 0 null", part),
+        "/Type /ObjStm /N 1 /First 4 ",
+    ));
+    objects.push(stream_object(run_length_stream(b"", part), ""));
+    build_pdf(&objects, "")
+}
+
+#[test]
+fn pdf_parse_check_accepts_a_supported_unencrypted_pdf() {
+    let fixture = new_fixture("pdf-parse-valid");
+    let file = fixture.join("valid.pdf");
+    let bytes = valid_pdf();
+    fs::write(&file, &bytes).unwrap();
+    let output = pdf_parse(&file);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("operation=pdf-parse-check"));
+    assert!(text.contains("parseable=true"));
+    assert!(text.contains("pdf-structure-only-not-validation"));
+    assert!(text.contains("signature-validation-and-trust-not-performed"));
+    assert!(!text.contains("MediaBox"));
+    let machine = pdf_parse_mode(&file, true);
+    let json = stdout(&machine);
+    assert!(json.contains("\"parseable\":true"));
+    let dense = format!("{}x{}", "[".repeat(70), "]".repeat(70));
+    for payload in [b"/Encrypt".as_slice(), dense.as_bytes()] {
+        fs::write(&file, stream_pdf(payload)).unwrap();
+        assert!(pdf_parse(&file).status.success(), "stream payload rejected");
+    }
+}
+#[test]
+fn pdf_parse_check_rejects_malformed_truncated_and_unsupported_inputs() {
+    let fixture = new_fixture("pdf-parse-invalid");
+    let valid = valid_pdf();
+    let mut unsupported = valid.clone();
+    unsupported[5] = b'9';
+    let mut damaged = valid.clone();
+    let xref = damaged
+        .windows(5)
+        .position(|w| {
+            w == b"xref
+"
+        })
+        .unwrap()
+        + 5;
+    let count = xref + damaged[xref..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    let entry = count + damaged[count..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    damaged[entry + 9] += 1;
+    for (name, bytes, reason) in [
+        ("damaged-xref.pdf", damaged, "pdf-malformed"),
+        (
+            "malformed.pdf",
+            b"%PDF-1.4\nnot a structure\n".to_vec(),
+            "pdf-malformed",
+        ),
+        (
+            "truncated.pdf",
+            valid[..valid.len() / 2].to_vec(),
+            "pdf-malformed",
+        ),
+        ("unsupported.pdf", unsupported, "pdf-unsupported"),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, bytes).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.code(), Some(2), "{name}");
+        let error = stderr(&output);
+        assert!(error.contains("operation=pdf-parse-check"));
+        assert!(error.contains(reason), "{name}: {error}");
+    }
+}
+#[test]
+fn pdf_parse_check_rejects_password_and_empty_password_encryption() {
+    let fixture = new_fixture("pdf-parse-encrypted");
+    for (name, empty) in [("empty.pdf", true), ("secret.pdf", false)] {
+        let file = fixture.join(name);
+        fs::write(&file, encrypted_pdf(empty)).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.code(), Some(3), "{name}");
+        let error = stderr(&output);
+        assert!(
+            error.contains("pdf-encrypted-unsupported"),
+            "{name}: {error}"
+        );
+        assert!(!error.contains("36451bd3"));
+    }
+}
+#[test]
+fn pdf_parse_check_enforces_the_aggregate_decoded_stream_limit() {
+    let fixture = new_fixture("pdf-parse-bomb");
+    let file = fixture.join("compressed-bomb.pdf");
+    let bytes = compressed_bomb_pdf();
+    fs::write(&file, &bytes).unwrap();
+    let output = pdf_parse(&file);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("pdf-decompressed-limit-exceeded"));
+}

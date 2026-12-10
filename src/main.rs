@@ -10,6 +10,7 @@ use signet::{
     file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
     identity::{self, CatalogError},
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
+    pdf_parse::{PdfParseError, parse_path as parse_pdf_file},
     plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
@@ -21,6 +22,11 @@ const FILE_HASH_WARNINGS: &[&str] = &[
 ];
 const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
 const PLAN_WARNINGS: &[&str] = &["digest-not-authorization"];
+const PDF_PARSE_WARNINGS: &[&str] = &[
+    "physical-locality-and-os-network-unverified",
+    "pdf-structure-only-not-validation",
+    "signature-validation-and-trust-not-performed",
+];
 
 enum Invocation {
     Help,
@@ -29,6 +35,7 @@ enum Invocation {
     FileHash(PathBuf),
     IdentityList,
     PlanValidate(Option<String>),
+    PdfParse(PathBuf),
 }
 
 fn main() -> ExitCode {
@@ -45,6 +52,7 @@ fn main() -> ExitCode {
             Invocation::FileHash(path) => hash_path(path, json),
             Invocation::IdentityList => identity_list(json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
+            Invocation::PdfParse(path) => parse_pdf_path(path, json),
         },
         Err((result, json)) => emit(result, json),
     }
@@ -80,6 +88,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let first = positional.first().map(|arg| arg.as_os_str());
     let inspect = first == Some(OsStr::new("inspect-path"));
     let file = first == Some(OsStr::new("file"));
+    let pdf = first == Some(OsStr::new("pdf"));
     let plan_validate = positional.len() >= 2
         && first == Some(OsStr::new("plan"))
         && positional[1].as_os_str() == OsStr::new("validate");
@@ -87,6 +96,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "inspect-path"
     } else if file {
         "file-hash"
+    } else if pdf {
+        "pdf-parse-check"
     } else if plan_validate {
         "plan-validate"
     } else {
@@ -108,14 +119,17 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         ));
     }
     if positional.len() == 3
-        && file
-        && positional[1].as_os_str() == OsStr::new("hash")
+        && (file || pdf)
+        && positional[1].as_os_str() == OsStr::new(if file { "hash" } else { "parse-check" })
         && !positional[2].to_string_lossy().starts_with('-')
     {
-        return Ok((
-            Invocation::FileHash(PathBuf::from(positional[2].as_os_str())),
-            json,
-        ));
+        let path = PathBuf::from(positional[2].as_os_str());
+        let invocation = if file {
+            Invocation::FileHash(path)
+        } else {
+            Invocation::PdfParse(path)
+        };
+        return Ok((invocation, json));
     }
     if positional.len() == 2
         && first == Some(OsStr::new("identity"))
@@ -213,6 +227,38 @@ fn plan_error(error: PlanError) -> SemanticError {
         error.reason(),
         "Invalid reviewable plan.",
     )
+}
+
+fn parse_pdf_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match parse_pdf_file(&path) {
+        Ok(report) => ResultEnvelope::success(
+            "pdf-parse-check",
+            ResultData::PdfParse {
+                byte_length: report.byte_length,
+                limit_bytes: MAX_INPUT_BYTES,
+            },
+            PDF_PARSE_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("pdf-parse-check", pdf_error(error)),
+    };
+    emit(result, json)
+}
+
+fn pdf_error(error: PdfParseError) -> SemanticError {
+    use PdfParseError::*;
+    let (kind, message) = match error {
+        Open(error) => return boundary_error(error),
+        Encrypted => (
+            ErrorKind::OperationBlocked,
+            "Encrypted PDFs are unsupported; no document content is returned.",
+        ),
+        InputTooLarge | DecodeLimitExceeded | ParserLimitExceeded | Unsupported | Malformed => (
+            ErrorKind::InvalidInput,
+            "PDF input is invalid or unsupported.",
+        ),
+        _ => (ErrorKind::IoFailure, "PDF input reading failed."),
+    };
+    SemanticError::new(kind, error.reason(), message)
 }
 
 fn hash_error(error: HashError) -> SemanticError {
