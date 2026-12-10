@@ -7,6 +7,7 @@ pub mod local_boundary;
 pub mod mcp;
 pub mod output_safety;
 pub mod pdf_parse;
+pub mod pdf_sign;
 pub mod plan;
 pub mod publish;
 pub mod result;
