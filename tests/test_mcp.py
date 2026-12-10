@@ -116,7 +116,18 @@ class McpStdioTests(unittest.TestCase):
         for index, expected in reasons.items():
             self.assertEqual(frames[index]["error"]["data"]["reason"], expected)
         self.assertEqual(frames[5]["error"]["data"]["supported"], [PROTOCOL])
+        self.assertEqual(frames[5]["error"]["data"]["requested"], "2025-11-25")
         self.assertEqual(frames[8]["result"]["resultType"], "complete")
+
+    def test_unsafe_requested_protocol_version_is_redacted(self):
+        marker = "synthetic-credential-canary-b52c"
+        data = request("bad-version", "tools/list").replace(PROTOCOL, marker).encode()
+        code, stdout, stderr = run_server(data)
+        self.assertEqual((code, stderr), (0, b""))
+        error = responses(stdout)[0]["error"]
+        self.assertEqual(error["code"], -32022)
+        self.assertEqual(error["data"]["requested"], "redacted-version")
+        self.assertNotIn(marker.encode(), stdout)
 
     def test_eof_partial_frame_and_exact_message_limit(self):
         code, stdout, stderr = run_server(b"")

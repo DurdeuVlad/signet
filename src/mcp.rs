@@ -174,7 +174,9 @@ fn validate_meta(params: &Map<String, Value>, id: &Value) -> Result<(), Value> {
             id.clone(),
             -32022,
             "Unsupported protocol version",
-            Some(json!({"supported": [MCP_PROTOCOL_VERSION], "requested": version})),
+            Some(
+                json!({"supported": [MCP_PROTOCOL_VERSION], "requested": requested_version_or_redacted(version)}),
+            ),
         ));
     }
     if !meta.get(META_CAPABILITIES).is_some_and(Value::is_object) {
@@ -190,6 +192,18 @@ fn validate_meta(params: &Map<String, Value>, id: &Value) -> Result<(), Value> {
         }
     }
     Ok(())
+}
+
+fn requested_version_or_redacted(version: &str) -> &str {
+    let bytes = version.as_bytes();
+    let valid = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit());
+    if valid { version } else { "redacted-version" }
 }
 
 fn dispatch(method: &str, params: &Map<String, Value>, id: &Value) -> Value {

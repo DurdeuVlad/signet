@@ -16,6 +16,10 @@ use std::{
 
 use signet::file_hash::{MAX_INPUT_BYTES, hash_path};
 use signet::local_boundary::{open_read_only, open_read_only_excluding_writers};
+const PIN_CANARY: &str = "synthetic-pin-canary-3f9a";
+const CREDENTIAL_CANARY: &str = "synthetic-credential-canary-b52c";
+const DOCUMENT_CANARY: &str = "synthetic-document-canary-e91d";
+
 use windows_sys::Win32::{
     Foundation::CloseHandle,
     System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE},
@@ -145,8 +149,8 @@ fn ordinary_local_file_is_supported_without_content_output() {
 #[test]
 fn human_and_json_success_are_equivalent_and_write_nothing() {
     let fixture = new_fixture("result-success");
-    let file = fixture.join("unicode-文件 name.txt");
-    fs::write(&file, b"synthetic secret marker").unwrap();
+    let file = fixture.join(format!("unicode-文件-{CREDENTIAL_CANARY}.txt"));
+    fs::write(&file, DOCUMENT_CANARY.as_bytes()).unwrap();
 
     let human = inspect_mode(&file, false);
     let machine = inspect_mode(&file, true);
@@ -175,8 +179,11 @@ fn human_and_json_success_are_equivalent_and_write_nothing() {
         fields["warning"],
         "physical-locality-and-os-network-unverified"
     );
-    assert!(!text.contains("synthetic secret marker"));
-    assert_eq!(fs::read(&file).unwrap(), b"synthetic secret marker");
+    assert!(!text.contains(CREDENTIAL_CANARY));
+    assert!(!text.contains(DOCUMENT_CANARY));
+    assert!(!json.contains(CREDENTIAL_CANARY));
+    assert!(!json.contains(DOCUMENT_CANARY));
+    assert_eq!(fs::read(&file).unwrap(), DOCUMENT_CANARY.as_bytes());
     assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
 }
 
@@ -689,7 +696,7 @@ fn inconsistent_catalog_fails_closed_without_path_or_details() {
         ),
         (
             "secret-field",
-            r#"{"schema_version":"signet.identity-catalog.v1","identities":[],"pin":"0000"}"#,
+            r#"{"schema_version":"signet.identity-catalog.v1","identities":[],"pin":"synthetic-pin-canary-3f9a"}"#,
         ),
     ];
     for (name, contents) in cases {
@@ -700,7 +707,7 @@ fn inconsistent_catalog_fails_closed_without_path_or_details() {
         let text = stderr(&output);
         assert!(text.contains("catalog-unavailable"));
         assert!(!text.contains(&fixture.display().to_string()));
-        assert!(!text.contains("0000"));
+        assert!(!text.contains(PIN_CANARY));
     }
 }
 
