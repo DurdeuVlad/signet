@@ -774,6 +774,11 @@ fn stream_pdf(payload: &[u8]) -> Vec<u8> {
     objects.push(stream);
     build_pdf(&objects, "")
 }
+fn counted_objects_pdf(count: usize) -> Vec<u8> {
+    let mut objects = base_objects(Vec::new());
+    objects.resize(count, b"null".to_vec());
+    build_pdf(&objects, "")
+}
 fn encrypted_pdf(empty: bool) -> Vec<u8> {
     let material = if empty {
         "36451bd39d753b7c1d10922c28e6665aa4f3353fb0348b536893e3b1db5c579bf73b4c4b93c1a967065460b1a6ccaaaa28bf4e5e4e758a4164004e56fffa0108"
@@ -790,6 +795,10 @@ fn encrypted_pdf(empty: bool) -> Vec<u8> {
     );
     let trailer = "/Encrypt 4 0 R /ID [<6466636166353432373930333230366464313134343164306235626139363162><6466636166353432373930333230366464313134343164306235626139363162>]";
     build_pdf(&objects, trailer)
+}
+fn nested_pdf(depth: usize) -> Vec<u8> {
+    let nested = format!(" /X {}1{}", "[".repeat(depth), "]".repeat(depth)).into_bytes();
+    build_pdf(&base_objects(nested), "")
 }
 fn run_length_stream(prefix: &[u8], zeros: usize) -> Vec<u8> {
     let mut encoded = Vec::new();
@@ -820,6 +829,22 @@ fn compressed_bomb_pdf() -> Vec<u8> {
         "/Type /ObjStm /N 1 /First 4 ",
     ));
     objects.push(stream_object(run_length_stream(b"", part), ""));
+    build_pdf(&objects, "")
+}
+
+fn filter_shape_pdf(filter: &str) -> Vec<u8> {
+    let payload = [0, b'x', 128];
+    let mut objects = base_objects(Vec::new());
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 4 0 R >>".to_vec();
+    let mut stream = format!(
+        "<< /Length {} /Filter {} >>\nstream\n",
+        payload.len(),
+        filter
+    )
+    .into_bytes();
+    stream.extend_from_slice(&payload);
+    stream.extend_from_slice(b"\nendstream");
+    objects.push(stream);
     build_pdf(&objects, "")
 }
 
@@ -904,6 +929,88 @@ fn pdf_parse_check_rejects_password_and_empty_password_encryption() {
     }
 }
 #[test]
+fn pdf_parse_check_uses_the_local_boundary_and_input_limit() {
+    let fixture = new_fixture("pdf-parse-boundary");
+    let mut exact_bytes = valid_pdf();
+    let insert = exact_bytes
+        .windows(10)
+        .position(|w| {
+            w == b"startxref
+"
+        })
+        .unwrap();
+    exact_bytes.splice(
+        insert..insert,
+        std::iter::repeat_n(b' ', MAX_INPUT_BYTES as usize - exact_bytes.len()),
+    );
+    let exact = fixture.join("exact-64-mib.pdf");
+    fs::write(&exact, exact_bytes).unwrap();
+    assert!(pdf_parse(&exact).status.success());
+    let large = fixture.join("large.pdf");
+    fs::File::create(&large)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES + 1)
+        .unwrap();
+    let output = pdf_parse(&large);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("input-exceeds-64-mib"));
+}
+#[test]
+fn pdf_parse_check_enforces_the_exact_object_count_boundary() {
+    let fixture = new_fixture("pdf-parse-objects");
+    for (count, accepted) in [(1024, true), (1025, false)] {
+        let file = fixture.join(format!("objects-{count}.pdf"));
+        fs::write(&file, counted_objects_pdf(count)).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.success(), accepted, "count {count}");
+        if !accepted {
+            assert!(stderr(&output).contains("pdf-parser-limit-exceeded"));
+        }
+    }
+}
+#[test]
+fn pdf_parse_check_enforces_the_exact_nesting_boundary() {
+    let fixture = new_fixture("pdf-parse-nesting");
+    for (depth, accepted) in [(63, true), (64, false)] {
+        let file = fixture.join(format!("nested-{depth}.pdf"));
+        fs::write(&file, nested_pdf(depth)).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.success(), accepted, "depth {depth}");
+        if !accepted {
+            assert_eq!(output.status.code(), Some(2));
+            assert!(stderr(&output).contains("pdf-parser-limit-exceeded"));
+        }
+    }
+}
+#[test]
+fn stream_dictionary_nesting_is_counted() {
+    let fixture = new_fixture("pdf-parse-stream-nesting");
+    let nested = format!(" /X {}1{}", "[".repeat(64), "]".repeat(64));
+    let payload = b"x".to_vec();
+    let mut stream = format!(
+        "<< /Length {}{} >>
+stream
+",
+        payload.len(),
+        nested
+    )
+    .into_bytes();
+    stream.extend_from_slice(&payload);
+    stream.extend_from_slice(
+        b"
+endstream",
+    );
+    let mut objects = base_objects(Vec::new());
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 4 0 R >>".to_vec();
+    objects.push(stream);
+    let file = fixture.join("nested-stream.pdf");
+    fs::write(&file, build_pdf(&objects, "")).unwrap();
+    let output = pdf_parse(&file);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("pdf-parser-limit-exceeded"));
+}
+
+#[test]
 fn pdf_parse_check_enforces_the_aggregate_decoded_stream_limit() {
     let fixture = new_fixture("pdf-parse-bomb");
     let file = fixture.join("compressed-bomb.pdf");
@@ -912,4 +1019,92 @@ fn pdf_parse_check_enforces_the_aggregate_decoded_stream_limit() {
     let output = pdf_parse(&file);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("pdf-decompressed-limit-exceeded"));
+}
+
+#[test]
+fn pdf_parse_check_rejects_invalid_filter_shapes_but_accepts_a_filter_array() {
+    let fixture = new_fixture("pdf-parse-filter-shapes");
+    for (name, filter, accepted) in [
+        ("array.pdf", "[/RunLengthDecode]", true),
+        ("integer.pdf", "12", false),
+        ("mixed-array.pdf", "[/RunLengthDecode 12]", false),
+        ("string.pdf", "(RunLengthDecode)", false),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, filter_shape_pdf(filter)).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.success(), accepted, "{name}");
+        if !accepted {
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(stderr(&output).contains("pdf-unsupported"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn pdf_parse_check_human_and_json_results_are_equivalent() {
+    let fixture = new_fixture("pdf-parse-result-parity");
+    let file = fixture.join("valid.pdf");
+    fs::write(&file, valid_pdf()).unwrap();
+    let human = pdf_parse(&file);
+    let machine = pdf_parse_mode(&file, true);
+    assert!(human.stderr.is_empty());
+    assert!(machine.stderr.is_empty());
+    assert_eq!(human.status.code(), machine.status.code());
+    let text = stdout(&human);
+    let fields = key_values(&text);
+    let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(
+        json["schema_version"].as_str().unwrap(),
+        fields["schema_version"]
+    );
+    assert_eq!(json["operation"].as_str().unwrap(), fields["operation"]);
+    assert_eq!(json["status"].as_str().unwrap(), fields["status"]);
+    assert_eq!(
+        json["data"]["parseable"].as_bool().unwrap(),
+        fields["parseable"].parse::<bool>().unwrap()
+    );
+    assert_eq!(
+        json["data"]["byte_length"].as_u64().unwrap(),
+        fields["byte_length"].parse::<u64>().unwrap()
+    );
+    assert_eq!(
+        json["data"]["limit_bytes"].as_u64().unwrap(),
+        fields["limit_bytes"].parse::<u64>().unwrap()
+    );
+    let human_warnings: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("warning="))
+        .collect();
+    let json_warnings: Vec<&str> = json["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning.as_str().unwrap())
+        .collect();
+    assert_eq!(human_warnings, json_warnings);
+
+    fs::write(&file, b"%PDF-1.4\nnot a structure\n").unwrap();
+    let human = pdf_parse(&file);
+    let machine = pdf_parse_mode(&file, true);
+    assert!(human.stdout.is_empty());
+    assert!(machine.stderr.is_empty());
+    assert_eq!(human.status.code(), machine.status.code());
+    let fields = key_values(&stderr(&human));
+    let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(
+        json["schema_version"].as_str().unwrap(),
+        fields["schema_version"]
+    );
+    assert_eq!(json["operation"].as_str().unwrap(), fields["operation"]);
+    assert_eq!(json["status"].as_str().unwrap(), fields["status"]);
+    assert_eq!(json["error"]["code"].as_str().unwrap(), fields["reason"]);
+    assert_eq!(
+        json["error"]["message"].as_str().unwrap(),
+        fields["message"]
+    );
+    assert_eq!(
+        json["error"]["retryable"].as_bool().unwrap(),
+        fields["retryable"].parse::<bool>().unwrap()
+    );
 }
