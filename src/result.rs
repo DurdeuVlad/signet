@@ -11,11 +11,12 @@ use crate::{
     pdf_parse::{MAX_BYTE_RANGE_VALUES, MAX_OBJECTS, SignatureFieldReport},
     pdf_preview::DocumentPreview,
     pdf_sign::PdfSignPreview,
+    token::DiscoveryReport,
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf inspect [--json] PATH | signet document preview [--json] PATH --page N [--rect X,Y,W,H] | signet pdf-sign preview [--json] < PLAN | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf inspect reports unauthenticated signature-field metadata without cryptographic validation; document preview reports bounded page geometry and unsigned placement without rendering, token or network access; pdf-sign preview inspects a canonical signing plan without file reads, token or network access; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes static discovery only; signing, verification, vault fields and token links are not implemented yet";
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf inspect [--json] PATH | signet document preview [--json] PATH --page N [--rect X,Y,W,H] | signet pdf-sign preview [--json] < PLAN | signet token list [--fixture PATH] [--json] | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf inspect reports unauthenticated signature-field metadata without cryptographic validation; document preview reports bounded page geometry and unsigned placement without rendering, token or network access; pdf-sign preview inspects a canonical signing plan without file reads, token or network access; token list reads an explicit synthetic fixture only and never logs in because live PKCS#11 discovery is not implemented; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes static discovery only; signing, verification, vault fields and token links are not implemented yet";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -106,6 +107,11 @@ impl SemanticError {
         Self::new(kind, code, message)
     }
 
+    pub fn with_code(kind: ErrorKind, code: &'static str) -> Self {
+        let (_, _, _, message) = kind.spec();
+        Self::new(kind, code, message)
+    }
+
     fn status(&self) -> Status {
         self.kind.spec().0
     }
@@ -128,6 +134,7 @@ pub enum ResultData {
     },
     DoctorPreview(Box<DoctorPreview>),
     IdentityList(Vec<IdentityEntry>),
+    TokenList(Box<DiscoveryReport>),
     Plan {
         digest: Box<str>,
     },
@@ -318,6 +325,12 @@ limit_bytes={limit_bytes}"
                 )
                 .expect("writing to a string");
             }
+            ResultData::TokenList(report) => write!(
+                output,
+                "\ndiscovery={}",
+                serde_json::to_string(report).expect("token serialization")
+            )
+            .expect("writing to a string"),
             ResultData::DoctorPreview(preview) => {
                 write!(
                     output,
@@ -423,6 +436,9 @@ limit_bytes={limit_bytes}"
                 byte_length, limit_bytes
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
+            ResultData::TokenList(report) => {
+                serde_json::to_string(report).expect("token serialization")
+            }
             ResultData::DoctorPreview(preview) => {
                 serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
             }
