@@ -16,6 +16,7 @@ use signet::{
     pdf_sign::{PdfSignPreviewError, preview_plan as preview_pdf_sign_plan},
     plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
     result::{ErrorKind, PdfInspectData, ResultData, ResultEnvelope, SemanticError, Status},
+    token::{self, TokenError},
 };
 
 const INSPECT_WARNINGS: &[&str] = &["physical-locality-and-os-network-unverified"];
@@ -24,6 +25,11 @@ const FILE_HASH_WARNINGS: &[&str] = &[
     "pdf-validation-not-performed",
 ];
 const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
+const TOKEN_WARNINGS: &[&str] = &[
+    "fixture-backed-discovery-not-live-token",
+    "certificate-metadata-not-trust-evidence",
+    "key-capability-not-signing-proof",
+];
 const PLAN_WARNINGS: &[&str] = &["digest-not-authorization"];
 const PDF_SIGN_PREVIEW_WARNINGS: &[&str] = &[
     "preview-not-a-signature-or-authorization",
@@ -50,6 +56,7 @@ enum Invocation {
     FileHash(PathBuf),
     IdentityList,
     IdentitySetup,
+    TokenList(Option<PathBuf>),
     PlanValidate(Option<String>),
     PdfSignPreview,
     PdfParse(PathBuf),
@@ -75,6 +82,7 @@ fn main() -> ExitCode {
             Invocation::FileHash(path) => hash_path(path, json),
             Invocation::IdentityList => identity_list(json),
             Invocation::IdentitySetup => identity_setup(json),
+            Invocation::TokenList(path) => token_list(path, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::PdfSignPreview => pdf_sign_preview(json),
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
@@ -127,6 +135,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let pdf_sign = first == Some(OsStr::new("pdf-sign"));
     let subcommand = positional.get(1).map(|arg| arg.as_os_str());
     let pdf_inspect = pdf && subcommand == Some(OsStr::new("inspect"));
+    let token_list = first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("list"));
     let doctor = first == Some(OsStr::new("doctor"));
     let plan_validate = positional.len() >= 2
         && first == Some(OsStr::new("plan"))
@@ -141,6 +150,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "pdf-parse-check"
     } else if pdf_sign {
         "pdf-sign-preview"
+    } else if token_list {
+        "token-list"
     } else if doctor {
         "doctor-preview"
     } else if plan_validate {
@@ -177,6 +188,21 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     }
     if positional.len() == 2 && pdf_sign && positional[1].as_os_str() == OsStr::new("preview") {
         return Ok((Invocation::PdfSignPreview, json));
+    }
+    if token_list {
+        if positional.len() == 2 {
+            return Ok((Invocation::TokenList(None), json));
+        }
+        if positional.len() == 4
+            && positional[2].as_os_str() == OsStr::new("--fixture")
+            && !positional[3].to_string_lossy().starts_with('-')
+        {
+            return Ok((
+                Invocation::TokenList(Some(PathBuf::from(positional[3].as_os_str()))),
+                json,
+            ));
+        }
+        return Err(invalid(operation));
     }
     if positional.len() == 2 && first == Some(OsStr::new("identity")) {
         return match positional[1].as_os_str() {
@@ -282,6 +308,40 @@ fn identity_list(json: bool) -> ExitCode {
         Err(error) => ResultEnvelope::failure("identity-list", catalog_error(error)),
     };
     emit(result, json)
+}
+
+fn token_list(path: Option<PathBuf>, json: bool) -> ExitCode {
+    let result = match path {
+        None => ResultEnvelope::failure(
+            "token-list",
+            SemanticError::with_code(
+                ErrorKind::OperationalFailure,
+                "live-token-discovery-unsupported",
+            ),
+        ),
+        Some(path) => match token::discover_fixture(&path) {
+            Ok(report) => ResultEnvelope::success(
+                "token-list",
+                ResultData::TokenList(Box::new(report)),
+                TOKEN_WARNINGS,
+            ),
+            Err(error) => ResultEnvelope::failure("token-list", token_error(error)),
+        },
+    };
+    emit(result, json)
+}
+
+fn token_error(error: TokenError) -> SemanticError {
+    use ErrorKind::*;
+    use TokenError::*;
+    let (kind, code) = match error {
+        Open(error) => return boundary_error(error),
+        ReadFailed => (IoFailure, "input-read-failed"),
+        InvalidFixture => (InvalidInput, "token-fixture-invalid"),
+        NoToken => (MissingToken, "token-not-found"),
+        AmbiguousToken => (MissingToken, "token-ambiguous"),
+    };
+    SemanticError::with_code(kind, code)
 }
 
 fn mcp_serve() -> ExitCode {

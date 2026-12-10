@@ -1,6 +1,6 @@
 # MCP stdio discovery
 
-Status: implemented only for local static discovery. MCP execution of document, identity, signing, verification, preview, audit, token, credential, or network operations is not implemented.
+Status: implemented only for local static discovery. MCP execution of document, identity, signing, verification, preview, audit, token, credential, or network operations is not implemented. Token discovery is CLI-only and fixture-backed.
 
 ## Transport and protocol
 
@@ -39,7 +39,7 @@ Resource content is embedded at compile time. Reading it does not open the docum
 
 ## Current operation surface
 
-The MCP server exposes only `signet_describe_contracts`; calling it returns static text and cannot invoke another operation. The current CLI operations are `inspect-path`, `file hash`, `pdf parse-check`, `pdf inspect`, `pdf-sign preview`, `identity list`, `identity setup`, `doctor preview`, and `plan validate`, plus `help` and `version`. The Windows file-publication and batch-journal primitives are internal library components only. None of those operations or primitives is invocable through MCP in this build. `pdf inspect` is CLI-only signature-field metadata inspection, not cryptographic validation. `pdf-sign preview` is CLI-only metadata validation, not visual rendering or signing. Signing, signature verification, visual signature rendering, trust evaluation, plan execution, output publication, batch execution, audit writing, token access and network probing remain unimplemented through both MCP and the CLI. Private identity setup exists only as an interactive CLI catalog operation and is not invocable through MCP.
+The MCP server exposes only `signet_describe_contracts`; calling it returns static text and cannot invoke another operation. The current CLI operations are `inspect-path`, `file hash`, `pdf parse-check`, `pdf inspect`, `pdf-sign preview`, `token list`, `identity list`, `identity setup`, `doctor preview`, and `plan validate`, plus `help` and `version`. The Windows file-publication and batch-journal primitives are internal library components only. None of those operations or primitives is invocable through MCP in this build. `pdf inspect` is CLI-only signature-field metadata inspection, not cryptographic validation. `pdf-sign preview` is CLI-only metadata validation, not visual rendering or signing. `token list` is CLI-only synthetic-fixture discovery, not live token access. Signing, signature verification, visual signature rendering, trust evaluation, plan execution, output publication, batch execution, audit writing, live token access and network probing remain unimplemented through both MCP and the CLI. Private identity setup exists only as an interactive CLI catalog operation and is not invocable through MCP.
 
 ## Output, limits, and shutdown
 

@@ -1,0 +1,250 @@
+use std::{collections::HashSet, io::Read, path::Path};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    local_boundary::{BoundaryError, open_read_only_excluding_writers},
+    output_safety::{display_or_redacted, machine_or_redacted},
+};
+
+pub const MAX_FIXTURE_BYTES: usize = 64 * 1024;
+const MAX_TOKENS: usize = 16;
+const MAX_CERTIFICATES: usize = 32;
+const MAX_KEY_IDS: usize = 64;
+const MAX_USAGE_VALUES: usize = 16;
+const MAX_DER_HEX_CHARS: usize = 16 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DiscoveryReport {
+    discovery_state: &'static str,
+    login_used: bool,
+    tokens: Vec<TokenReport>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct TokenReport {
+    selector: String,
+    label: String,
+    manufacturer: String,
+    model: String,
+    certificate_state: &'static str,
+    certificates: Vec<CertificateReport>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct CertificateReport {
+    fingerprint: String,
+    certificate_type: String,
+    issuer: String,
+    not_before: String,
+    not_after: String,
+    key_usage: Vec<String>,
+    extended_usage: Vec<String>,
+    key_capability: &'static str,
+}
+
+#[derive(Debug)]
+pub enum TokenError {
+    Open(BoundaryError),
+    ReadFailed,
+    InvalidFixture,
+    NoToken,
+    AmbiguousToken,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    schema_version: String,
+    #[serde(default)]
+    tokens: Vec<TokenFixture>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokenFixture {
+    label: String,
+    manufacturer: String,
+    model: String,
+    #[serde(default)]
+    serial: String,
+    certificate_access: String,
+    #[serde(default)]
+    certificates: Vec<CertificateFixture>,
+    #[serde(default)]
+    key_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CertificateFixture {
+    #[serde(rename = "type")]
+    certificate_type: String,
+    der_hex: String,
+    issuer: String,
+    not_before: String,
+    not_after: String,
+    #[serde(default)]
+    key_usage: Vec<String>,
+    #[serde(default)]
+    extended_usage: Vec<String>,
+    key_id: Option<String>,
+}
+
+pub fn discover_fixture(path: &Path) -> Result<DiscoveryReport, TokenError> {
+    let file = open_read_only_excluding_writers(path).map_err(TokenError::Open)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FIXTURE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| TokenError::ReadFailed)?;
+    if bytes.len() > MAX_FIXTURE_BYTES {
+        return Err(TokenError::InvalidFixture);
+    }
+    let fixture = serde_json::from_slice(&bytes).map_err(|_| TokenError::InvalidFixture)?;
+    evaluate(fixture)
+}
+
+fn evaluate(fixture: Fixture) -> Result<DiscoveryReport, TokenError> {
+    if !valid_fixture(&fixture) {
+        return Err(TokenError::InvalidFixture);
+    }
+    if fixture.tokens.is_empty() {
+        return Err(TokenError::NoToken);
+    }
+    let mut labels = HashSet::new();
+    for token in &fixture.tokens {
+        if !labels.insert(token.label.as_str()) {
+            return Err(TokenError::AmbiguousToken);
+        }
+    }
+    let count = fixture.tokens.len();
+    let tokens = fixture
+        .tokens
+        .into_iter()
+        .map(public_token)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(DiscoveryReport {
+        discovery_state: if count == 1 { "unique" } else { "multiple" },
+        login_used: false,
+        tokens,
+    })
+}
+
+fn valid_fixture(fixture: &Fixture) -> bool {
+    fixture.schema_version == "1.0"
+        && fixture.tokens.len() <= MAX_TOKENS
+        && fixture.tokens.iter().all(|token| {
+            matches!(
+                token.certificate_access.as_str(),
+                "public" | "login-required"
+            ) && token.certificates.len() <= MAX_CERTIFICATES
+                && token.key_ids.len() <= MAX_KEY_IDS
+                && (token.certificate_access == "public"
+                    || (token.certificates.is_empty() && token.key_ids.is_empty()))
+                && token.certificates.iter().all(|certificate| {
+                    certificate.key_usage.len() <= MAX_USAGE_VALUES
+                        && certificate.extended_usage.len() <= MAX_USAGE_VALUES
+                })
+        })
+}
+
+fn public_token(input: TokenFixture) -> Result<TokenReport, TokenError> {
+    let selector = digest_parts(&[
+        &input.label,
+        &input.manufacturer,
+        &input.model,
+        &input.serial,
+    ]);
+    let public = input.certificate_access == "public";
+    let certificates = if public {
+        input
+            .certificates
+            .into_iter()
+            .map(|certificate| public_certificate(certificate, &input.key_ids))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+    Ok(TokenReport {
+        selector,
+        label: clean_display(&input.label, 80),
+        manufacturer: clean_display(&input.manufacturer, 80),
+        model: clean_display(&input.model, 80),
+        certificate_state: if public { "public" } else { "login-required" },
+        certificates,
+    })
+}
+
+fn public_certificate(
+    input: CertificateFixture,
+    key_ids: &[String],
+) -> Result<CertificateReport, TokenError> {
+    let der = decode_hex(&input.der_hex).ok_or(TokenError::InvalidFixture)?;
+    let key_capability = key_capability(input.key_id.as_deref(), key_ids);
+    Ok(CertificateReport {
+        fingerprint: format!("{:x}", Sha256::digest(&der)),
+        certificate_type: machine_or_redacted(&input.certificate_type).to_string(),
+        issuer: clean_display(&input.issuer, 160),
+        not_before: clean_display(&input.not_before, 40),
+        not_after: clean_display(&input.not_after, 40),
+        key_usage: clean_machines(input.key_usage),
+        extended_usage: clean_machines(input.extended_usage),
+        key_capability,
+    })
+}
+
+fn key_capability(key_id: Option<&str>, key_ids: &[String]) -> &'static str {
+    let Some(key_id) = key_id else {
+        return "unknown";
+    };
+    match key_ids
+        .iter()
+        .filter(|candidate| candidate.as_str() == key_id)
+        .count()
+    {
+        0 => "absent",
+        1 => "present",
+        _ => "unknown",
+    }
+}
+
+fn digest_parts(parts: &[&str]) -> String {
+    let encoded = serde_json::to_string(parts).expect("string array serialization");
+    format!("{:x}", Sha256::digest(encoded.as_bytes()))
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if text.is_empty() || !text.len().is_multiple_of(2) || text.len() > MAX_DER_HEX_CHARS {
+        return None;
+    }
+    let mut output = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().chunks_exact(2) {
+        output.push((hex_value(pair[0])? << 4) | hex_value(pair[1])?);
+    }
+    Some(output)
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn clean_display(text: &str, max_chars: usize) -> String {
+    if text.is_empty() {
+        String::new()
+    } else {
+        display_or_redacted(text, max_chars).to_string()
+    }
+}
+
+fn clean_machines(values: Vec<String>) -> Vec<String> {
+    values
+        .into_iter()
+        .take(MAX_USAGE_VALUES)
+        .map(|value| machine_or_redacted(&value).to_string())
+        .collect()
+}
