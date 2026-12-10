@@ -3,15 +3,22 @@
 use std::{
     collections::HashMap,
     env, fs, io,
-    os::windows::fs::OpenOptionsExt,
+    io::{BufRead, Write},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, Command, Output, Stdio},
+    ptr,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
 
-use signet::local_boundary::open_read_only;
+use signet::file_hash::{MAX_INPUT_BYTES, hash_path};
+use signet::local_boundary::{open_read_only, open_read_only_excluding_writers};
+use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE},
+};
 
 fn fixture_candidate(name: &str, attempt: u32) -> PathBuf {
     env::temp_dir().join(format!(
@@ -52,6 +59,19 @@ fn key_values(text: &str) -> HashMap<String, String> {
         .collect()
 }
 
+fn hash_mode(path: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command.args(["file", "hash"]);
+    if json {
+        command.arg("--json");
+    }
+    command.arg(path).output().unwrap()
+}
+
+fn hash(path: &Path) -> Output {
+    hash_mode(path, false)
+}
+
 fn make_junction(target: &Path, link: &Path) {
     assert!(
         Command::new("cmd")
@@ -90,6 +110,8 @@ fn help_and_version_are_honest() {
     let help_text = String::from_utf8(help.stdout).unwrap();
     assert!(help_text.contains("operation=help"));
     assert!(help_text.contains("not implemented"));
+    assert!(help_text.contains("file hash [--json] PATH"));
+    assert!(help_text.contains("not PDF validation"));
     let version = Command::new(exe).arg("--version").output().unwrap();
     assert!(version.status.success());
     let version_text = String::from_utf8(version.stdout).unwrap();
@@ -383,6 +405,208 @@ fn cli_probe_during_substitution_never_supports_the_redirected_path() {
     assert!(swaps > 0, "no completed directory/junction substitution");
 }
 
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn file_hash_reports_exact_digests_for_empty_and_unicode_named_files() {
+    let fixture = new_fixture("hash-success");
+    for (name, contents, digest) in [
+        (
+            "empty.bin",
+            &b""[..],
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "binary héllo 文本.bin",
+            &b"synthetic secret marker"[..],
+            "cd8861d7f8ffc617ac29cd55505d7da0195c1f79017285ca23c41e9af7f38431",
+        ),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, contents).unwrap();
+        let output = hash(&file);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let text = stdout(&output);
+        assert!(text.contains("operation=file-hash"));
+        assert!(text.contains("status=success"));
+        assert!(text.contains(&format!("sha256={digest}")));
+        assert!(text.contains(&format!("byte_length={}", contents.len())));
+        assert!(text.contains("limit_bytes=67108864"));
+        assert!(text.contains("warning=pdf-validation-not-performed"));
+        assert!(!text.contains("synthetic secret marker"));
+
+        let machine = hash_mode(&file, true);
+        assert!(machine.status.success());
+        assert!(machine.stderr.is_empty());
+        let json = stdout(&machine);
+        assert!(json.contains("\"operation\":\"file-hash\""));
+        assert!(json.contains(&format!("\"sha256\":\"{digest}\"")));
+        assert!(json.contains(&format!("\"byte_length\":{}", contents.len())));
+        assert!(json.contains("\"limit_bytes\":67108864"));
+        assert!(json.contains("pdf-validation-not-performed"));
+        assert_eq!(fs::read(&file).unwrap(), contents);
+    }
+}
+
+#[test]
+fn file_hash_rejects_missing_and_directory_inputs() {
+    let fixture = new_fixture("hash-failures");
+    for (path, reason) in [
+        (fixture.join("missing.bin"), "path-not-found"),
+        (fixture.to_path_buf(), "not-a-file"),
+    ] {
+        let output = hash(&path);
+        assert_eq!(output.status.code(), Some(3));
+        let error = stderr(&output);
+        assert!(error.contains("operation=file-hash"));
+        assert!(error.contains("status=blocked"));
+        assert!(error.contains(reason));
+    }
+}
+
+#[test]
+fn file_hash_rejects_an_unreadable_input() {
+    let fixture = new_fixture("hash-unreadable");
+    let file = fixture.join("deny-read.bin");
+    fs::write(&file, b"synthetic").unwrap();
+    let deny = Command::new("icacls")
+        .arg(&file)
+        .args(["/deny", "*S-1-1-0:R"])
+        .status()
+        .unwrap();
+    assert!(deny.success());
+
+    let output = hash(&file);
+    let restore = Command::new("icacls")
+        .arg(&file)
+        .args(["/remove:d", "*S-1-1-0"])
+        .status()
+        .unwrap();
+    assert!(restore.success());
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stderr(&output).contains("access-denied"));
+}
+
+#[test]
+fn file_hash_enforces_the_exact_64_mib_boundary() {
+    let fixture = new_fixture("hash-size-boundary");
+    let file = fixture.join("zeros.bin");
+    fs::File::create(&file)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES)
+        .unwrap();
+    let output = hash(&file);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("byte_length=67108864"));
+    assert!(
+        text.contains("sha256=3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351")
+    );
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES + 1)
+        .unwrap();
+    let output = hash(&file);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("input-exceeds-64-mib"));
+    assert_eq!(fs::metadata(&file).unwrap().len(), MAX_INPUT_BYTES + 1);
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
+}
+
+#[test]
+fn writer_child() {
+    let Ok(mode) = env::var("SIGNET_WRITER_CHILD") else {
+        return;
+    };
+    let path = PathBuf::from(env::var("SIGNET_WRITER_PATH").unwrap());
+    let mut file = Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap(),
+    );
+    if mode == "mapping" {
+        let section = unsafe {
+            CreateFileMappingW(
+                file.as_ref().unwrap().as_raw_handle(),
+                ptr::null(),
+                PAGE_READWRITE,
+                0,
+                4096,
+                ptr::null(),
+            )
+        };
+        assert_ne!(section, ptr::null_mut());
+        let view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 4096) };
+        assert!(!view.Value.is_null());
+        unsafe {
+            *view.Value.cast::<u8>() = b'm';
+            assert_ne!(CloseHandle(section), 0);
+        }
+        drop(file.take());
+    } else {
+        assert_eq!(mode, "handle");
+    }
+    println!("signet-writer-ready");
+    io::stdout().flush().unwrap();
+    let mut done = String::new();
+    io::stdin().read_line(&mut done).unwrap();
+}
+
+struct WriterProcess(Child);
+
+impl Drop for WriterProcess {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+fn writer_process(file: &Path, mode: &str) -> WriterProcess {
+    let mut child = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "writer_child", "--nocapture"])
+        .env("SIGNET_WRITER_CHILD", mode)
+        .env("SIGNET_WRITER_PATH", file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(
+        io::BufReader::new(child.stdout.as_mut().unwrap())
+            .lines()
+            .any(|line| line.unwrap().contains("signet-writer-ready"))
+    );
+    WriterProcess(child)
+}
+
+#[test]
+fn file_hash_fails_closed_while_a_writer_or_writable_mapping_exists() {
+    let fixture = new_fixture("hash-writer-exclusion");
+    for mode in ["handle", "mapping"] {
+        let file = fixture.join(format!("{mode}.bin"));
+        fs::write(&file, vec![b'x'; 4096]).unwrap();
+        {
+            let _writer = writer_process(&file, mode);
+            assert!(fs::File::open(&file).is_ok(), "{mode} read control failed");
+            let error = hash_path(&file).err().unwrap();
+            assert_eq!(error.reason(), "sharing-violation");
+            let output = hash(&file);
+            assert_eq!(output.status.code(), Some(3), "{mode}: {}", stderr(&output));
+            assert!(stderr(&output).contains("sharing-violation"));
+        }
+        let input = open_read_only_excluding_writers(&file).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&file).is_err());
+        drop(input);
+        assert!(hash(&file).status.success(), "{mode} cleanup failed");
+    }
+}
+
 fn identity_list(path: &Path, json: bool) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
     command
@@ -494,6 +718,395 @@ fn catalog_path_junction_fails_closed() {
     let output = identity_list(&link, false);
     assert_eq!(output.status.code(), Some(6));
     assert!(stderr(&output).contains("catalog-unavailable"));
+}
+fn pdf_parse_mode(path: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command.args(["pdf", "parse-check"]);
+    if json {
+        command.arg("--json");
+    }
+    command.arg(path).output().unwrap()
+}
+fn pdf_parse(path: &Path) -> Output {
+    pdf_parse_mode(path, false)
+}
+fn build_pdf(objects: &[Vec<u8>], trailer_extra: &str) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj", index + 1).unwrap();
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R {trailer_extra} >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    )
+    .unwrap();
+    pdf
+}
+fn base_objects(catalog_extra: Vec<u8>) -> Vec<Vec<u8>> {
+    let mut catalog = b"<< /Type /Catalog /Pages 2 0 R".to_vec();
+    catalog.extend_from_slice(&catalog_extra);
+    catalog.extend_from_slice(b" >>");
+    vec![
+        catalog,
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_vec(),
+    ]
+}
+fn valid_pdf() -> Vec<u8> {
+    build_pdf(&base_objects(Vec::new()), "")
+}
+fn stream_pdf(payload: &[u8]) -> Vec<u8> {
+    let mut objects = base_objects(Vec::new());
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 4 0 R >>".to_vec();
+    let mut stream = format!("<< /Length {} >>\nstream\n", payload.len()).into_bytes();
+    stream.extend_from_slice(payload);
+    stream.extend_from_slice(b"\nendstream");
+    objects.push(stream);
+    build_pdf(&objects, "")
+}
+fn counted_objects_pdf(count: usize) -> Vec<u8> {
+    let mut objects = base_objects(Vec::new());
+    objects.resize(count, b"null".to_vec());
+    build_pdf(&objects, "")
+}
+fn encrypted_pdf(empty: bool) -> Vec<u8> {
+    let material = if empty {
+        "36451bd39d753b7c1d10922c28e6665aa4f3353fb0348b536893e3b1db5c579bf73b4c4b93c1a967065460b1a6ccaaaa28bf4e5e4e758a4164004e56fffa0108"
+    } else {
+        "6ef3764ad26cfe3cab68706fc26c9413d80d47b053374529a32e1405eeba42c157274ef0a0863b6ceb1b8365850e925328bf4e5e4e758a4164004e56fffa0108"
+    };
+    let (owner, user) = material.split_at(64);
+    let mut objects = base_objects(Vec::new());
+    objects.push(
+        format!(
+            "<< /V 2 /R 3 /Length 128 /P 4294967292 /Filter /Standard /O <{owner}> /U <{user}> >>"
+        )
+        .into_bytes(),
+    );
+    let trailer = "/Encrypt 4 0 R /ID [<6466636166353432373930333230366464313134343164306235626139363162><6466636166353432373930333230366464313134343164306235626139363162>]";
+    build_pdf(&objects, trailer)
+}
+fn nested_pdf(depth: usize) -> Vec<u8> {
+    let nested = format!(" /X {}1{}", "[".repeat(depth), "]".repeat(depth)).into_bytes();
+    build_pdf(&base_objects(nested), "")
+}
+fn run_length_stream(prefix: &[u8], zeros: usize) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    if !prefix.is_empty() {
+        encoded.push(prefix.len() as u8 - 1);
+        encoded.extend_from_slice(prefix);
+    }
+    encoded.extend([129, 0].repeat(zeros / 128));
+    encoded.push(128);
+    encoded
+}
+fn stream_object(payload: Vec<u8>, object_type: &str) -> Vec<u8> {
+    let mut object = format!(
+        "<< {object_type}/Length {} /Filter /RunLengthDecode >>\nstream\n",
+        payload.len()
+    )
+    .into_bytes();
+    object.extend_from_slice(&payload);
+    object.extend_from_slice(b"\nendstream");
+    object
+}
+fn compressed_bomb_pdf() -> Vec<u8> {
+    let part = 40 * 1024 * 1024;
+    let mut objects = base_objects(Vec::new());
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 5 0 R >>".to_vec();
+    objects.push(stream_object(
+        run_length_stream(b"5 0 null", part),
+        "/Type /ObjStm /N 1 /First 4 ",
+    ));
+    objects.push(stream_object(run_length_stream(b"", part), ""));
+    build_pdf(&objects, "")
+}
+
+fn filter_shape_pdf(filter: &str) -> Vec<u8> {
+    let payload = [0, b'x', 128];
+    let mut objects = base_objects(Vec::new());
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 4 0 R >>".to_vec();
+    let mut stream = format!(
+        "<< /Length {} /Filter {} >>\nstream\n",
+        payload.len(),
+        filter
+    )
+    .into_bytes();
+    stream.extend_from_slice(&payload);
+    stream.extend_from_slice(b"\nendstream");
+    objects.push(stream);
+    build_pdf(&objects, "")
+}
+
+#[test]
+fn pdf_parse_check_accepts_a_supported_unencrypted_pdf() {
+    let fixture = new_fixture("pdf-parse-valid");
+    let file = fixture.join("valid.pdf");
+    let bytes = valid_pdf();
+    fs::write(&file, &bytes).unwrap();
+    let output = pdf_parse(&file);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("operation=pdf-parse-check"));
+    assert!(text.contains("parseable=true"));
+    assert!(text.contains("pdf-structure-only-not-validation"));
+    assert!(text.contains("signature-validation-and-trust-not-performed"));
+    assert!(!text.contains("MediaBox"));
+    let machine = pdf_parse_mode(&file, true);
+    let json = stdout(&machine);
+    assert!(json.contains("\"parseable\":true"));
+    let dense = format!("{}x{}", "[".repeat(70), "]".repeat(70));
+    for payload in [b"/Encrypt".as_slice(), dense.as_bytes()] {
+        fs::write(&file, stream_pdf(payload)).unwrap();
+        assert!(pdf_parse(&file).status.success(), "stream payload rejected");
+    }
+}
+#[test]
+fn pdf_parse_check_rejects_malformed_truncated_and_unsupported_inputs() {
+    let fixture = new_fixture("pdf-parse-invalid");
+    let valid = valid_pdf();
+    let mut unsupported = valid.clone();
+    unsupported[5] = b'9';
+    let mut damaged = valid.clone();
+    let xref = damaged
+        .windows(5)
+        .position(|w| {
+            w == b"xref
+"
+        })
+        .unwrap()
+        + 5;
+    let count = xref + damaged[xref..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    let entry = count + damaged[count..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    damaged[entry + 9] += 1;
+    for (name, bytes, reason) in [
+        ("damaged-xref.pdf", damaged, "pdf-malformed"),
+        (
+            "malformed.pdf",
+            b"%PDF-1.4\nnot a structure\n".to_vec(),
+            "pdf-malformed",
+        ),
+        (
+            "truncated.pdf",
+            valid[..valid.len() / 2].to_vec(),
+            "pdf-malformed",
+        ),
+        ("unsupported.pdf", unsupported, "pdf-unsupported"),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, bytes).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.code(), Some(2), "{name}");
+        let error = stderr(&output);
+        assert!(error.contains("operation=pdf-parse-check"));
+        assert!(error.contains(reason), "{name}: {error}");
+    }
+}
+#[test]
+fn pdf_parse_check_rejects_password_and_empty_password_encryption() {
+    let fixture = new_fixture("pdf-parse-encrypted");
+    for (name, empty) in [("empty.pdf", true), ("secret.pdf", false)] {
+        let file = fixture.join(name);
+        fs::write(&file, encrypted_pdf(empty)).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.code(), Some(3), "{name}");
+        let error = stderr(&output);
+        assert!(
+            error.contains("pdf-encrypted-unsupported"),
+            "{name}: {error}"
+        );
+        assert!(!error.contains("36451bd3"));
+    }
+}
+#[test]
+fn pdf_parse_check_uses_the_local_boundary_and_input_limit() {
+    let fixture = new_fixture("pdf-parse-boundary");
+    let mut exact_bytes = valid_pdf();
+    let insert = exact_bytes
+        .windows(10)
+        .position(|w| {
+            w == b"startxref
+"
+        })
+        .unwrap();
+    exact_bytes.splice(
+        insert..insert,
+        std::iter::repeat_n(b' ', MAX_INPUT_BYTES as usize - exact_bytes.len()),
+    );
+    let exact = fixture.join("exact-64-mib.pdf");
+    fs::write(&exact, exact_bytes).unwrap();
+    assert!(pdf_parse(&exact).status.success());
+    let large = fixture.join("large.pdf");
+    fs::File::create(&large)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES + 1)
+        .unwrap();
+    let output = pdf_parse(&large);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("input-exceeds-64-mib"));
+}
+#[test]
+fn pdf_parse_check_enforces_the_exact_object_count_boundary() {
+    let fixture = new_fixture("pdf-parse-objects");
+    for (count, accepted) in [(1024, true), (1025, false)] {
+        let file = fixture.join(format!("objects-{count}.pdf"));
+        fs::write(&file, counted_objects_pdf(count)).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.success(), accepted, "count {count}");
+        if !accepted {
+            assert!(stderr(&output).contains("pdf-parser-limit-exceeded"));
+        }
+    }
+}
+#[test]
+fn pdf_parse_check_enforces_the_exact_nesting_boundary() {
+    let fixture = new_fixture("pdf-parse-nesting");
+    for (depth, accepted) in [(63, true), (64, false)] {
+        let file = fixture.join(format!("nested-{depth}.pdf"));
+        fs::write(&file, nested_pdf(depth)).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.success(), accepted, "depth {depth}");
+        if !accepted {
+            assert_eq!(output.status.code(), Some(2));
+            assert!(stderr(&output).contains("pdf-parser-limit-exceeded"));
+        }
+    }
+}
+#[test]
+fn stream_dictionary_nesting_is_counted() {
+    let fixture = new_fixture("pdf-parse-stream-nesting");
+    let nested = format!(" /X {}1{}", "[".repeat(64), "]".repeat(64));
+    let payload = b"x".to_vec();
+    let mut stream = format!(
+        "<< /Length {}{} >>
+stream
+",
+        payload.len(),
+        nested
+    )
+    .into_bytes();
+    stream.extend_from_slice(&payload);
+    stream.extend_from_slice(
+        b"
+endstream",
+    );
+    let mut objects = base_objects(Vec::new());
+    objects[2] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 4 0 R >>".to_vec();
+    objects.push(stream);
+    let file = fixture.join("nested-stream.pdf");
+    fs::write(&file, build_pdf(&objects, "")).unwrap();
+    let output = pdf_parse(&file);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("pdf-parser-limit-exceeded"));
+}
+
+#[test]
+fn pdf_parse_check_enforces_the_aggregate_decoded_stream_limit() {
+    let fixture = new_fixture("pdf-parse-bomb");
+    let file = fixture.join("compressed-bomb.pdf");
+    let bytes = compressed_bomb_pdf();
+    fs::write(&file, &bytes).unwrap();
+    let output = pdf_parse(&file);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("pdf-decompressed-limit-exceeded"));
+}
+
+#[test]
+fn pdf_parse_check_rejects_invalid_filter_shapes_but_accepts_a_filter_array() {
+    let fixture = new_fixture("pdf-parse-filter-shapes");
+    for (name, filter, accepted) in [
+        ("array.pdf", "[/RunLengthDecode]", true),
+        ("integer.pdf", "12", false),
+        ("mixed-array.pdf", "[/RunLengthDecode 12]", false),
+        ("string.pdf", "(RunLengthDecode)", false),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, filter_shape_pdf(filter)).unwrap();
+        let output = pdf_parse(&file);
+        assert_eq!(output.status.success(), accepted, "{name}");
+        if !accepted {
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(stderr(&output).contains("pdf-unsupported"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn pdf_parse_check_human_and_json_results_are_equivalent() {
+    let fixture = new_fixture("pdf-parse-result-parity");
+    let file = fixture.join("valid.pdf");
+    fs::write(&file, valid_pdf()).unwrap();
+    let human = pdf_parse(&file);
+    let machine = pdf_parse_mode(&file, true);
+    assert!(human.stderr.is_empty());
+    assert!(machine.stderr.is_empty());
+    assert_eq!(human.status.code(), machine.status.code());
+    let text = stdout(&human);
+    let fields = key_values(&text);
+    let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(
+        json["schema_version"].as_str().unwrap(),
+        fields["schema_version"]
+    );
+    assert_eq!(json["operation"].as_str().unwrap(), fields["operation"]);
+    assert_eq!(json["status"].as_str().unwrap(), fields["status"]);
+    assert_eq!(
+        json["data"]["parseable"].as_bool().unwrap(),
+        fields["parseable"].parse::<bool>().unwrap()
+    );
+    assert_eq!(
+        json["data"]["byte_length"].as_u64().unwrap(),
+        fields["byte_length"].parse::<u64>().unwrap()
+    );
+    assert_eq!(
+        json["data"]["limit_bytes"].as_u64().unwrap(),
+        fields["limit_bytes"].parse::<u64>().unwrap()
+    );
+    let human_warnings: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("warning="))
+        .collect();
+    let json_warnings: Vec<&str> = json["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning.as_str().unwrap())
+        .collect();
+    assert_eq!(human_warnings, json_warnings);
+
+    fs::write(&file, b"%PDF-1.4\nnot a structure\n").unwrap();
+    let human = pdf_parse(&file);
+    let machine = pdf_parse_mode(&file, true);
+    assert!(human.stdout.is_empty());
+    assert!(machine.stderr.is_empty());
+    assert_eq!(human.status.code(), machine.status.code());
+    let fields = key_values(&stderr(&human));
+    let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(
+        json["schema_version"].as_str().unwrap(),
+        fields["schema_version"]
+    );
+    assert_eq!(json["operation"].as_str().unwrap(), fields["operation"]);
+    assert_eq!(json["status"].as_str().unwrap(), fields["status"]);
+    assert_eq!(json["error"]["code"].as_str().unwrap(), fields["reason"]);
+    assert_eq!(
+        json["error"]["message"].as_str().unwrap(),
+        fields["message"]
+    );
+    assert_eq!(
+        json["error"]["retryable"].as_bool().unwrap(),
+        fields["retryable"].parse::<bool>().unwrap()
+    );
 }
 
 #[test]

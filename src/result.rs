@@ -3,8 +3,8 @@ use std::fmt::Write;
 use crate::identity::IdentityEntry;
 
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet identity list [--json] | signet identity setup [--json]";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; identity list reads only the public catalog; identity setup manages only catalog names; signing, verification, vault fields and token links are not implemented yet";
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet identity list [--json] | signet identity setup [--json]";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; identity list reads only the public catalog; identity setup manages only catalog names; plan validate checks a reviewable plan without authorizing execution; signing, verification, vault fields and token links are not implemented yet";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -110,7 +110,20 @@ pub enum ResultData {
     InspectPath,
     Help,
     Version,
+    FileHash {
+        sha256: String,
+        byte_length: u64,
+        limit_bytes: u64,
+    },
     IdentityList(Vec<IdentityEntry>),
+    Plan {
+        canonical: Box<str>,
+        digest: Box<str>,
+    },
+    PdfParse {
+        byte_length: u64,
+        limit_bytes: u64,
+    },
 }
 
 pub struct ResultEnvelope {
@@ -190,6 +203,37 @@ impl ResultEnvelope {
             ResultData::Version => {
                 output.push_str(&format!("\nversion={}", env!("CARGO_PKG_VERSION")))
             }
+            ResultData::FileHash {
+                sha256,
+                byte_length,
+                limit_bytes,
+            } => {
+                write!(
+                    output,
+                    "\nsha256={sha256}\nbyte_length={byte_length}\nlimit_bytes={limit_bytes}"
+                )
+                .expect("writing to a string");
+            }
+            ResultData::Plan { canonical, digest } => write!(
+                output,
+                "
+validation=schema-only
+execution_authorization=none
+digest={digest}
+canonical={canonical}"
+            )
+            .expect("writing to a string"),
+            ResultData::PdfParse {
+                byte_length,
+                limit_bytes,
+            } => write!(
+                output,
+                "
+parseable=true
+byte_length={byte_length}
+limit_bytes={limit_bytes}"
+            )
+            .expect("writing to a string"),
             ResultData::IdentityList(entries) => {
                 for (index, entry) in entries.iter().enumerate() {
                     write!(
@@ -232,6 +276,28 @@ impl ResultEnvelope {
             ResultData::Version => {
                 format!("{{\"version\":{}}}", json_string(env!("CARGO_PKG_VERSION")))
             }
+            ResultData::FileHash {
+                sha256,
+                byte_length,
+                limit_bytes,
+            } => format!(
+                "{{\"sha256\":{},\"byte_length\":{},\"limit_bytes\":{}}}",
+                json_string(sha256),
+                byte_length,
+                limit_bytes
+            ),
+            ResultData::Plan { canonical, digest } => format!(
+                "{{\"canonical\":{},\"digest\":{},\"execution_authorization\":\"none\",\"validation\":\"schema-only\"}}",
+                canonical,
+                json_string(digest.as_ref())
+            ),
+            ResultData::PdfParse {
+                byte_length,
+                limit_bytes,
+            } => format!(
+                "{{\"parseable\":true,\"byte_length\":{},\"limit_bytes\":{}}}",
+                byte_length, limit_bytes
+            ),
             ResultData::IdentityList(entries) => {
                 let entries: Vec<String> = entries
                     .iter()

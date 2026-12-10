@@ -34,13 +34,15 @@ use windows_sys::{
             FILE_FLAG_OPEN_NO_RECALL as WIN32_OPEN_NO_RECALL,
             FILE_FLAG_OPEN_REPARSE_POINT as WIN32_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
             FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW, SYNCHRONIZE,
+            FILE_WRITE_DATA, GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW,
+            SYNCHRONIZE,
         },
         System::{IO::IO_STATUS_BLOCK, SystemServices::FILE_SUPPORTS_REPARSE_POINTS},
     },
 };
 
 const DIRECTORY_ACCESS: u32 = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+const DIRECTORY_WRITE_ACCESS: u32 = DIRECTORY_ACCESS | FILE_WRITE_DATA;
 const SHARE_MODE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 const OPEN_OPTIONS: u32 =
     FILE_OPEN_REPARSE_POINT | FILE_OPEN_NO_RECALL | FILE_SYNCHRONOUS_IO_NONALERT;
@@ -95,10 +97,55 @@ impl Drop for ExposedPlaceholders {
 }
 
 pub fn open_read_only(path: &Path) -> Result<File, BoundaryError> {
+    open_with_final_share(path, SHARE_MODE)
+}
+
+pub fn open_read_only_excluding_writers(path: &Path) -> Result<File, BoundaryError> {
+    open_with_final_share(path, FILE_SHARE_READ)
+}
+
+pub(crate) fn open_write_parent(path: &Path) -> Result<(Vec<File>, Vec<u16>), BoundaryError> {
+    let _placeholders = ExposedPlaceholders::new()?;
+    let (drive, components) = parse_path(path)?;
+    let Some((file_name, parents)) = components.split_last() else {
+        return Err(invalid("file-path-required"));
+    };
+    let target = local_volume_target(drive)?;
+    let root_access = if parents.is_empty() {
+        DIRECTORY_WRITE_ACCESS
+    } else {
+        DIRECTORY_ACCESS
+    };
+    let mut chain = vec![
+        open_volume_root(&target, root_access).map_err(|_| unsupported("volume-open-failed"))?,
+    ];
+    validate_volume(&chain[0])?;
+
+    for (index, component) in parents.iter().enumerate() {
+        let access = if index + 1 == parents.len() {
+            DIRECTORY_WRITE_ACCESS
+        } else {
+            DIRECTORY_ACCESS
+        };
+        let next = nt_open(
+            chain.last().expect("volume root"),
+            component,
+            access,
+            SHARE_MODE,
+        )
+        .map_err(|error| classify_open_error(error.raw_os_error()))?;
+        validate_handle(&next, true)?;
+        chain.push(next);
+    }
+    Ok((chain, file_name.clone()))
+}
+
+fn open_with_final_share(path: &Path, final_share: u32) -> Result<File, BoundaryError> {
     let _placeholders = ExposedPlaceholders::new()?;
     let (drive, components) = parse_path(path)?;
     let target = local_volume_target(drive)?;
-    let mut current = open_volume_root(&target).map_err(|_| unsupported("volume-open-failed"))?;
+    let mut current = open_volume_root(&target, DIRECTORY_ACCESS)
+        .map_err(|_| unsupported("volume-open-failed"))?;
     validate_volume(&current)?;
 
     for (index, component) in components.iter().enumerate() {
@@ -108,7 +155,12 @@ pub fn open_read_only(path: &Path) -> Result<File, BoundaryError> {
         } else {
             DIRECTORY_ACCESS
         };
-        let next = nt_open(&current, component, access)
+        let share = if final_component {
+            final_share
+        } else {
+            SHARE_MODE
+        };
+        let next = nt_open(&current, component, access, share)
             .map_err(|error| classify_open_error(error.raw_os_error()))?;
         validate_handle(&next, !final_component)?;
         current = next;
@@ -234,7 +286,7 @@ fn is_harddisk_volume(target: &str) -> bool {
             .all(|byte| byte.is_ascii_digit())
 }
 
-fn open_volume_root(target: &[u16]) -> io::Result<File> {
+fn open_volume_root(target: &[u16], access: u32) -> io::Result<File> {
     let wide: Vec<u16> = "\\\\?\\GLOBAL\\GLOBALROOT"
         .encode_utf16()
         .chain(target.iter().copied())
@@ -243,7 +295,7 @@ fn open_volume_root(target: &[u16]) -> io::Result<File> {
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            DIRECTORY_ACCESS,
+            access,
             SHARE_MODE,
             ptr::null(),
             OPEN_EXISTING,
@@ -311,7 +363,7 @@ fn validate_handle(file: &File, directory: bool) -> Result<(), BoundaryError> {
     Ok(())
 }
 
-fn nt_open(root: &File, name: &[u16], access: u32) -> io::Result<File> {
+fn nt_open(root: &File, name: &[u16], access: u32, share: u32) -> io::Result<File> {
     let object_name = UNICODE_STRING {
         Length: (name.len() * 2) as u16,
         MaximumLength: (name.len() * 2) as u16,
@@ -332,7 +384,7 @@ fn nt_open(root: &File, name: &[u16], access: u32) -> io::Result<File> {
             access,
             &attributes,
             &mut status_block,
-            SHARE_MODE,
+            share,
             OPEN_OPTIONS,
         )
     };

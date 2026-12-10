@@ -1,27 +1,43 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::Write,
+    io::{Read, Write},
     path::PathBuf,
     process::ExitCode,
 };
 
 use signet::{
+    file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
     identity::{self, CatalogError},
     identity_ui,
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
+    pdf_parse::{PdfParseError, parse_path as parse_pdf_file},
+    plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
 
 const INSPECT_WARNINGS: &[&str] = &["physical-locality-and-os-network-unverified"];
+const FILE_HASH_WARNINGS: &[&str] = &[
+    "physical-locality-and-os-network-unverified",
+    "pdf-validation-not-performed",
+];
 const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
+const PLAN_WARNINGS: &[&str] = &["digest-not-authorization"];
+const PDF_PARSE_WARNINGS: &[&str] = &[
+    "physical-locality-and-os-network-unverified",
+    "pdf-structure-only-not-validation",
+    "signature-validation-and-trust-not-performed",
+];
 
 enum Invocation {
     Help,
     Version,
     InspectPath(PathBuf),
+    FileHash(PathBuf),
     IdentityList,
     IdentitySetup,
+    PlanValidate(Option<String>),
+    PdfParse(PathBuf),
 }
 
 fn main() -> ExitCode {
@@ -35,8 +51,11 @@ fn main() -> ExitCode {
                 json,
             ),
             Invocation::InspectPath(path) => inspect_path(path, json),
+            Invocation::FileHash(path) => hash_path(path, json),
             Invocation::IdentityList => identity_list(json),
             Invocation::IdentitySetup => identity_setup(json),
+            Invocation::PlanValidate(expected) => validate_plan(expected, json),
+            Invocation::PdfParse(path) => parse_pdf_path(path, json),
         },
         Err((result, json)) => emit(result, json),
     }
@@ -71,7 +90,22 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         .collect();
     let first = positional.first().map(|arg| arg.as_os_str());
     let inspect = first == Some(OsStr::new("inspect-path"));
-    let operation = if inspect { "inspect-path" } else { "cli" };
+    let file = first == Some(OsStr::new("file"));
+    let pdf = first == Some(OsStr::new("pdf"));
+    let plan_validate = positional.len() >= 2
+        && first == Some(OsStr::new("plan"))
+        && positional[1].as_os_str() == OsStr::new("validate");
+    let operation = if inspect {
+        "inspect-path"
+    } else if file {
+        "file-hash"
+    } else if pdf {
+        "pdf-parse-check"
+    } else if plan_validate {
+        "plan-validate"
+    } else {
+        "cli"
+    };
     let one = positional.len() == 1;
     if positional.is_empty()
         || (one && (first == Some(OsStr::new("--help")) || first == Some(OsStr::new("-h"))))
@@ -87,12 +121,37 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             json,
         ));
     }
+    if positional.len() == 3
+        && (file || pdf)
+        && positional[1].as_os_str() == OsStr::new(if file { "hash" } else { "parse-check" })
+        && !positional[2].to_string_lossy().starts_with('-')
+    {
+        let path = PathBuf::from(positional[2].as_os_str());
+        let invocation = if file {
+            Invocation::FileHash(path)
+        } else {
+            Invocation::PdfParse(path)
+        };
+        return Ok((invocation, json));
+    }
     if positional.len() == 2 && first == Some(OsStr::new("identity")) {
         return match positional[1].as_os_str() {
             command if command == OsStr::new("list") => Ok((Invocation::IdentityList, json)),
             command if command == OsStr::new("setup") => Ok((Invocation::IdentitySetup, json)),
             _ => Err(invalid(operation)),
         };
+    }
+    if plan_validate {
+        let expected = if positional.len() == 3 {
+            Some(positional[2].to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let valid = positional.len() == 2
+            || (positional.len() == 3 && expected.as_deref().is_some_and(is_sha256_hex));
+        if valid {
+            return Ok((Invocation::PlanValidate(expected), json));
+        }
     }
     Err(invalid(operation))
 }
@@ -107,6 +166,22 @@ fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
     emit(result, json)
 }
 
+fn hash_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match hash_file_path(&path) {
+        Ok(fingerprint) => ResultEnvelope::success(
+            "file-hash",
+            ResultData::FileHash {
+                sha256: fingerprint.sha256,
+                byte_length: fingerprint.byte_length,
+                limit_bytes: MAX_INPUT_BYTES,
+            },
+            FILE_HASH_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("file-hash", hash_error(error)),
+    };
+    emit(result, json)
+}
+
 fn identity_list(json: bool) -> ExitCode {
     let result = match identity::catalog_dir().and_then(|dir| identity::list(&dir)) {
         Ok(entries) => ResultEnvelope::success(
@@ -117,6 +192,90 @@ fn identity_list(json: bool) -> ExitCode {
         Err(error) => ResultEnvelope::failure("identity-list", catalog_error(error)),
     };
     emit(result, json)
+}
+
+fn validate_plan(expected: Option<String>, json: bool) -> ExitCode {
+    let result = match read_plan_stdin() {
+        Err(error) => ResultEnvelope::failure("plan-validate", error),
+        Ok(text) => match CanonicalPlan::validate_text(&text, expected.as_deref()) {
+            Ok((canonical, digest)) => ResultEnvelope::success(
+                "plan-validate",
+                ResultData::Plan {
+                    canonical: canonical.into_boxed_str(),
+                    digest: digest.into_boxed_str(),
+                },
+                PLAN_WARNINGS,
+            ),
+            Err(error) => ResultEnvelope::failure("plan-validate", plan_error(error)),
+        },
+    };
+    emit(result, json)
+}
+
+fn read_plan_stdin() -> Result<String, SemanticError> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_PLAN_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SemanticError::canonical(ErrorKind::IoFailure))?;
+    if bytes.len() > MAX_PLAN_BYTES {
+        return Err(plan_error(PlanError::TooLarge));
+    }
+    String::from_utf8(bytes).map_err(|_| plan_error(PlanError::Invalid))
+}
+
+fn plan_error(error: PlanError) -> SemanticError {
+    SemanticError::new(
+        ErrorKind::InvalidInput,
+        error.reason(),
+        "Invalid reviewable plan.",
+    )
+}
+
+fn parse_pdf_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match parse_pdf_file(&path) {
+        Ok(report) => ResultEnvelope::success(
+            "pdf-parse-check",
+            ResultData::PdfParse {
+                byte_length: report.byte_length,
+                limit_bytes: MAX_INPUT_BYTES,
+            },
+            PDF_PARSE_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("pdf-parse-check", pdf_error(error)),
+    };
+    emit(result, json)
+}
+
+fn pdf_error(error: PdfParseError) -> SemanticError {
+    use PdfParseError::*;
+    let (kind, message) = match error {
+        Open(error) => return boundary_error(error),
+        Encrypted => (
+            ErrorKind::OperationBlocked,
+            "Encrypted PDFs are unsupported; no document content is returned.",
+        ),
+        InputTooLarge | DecodeLimitExceeded | ParserLimitExceeded | Unsupported | Malformed => (
+            ErrorKind::InvalidInput,
+            "PDF input is invalid or unsupported.",
+        ),
+        _ => (ErrorKind::IoFailure, "PDF input reading failed."),
+    };
+    SemanticError::new(kind, error.reason(), message)
+}
+
+fn hash_error(error: HashError) -> SemanticError {
+    let (kind, message) = match error {
+        HashError::Open(error) => return boundary_error(error),
+        HashError::InputTooLarge => (
+            ErrorKind::InvalidInput,
+            "Input exceeds the 64 MiB size limit.",
+        ),
+        HashError::InputChanged => (ErrorKind::IoFailure, "Input changed while reading."),
+        _ => (ErrorKind::IoFailure, "Input hashing failed."),
+    };
+    SemanticError::new(kind, error.reason(), message)
 }
 
 fn identity_setup(json: bool) -> ExitCode {

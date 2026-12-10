@@ -1,4 +1,9 @@
+pub mod batch_journal;
+pub mod file_hash;
 pub mod identity;
 pub mod identity_ui;
 pub mod local_boundary;
+pub mod pdf_parse;
+pub mod plan;
+pub mod publish;
 pub mod result;
