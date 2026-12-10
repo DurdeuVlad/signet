@@ -12,9 +12,9 @@ use signet::{
     identity::{self, CatalogError},
     identity_ui,
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
-    pdf_parse::{PdfParseError, parse_path as parse_pdf_file},
+    pdf_parse::{PdfParseError, inspect_path as inspect_pdf_file, parse_path as parse_pdf_file},
     plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
-    result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
+    result::{ErrorKind, PdfInspectData, ResultData, ResultEnvelope, SemanticError, Status},
 };
 
 const INSPECT_WARNINGS: &[&str] = &["physical-locality-and-os-network-unverified"];
@@ -45,6 +45,7 @@ enum Invocation {
     IdentitySetup,
     PlanValidate(Option<String>),
     PdfParse(PathBuf),
+    PdfInspect(PathBuf),
     McpServe,
     DoctorPreview {
         checks: Vec<LocalCheck>,
@@ -68,6 +69,7 @@ fn main() -> ExitCode {
             Invocation::IdentitySetup => identity_setup(json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
+            Invocation::PdfInspect(path) => inspect_pdf_path(path, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
                 ResultEnvelope::success(
@@ -113,6 +115,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let inspect = first == Some(OsStr::new("inspect-path"));
     let file = first == Some(OsStr::new("file"));
     let pdf = first == Some(OsStr::new("pdf"));
+    let subcommand = positional.get(1).map(|arg| arg.as_os_str());
+    let pdf_inspect = pdf && subcommand == Some(OsStr::new("inspect"));
     let doctor = first == Some(OsStr::new("doctor"));
     let plan_validate = positional.len() >= 2
         && first == Some(OsStr::new("plan"))
@@ -121,6 +125,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "inspect-path"
     } else if file {
         "file-hash"
+    } else if pdf_inspect {
+        "pdf-inspect"
     } else if pdf {
         "pdf-parse-check"
     } else if doctor {
@@ -145,18 +151,17 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             json,
         ));
     }
-    if positional.len() == 3
-        && (file || pdf)
-        && positional[1].as_os_str() == OsStr::new(if file { "hash" } else { "parse-check" })
-        && !positional[2].to_string_lossy().starts_with('-')
-    {
+    if positional.len() == 3 && !positional[2].to_string_lossy().starts_with('-') {
         let path = PathBuf::from(positional[2].as_os_str());
-        let invocation = if file {
-            Invocation::FileHash(path)
-        } else {
-            Invocation::PdfParse(path)
-        };
-        return Ok((invocation, json));
+        if file && subcommand == Some(OsStr::new("hash")) {
+            return Ok((Invocation::FileHash(path), json));
+        }
+        if pdf && subcommand == Some(OsStr::new("parse-check")) {
+            return Ok((Invocation::PdfParse(path), json));
+        }
+        if pdf_inspect {
+            return Ok((Invocation::PdfInspect(path), json));
+        }
     }
     if positional.len() == 2 && first == Some(OsStr::new("identity")) {
         return match positional[1].as_os_str() {
@@ -327,6 +332,50 @@ fn parse_pdf_path(path: PathBuf, json: bool) -> ExitCode {
             PDF_PARSE_WARNINGS,
         ),
         Err(error) => ResultEnvelope::failure("pdf-parse-check", pdf_error(error)),
+    };
+    emit(result, json)
+}
+
+fn inspect_pdf_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match inspect_pdf_file(&path) {
+        Err(error) => ResultEnvelope::failure("pdf-inspect", pdf_error(error)),
+        Ok(inspection) => {
+            let (pdf_state, signature_state, signature_fields, error) = match inspection.parse {
+                Ok(report) => (
+                    "parseable",
+                    report.signature_state,
+                    Some(report.signature_fields),
+                    None,
+                ),
+                Err(error) => (
+                    match &error {
+                        PdfParseError::Encrypted => "encrypted",
+                        PdfParseError::Malformed => "malformed",
+                        _ => "unsupported",
+                    },
+                    "not-established",
+                    None,
+                    Some(pdf_error(error)),
+                ),
+            };
+            let data = ResultData::PdfInspect(Box::new(PdfInspectData {
+                sha256: inspection.sha256,
+                byte_length: inspection.byte_length,
+                limit_bytes: MAX_INPUT_BYTES,
+                pdf_state,
+                signature_state,
+                signature_fields,
+            }));
+            match error {
+                Some(error) => ResultEnvelope::failure_with_data(
+                    "pdf-inspect",
+                    data,
+                    PDF_PARSE_WARNINGS,
+                    error,
+                ),
+                None => ResultEnvelope::success("pdf-inspect", data, PDF_PARSE_WARNINGS),
+            }
+        }
     };
     emit(result, json)
 }

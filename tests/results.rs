@@ -4,7 +4,8 @@ use signet::{
     diagnostics::{CheckPreview, DoctorPreview},
     identity::IdentityEntry,
     output_safety::{REDACTED_VALUE, is_bounded_ascii, is_display_text, is_machine_text},
-    result::{ErrorKind::*, ResultData, ResultEnvelope, SemanticError, Status},
+    pdf_parse::SignatureFieldReport,
+    result::{ErrorKind::*, PdfInspectData, ResultData, ResultEnvelope, SemanticError, Status},
 };
 
 #[test]
@@ -140,6 +141,40 @@ fn unsafe_identity_fields_are_redacted_and_list_output_is_bounded() {
     assert!(json.len() < 40_000);
     assert!(json.contains("name255"));
     assert!(!json.contains("name256"));
+}
+
+#[test]
+fn pdf_inspect_dynamic_fields_are_bounded_and_control_safe() {
+    let hostile = format!("{CREDENTIAL_CANARY}\nwarning=fake");
+    let field = SignatureFieldReport {
+        name: Some(hostile.clone()),
+        filled: true,
+        byte_range: Some((0..65).collect()),
+        subfilter: Some("ETSI.CAdES.detached".to_string()),
+        signing_time: Some("bad\u{202e}".to_string()),
+    };
+    let data = PdfInspectData {
+        sha256: CREDENTIAL_CANARY.to_string(),
+        byte_length: 1,
+        limit_bytes: 2,
+        pdf_state: "parseable",
+        signature_state: "filled-signature-fields",
+        signature_fields: Some(vec![field; 1025]),
+    };
+    let envelope =
+        ResultEnvelope::success("pdf-inspect", ResultData::PdfInspect(Box::new(data)), &[]);
+    for output in [envelope.render_json(), envelope.render_human()] {
+        assert!(!output.contains(CREDENTIAL_CANARY));
+        assert!(!output.contains('\u{202e}'));
+        assert!(output.contains("output-field-redacted"));
+        assert!(output.contains("ETSI.CAdES.detached"));
+    }
+    let json: serde_json::Value = serde_json::from_str(&envelope.render_json()).unwrap();
+    assert_eq!(
+        json["data"]["signature_fields"].as_array().unwrap().len(),
+        1024
+    );
+    assert!(json["data"]["signature_fields"][0]["byte_range"].is_null());
 }
 
 #[test]
