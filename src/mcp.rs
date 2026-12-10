@@ -9,7 +9,7 @@ const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
 const TOOL_NAME: &str = "signet_describe_contracts";
 const SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
-const SUMMARY: &str = "Signet MCP 2026-07-28 exposes static discovery only. CLI-only operations are inspect-path, file-hash, pdf-parse-check, identity-list, identity-setup, doctor-preview, and plan-validate; publish and batch-journal primitives remain internal library components. Signing, verification, preview, audit, token, credential, network, and document-content access are not implemented.";
+const SUMMARY: &str = "Signet MCP 2026-07-28 exposes static discovery only. CLI-only operations are inspect-path, file-hash, pdf-parse-check, identity-list, identity-setup, doctor-preview, and plan-validate; publish and batch-journal primitives remain internal library components. Signing, verification, signature preview, audit, token, credential, network probing, and document-content access are not implemented.";
 
 // (uri, name, title, embedded text); resources are compile-time static data.
 const RESOURCES: &[(&str, &str, &str, &str)] = &[

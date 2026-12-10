@@ -39,7 +39,7 @@ Resource content is embedded at compile time. Reading it does not open the docum
 
 ## Current operation surface
 
-The MCP server exposes only `signet_describe_contracts`; calling it returns static text and cannot invoke another operation. The current CLI operations are `inspect-path`, `file hash`, `pdf parse-check`, `identity list`, `identity setup`, `doctor preview`, and `plan validate`, plus `help` and `version`. The Windows file-publication and batch-journal primitives are internal library components only. None of those operations or primitives is invocable through MCP in this build. Signing, signature verification, trust evaluation, plan execution, output publication, batch execution, audit writing, private identity setup, token access and network inspection remain unimplemented through both MCP and the CLI.
+The MCP server exposes only `signet_describe_contracts`; calling it returns static text and cannot invoke another operation. The current CLI operations are `inspect-path`, `file hash`, `pdf parse-check`, `identity list`, `identity setup`, `doctor preview`, and `plan validate`, plus `help` and `version`. The Windows file-publication and batch-journal primitives are internal library components only. None of those operations or primitives is invocable through MCP in this build. Signing, signature verification, trust evaluation, plan execution, output publication, batch execution, audit writing, token access and network probing remain unimplemented through both MCP and the CLI. Private identity setup exists only as an interactive CLI catalog operation and is not invocable through MCP.
 
 ## Output, limits, and shutdown
 
