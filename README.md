@@ -12,5 +12,6 @@ Only trusted maintainers may push release tags: an ancestry check in a tag's own
 - [Decisions and code budget](docs/Decision.md)
 - [Milestones](docs/Milestones.md)
 - [CLI results and exit codes](docs/cli-results.md)
+- [MCP stdio discovery](docs/mcp-discovery.md)
 - [Rust specifications](rust-specs/README.md) and [original checklists](checklists/README.md)
 - [Contributor and agent instructions](AGENTS.md)

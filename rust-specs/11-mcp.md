@@ -1,6 +1,6 @@
 # 11 — Local MCP adapter for agent workflows
 
-Status: **specified; MCP host approval capabilities and Rust SDK selection unverified**. Checklist [11](../checklists/11-mcp.md); shared [contract](00-system-contract.md), [CLI/audit](10-cli-audit.md), [token](08-certificates.md).
+Status: **static discovery implemented; operation execution, MCP host approval capabilities and Rust SDK selection unverified**. Checklist [11](../checklists/11-mcp.md); implementation evidence [MCP stdio discovery](../docs/mcp-discovery.md); shared [contract](00-system-contract.md), [CLI/audit](10-cli-audit.md), [token](08-certificates.md).
 
 ## Objective and trust model
 
