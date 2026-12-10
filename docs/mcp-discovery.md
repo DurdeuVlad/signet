@@ -1,0 +1,54 @@
+# MCP stdio discovery
+
+Status: implemented only for local static discovery. MCP execution of document, identity, signing, verification, preview, audit, token, credential, or network operations is not implemented.
+
+## Transport and protocol
+
+`signet mcp serve --stdio` speaks newline-delimited JSON-RPC 2.0 over standard input and standard output using MCP protocol revision `2026-07-28`. It implements the modern per-request metadata form of MCP, not the legacy `initialize` handshake. A legacy `initialize` request receives a JSON-RPC error naming `2026-07-28` as the supported revision.
+
+Every request must be one UTF-8 JSON object on one line and must include:
+
+- `jsonrpc`: `"2.0"`
+- `id`: a string or integer
+- `method`: one of the implemented methods
+- `params._meta."io.modelcontextprotocol/protocolVersion"`: `"2026-07-28"`
+- `params._meta."io.modelcontextprotocol/clientCapabilities"`: an object, possibly empty
+
+`io.modelcontextprotocol/clientInfo` is optional; when present it must contain string `name` and `version` fields. Example:
+
+```json
+{"jsonrpc":"2.0","id":"discover-1","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"synthetic-host","version":"0.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+Implemented request methods are:
+
+- `server/discover`
+- `tools/list`
+- `tools/call` only for `signet_describe_contracts` with absent or empty `arguments`
+- `resources/list`
+- `resources/read` for a listed URI
+
+Only the parameter keys documented for the selected method are accepted. This server never paginates and never returns an input-required result, so any supplied `cursor`, `inputResponses` or `requestState` parameter is rejected rather than executed.
+
+The server exposes one static discovery tool and these static Markdown resources:
+
+- `signet://skills/mcp`
+- `signet://skills/cli-results`
+
+Resource content is embedded at compile time. Reading it does not open the documentation files or any other file at runtime.
+
+## Current operation surface
+
+The MCP server exposes only `signet_describe_contracts`; calling it returns static text and cannot invoke another operation. The current CLI operations are `inspect-path`, `file hash`, `pdf parse-check`, `identity list`, `identity setup`, `doctor preview`, and `plan validate`, plus `help` and `version`. The Windows file-publication and batch-journal primitives are internal library components only. None of those operations or primitives is invocable through MCP in this build. Signing, signature verification, trust evaluation, plan execution, output publication, batch execution, audit writing, private identity setup, token access and network inspection remain unimplemented through both MCP and the CLI.
+
+## Output, limits, and shutdown
+
+Stdout contains only newline-delimited JSON-RPC response objects. Startup and normal operation produce no human stdout or stderr text. Input/output failures are reported as static diagnostics on stderr. Apart from the request ID required for correlation, error responses do not echo client identity, tool arguments, resource URIs, paths, document content, credentials, or secrets; the protocol-required unsupported-version error also echoes the client-supplied `requested` protocol-version string. Callers must not place secrets in either protocol field.
+
+One JSON message body is limited to 1,048,576 bytes excluding its newline delimiter. A larger or unterminated partial frame is rejected without being parsed or executed; the server emits one bounded JSON-RPC error if stdout is available and exits 2 because framing is not trustworthy. Structurally malformed complete frames receive JSON-RPC errors and the server may continue with later newline-delimited frames. EOF at a frame boundary exits 0. JSON-RPC batch arrays and client response objects are invalid input. Notifications are valid only as one-way messages and receive no response; this implementation does not need them for static discovery. Numeric request IDs must fit the signed or unsigned 64-bit integer range representable by `serde_json`; interoperable clients can use string IDs when they need a larger correlation space.
+
+## Security boundary and limitations
+
+Discovery responses and the static catalog are compiled-in public data. The implemented MCP methods do not access a token, PIN, credential store, network, document content, or user-selected filesystem path, and they do not write files or persist state. The `windows-sys` credential, PKCS#11, and networking APIs are not used by this module.
+
+The catalog is descriptive, not authorization. Listing a CLI operation does not make it invocable through MCP. Tool annotations are hints, not access control. No third-party MCP host interoperability test has been performed; conformance is currently evidenced by subprocess protocol tests against the documented `2026-07-28` shapes, not by a named host. JSON-RPC requires `id: null` when a request ID cannot be determined, while the current MCP schema text leaves this case ambiguous; this implementation follows JSON-RPC for malformed input.

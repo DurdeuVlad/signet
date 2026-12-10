@@ -1,7 +1,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::PathBuf,
     process::ExitCode,
 };
@@ -45,6 +45,7 @@ enum Invocation {
     IdentitySetup,
     PlanValidate(Option<String>),
     PdfParse(PathBuf),
+    McpServe,
     DoctorPreview {
         checks: Vec<LocalCheck>,
         targets: Vec<NetworkTarget>,
@@ -67,6 +68,7 @@ fn main() -> ExitCode {
             Invocation::IdentitySetup => identity_setup(json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
+            Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
                 ResultEnvelope::success(
                     "doctor-preview",
@@ -168,6 +170,13 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("doctor-preview"));
     }
+    if positional.len() == 3
+        && first == Some(OsStr::new("mcp"))
+        && positional[1].as_os_str() == OsStr::new("serve")
+        && positional[2].as_os_str() == OsStr::new("--stdio")
+    {
+        return Ok((Invocation::McpServe, json));
+    }
     if plan_validate {
         let expected = if positional.len() == 3 {
             Some(positional[2].to_string_lossy().into_owned())
@@ -253,6 +262,20 @@ fn identity_list(json: bool) -> ExitCode {
         Err(error) => ResultEnvelope::failure("identity-list", catalog_error(error)),
     };
     emit(result, json)
+}
+
+fn mcp_serve() -> ExitCode {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let stderr = io::stderr();
+    let mut input = io::BufReader::new(stdin.lock());
+    let mut output = stdout.lock();
+    let mut diagnostics = stderr.lock();
+    ExitCode::from(signet::mcp::serve_stdio(
+        &mut input,
+        &mut output,
+        &mut diagnostics,
+    ))
 }
 
 fn validate_plan(expected: Option<String>, json: bool) -> ExitCode {
