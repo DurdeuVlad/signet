@@ -4,7 +4,7 @@ use crate::identity::IdentityEntry;
 
 pub const SCHEMA_VERSION: &str = "1.0";
 const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet identity list [--json]";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; identity list reads only the public catalog; signing, verification and private identity setup are not implemented yet";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; identity list reads only the public catalog; plan validate checks a reviewable plan without authorizing execution; signing, verification and private identity setup are not implemented yet";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -116,6 +116,10 @@ pub enum ResultData {
         limit_bytes: u64,
     },
     IdentityList(Vec<IdentityEntry>),
+    Plan {
+        canonical: Box<str>,
+        digest: Box<str>,
+    },
 }
 
 pub struct ResultEnvelope {
@@ -206,6 +210,15 @@ impl ResultEnvelope {
                 )
                 .expect("writing to a string");
             }
+            ResultData::Plan { canonical, digest } => write!(
+                output,
+                "
+validation=schema-only
+execution_authorization=none
+digest={digest}
+canonical={canonical}"
+            )
+            .expect("writing to a string"),
             ResultData::IdentityList(entries) => {
                 for (index, entry) in entries.iter().enumerate() {
                     write!(
@@ -257,6 +270,11 @@ impl ResultEnvelope {
                 json_string(sha256),
                 byte_length,
                 limit_bytes
+            ),
+            ResultData::Plan { canonical, digest } => format!(
+                "{{\"canonical\":{},\"digest\":{},\"execution_authorization\":\"none\",\"validation\":\"schema-only\"}}",
+                canonical,
+                json_string(digest.as_ref())
             ),
             ResultData::IdentityList(entries) => {
                 let entries: Vec<String> = entries

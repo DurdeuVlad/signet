@@ -1,7 +1,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::Write,
+    io::{Read, Write},
     path::PathBuf,
     process::ExitCode,
 };
@@ -10,6 +10,7 @@ use signet::{
     file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
     identity::{self, CatalogError},
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
+    plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
 
@@ -19,6 +20,7 @@ const FILE_HASH_WARNINGS: &[&str] = &[
     "pdf-validation-not-performed",
 ];
 const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
+const PLAN_WARNINGS: &[&str] = &["digest-not-authorization"];
 
 enum Invocation {
     Help,
@@ -26,6 +28,7 @@ enum Invocation {
     InspectPath(PathBuf),
     FileHash(PathBuf),
     IdentityList,
+    PlanValidate(Option<String>),
 }
 
 fn main() -> ExitCode {
@@ -41,6 +44,7 @@ fn main() -> ExitCode {
             Invocation::InspectPath(path) => inspect_path(path, json),
             Invocation::FileHash(path) => hash_path(path, json),
             Invocation::IdentityList => identity_list(json),
+            Invocation::PlanValidate(expected) => validate_plan(expected, json),
         },
         Err((result, json)) => emit(result, json),
     }
@@ -76,10 +80,15 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let first = positional.first().map(|arg| arg.as_os_str());
     let inspect = first == Some(OsStr::new("inspect-path"));
     let file = first == Some(OsStr::new("file"));
+    let plan_validate = positional.len() >= 2
+        && first == Some(OsStr::new("plan"))
+        && positional[1].as_os_str() == OsStr::new("validate");
     let operation = if inspect {
         "inspect-path"
     } else if file {
         "file-hash"
+    } else if plan_validate {
+        "plan-validate"
     } else {
         "cli"
     };
@@ -113,6 +122,18 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         && positional[1].as_os_str() == OsStr::new("list")
     {
         return Ok((Invocation::IdentityList, json));
+    }
+    if plan_validate {
+        let expected = if positional.len() == 3 {
+            Some(positional[2].to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let valid = positional.len() == 2
+            || (positional.len() == 3 && expected.as_deref().is_some_and(is_sha256_hex));
+        if valid {
+            return Ok((Invocation::PlanValidate(expected), json));
+        }
     }
     Err(invalid(operation))
 }
@@ -153,6 +174,45 @@ fn identity_list(json: bool) -> ExitCode {
         Err(error) => ResultEnvelope::failure("identity-list", catalog_error(error)),
     };
     emit(result, json)
+}
+
+fn validate_plan(expected: Option<String>, json: bool) -> ExitCode {
+    let result = match read_plan_stdin() {
+        Err(error) => ResultEnvelope::failure("plan-validate", error),
+        Ok(text) => match CanonicalPlan::validate_text(&text, expected.as_deref()) {
+            Ok((canonical, digest)) => ResultEnvelope::success(
+                "plan-validate",
+                ResultData::Plan {
+                    canonical: canonical.into_boxed_str(),
+                    digest: digest.into_boxed_str(),
+                },
+                PLAN_WARNINGS,
+            ),
+            Err(error) => ResultEnvelope::failure("plan-validate", plan_error(error)),
+        },
+    };
+    emit(result, json)
+}
+
+fn read_plan_stdin() -> Result<String, SemanticError> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_PLAN_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SemanticError::canonical(ErrorKind::IoFailure))?;
+    if bytes.len() > MAX_PLAN_BYTES {
+        return Err(plan_error(PlanError::TooLarge));
+    }
+    String::from_utf8(bytes).map_err(|_| plan_error(PlanError::Invalid))
+}
+
+fn plan_error(error: PlanError) -> SemanticError {
+    SemanticError::new(
+        ErrorKind::InvalidInput,
+        error.reason(),
+        "Invalid reviewable plan.",
+    )
 }
 
 fn hash_error(error: HashError) -> SemanticError {
