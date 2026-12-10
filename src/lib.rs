@@ -1,3 +1,4 @@
+pub mod batch_journal;
 pub mod file_hash;
 pub mod identity;
 pub mod local_boundary;
