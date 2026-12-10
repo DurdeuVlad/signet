@@ -7,18 +7,24 @@ use std::{
 };
 
 use signet::{
+    file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
     identity::{self, CatalogError},
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
 
 const INSPECT_WARNINGS: &[&str] = &["physical-locality-and-os-network-unverified"];
+const FILE_HASH_WARNINGS: &[&str] = &[
+    "physical-locality-and-os-network-unverified",
+    "pdf-validation-not-performed",
+];
 const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
 
 enum Invocation {
     Help,
     Version,
     InspectPath(PathBuf),
+    FileHash(PathBuf),
     IdentityList,
 }
 
@@ -33,6 +39,7 @@ fn main() -> ExitCode {
                 json,
             ),
             Invocation::InspectPath(path) => inspect_path(path, json),
+            Invocation::FileHash(path) => hash_path(path, json),
             Invocation::IdentityList => identity_list(json),
         },
         Err((result, json)) => emit(result, json),
@@ -68,7 +75,14 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         .collect();
     let first = positional.first().map(|arg| arg.as_os_str());
     let inspect = first == Some(OsStr::new("inspect-path"));
-    let operation = if inspect { "inspect-path" } else { "cli" };
+    let file = first == Some(OsStr::new("file"));
+    let operation = if inspect {
+        "inspect-path"
+    } else if file {
+        "file-hash"
+    } else {
+        "cli"
+    };
     let one = positional.len() == 1;
     if positional.is_empty()
         || (one && (first == Some(OsStr::new("--help")) || first == Some(OsStr::new("-h"))))
@@ -81,6 +95,16 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     if positional.len() == 2 && inspect && !positional[1].to_string_lossy().starts_with('-') {
         return Ok((
             Invocation::InspectPath(PathBuf::from(positional[1].as_os_str())),
+            json,
+        ));
+    }
+    if positional.len() == 3
+        && file
+        && positional[1].as_os_str() == OsStr::new("hash")
+        && !positional[2].to_string_lossy().starts_with('-')
+    {
+        return Ok((
+            Invocation::FileHash(PathBuf::from(positional[2].as_os_str())),
             json,
         ));
     }
@@ -103,6 +127,22 @@ fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
     emit(result, json)
 }
 
+fn hash_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match hash_file_path(&path) {
+        Ok(fingerprint) => ResultEnvelope::success(
+            "file-hash",
+            ResultData::FileHash {
+                sha256: fingerprint.sha256,
+                byte_length: fingerprint.byte_length,
+                limit_bytes: MAX_INPUT_BYTES,
+            },
+            FILE_HASH_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("file-hash", hash_error(error)),
+    };
+    emit(result, json)
+}
+
 fn identity_list(json: bool) -> ExitCode {
     let result = match identity::catalog_dir().and_then(|dir| identity::list(&dir)) {
         Ok(entries) => ResultEnvelope::success(
@@ -113,6 +153,19 @@ fn identity_list(json: bool) -> ExitCode {
         Err(error) => ResultEnvelope::failure("identity-list", catalog_error(error)),
     };
     emit(result, json)
+}
+
+fn hash_error(error: HashError) -> SemanticError {
+    let (kind, message) = match error {
+        HashError::Open(error) => return boundary_error(error),
+        HashError::InputTooLarge => (
+            ErrorKind::InvalidInput,
+            "Input exceeds the 64 MiB size limit.",
+        ),
+        HashError::InputChanged => (ErrorKind::IoFailure, "Input changed while reading."),
+        _ => (ErrorKind::IoFailure, "Input hashing failed."),
+    };
+    SemanticError::new(kind, error.reason(), message)
 }
 
 fn catalog_error(error: CatalogError) -> SemanticError {

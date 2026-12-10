@@ -3,15 +3,22 @@
 use std::{
     collections::HashMap,
     env, fs, io,
-    os::windows::fs::OpenOptionsExt,
+    io::{BufRead, Write},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, Command, Output, Stdio},
+    ptr,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
 
-use signet::local_boundary::open_read_only;
+use signet::file_hash::{MAX_INPUT_BYTES, hash_path};
+use signet::local_boundary::{open_read_only, open_read_only_excluding_writers};
+use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE},
+};
 
 fn fixture_candidate(name: &str, attempt: u32) -> PathBuf {
     env::temp_dir().join(format!(
@@ -52,6 +59,19 @@ fn key_values(text: &str) -> HashMap<String, String> {
         .collect()
 }
 
+fn hash_mode(path: &Path, json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command.args(["file", "hash"]);
+    if json {
+        command.arg("--json");
+    }
+    command.arg(path).output().unwrap()
+}
+
+fn hash(path: &Path) -> Output {
+    hash_mode(path, false)
+}
+
 fn make_junction(target: &Path, link: &Path) {
     assert!(
         Command::new("cmd")
@@ -90,6 +110,8 @@ fn help_and_version_are_honest() {
     let help_text = String::from_utf8(help.stdout).unwrap();
     assert!(help_text.contains("operation=help"));
     assert!(help_text.contains("not implemented"));
+    assert!(help_text.contains("file hash [--json] PATH"));
+    assert!(help_text.contains("not PDF validation"));
     let version = Command::new(exe).arg("--version").output().unwrap();
     assert!(version.status.success());
     let version_text = String::from_utf8(version.stdout).unwrap();
@@ -381,6 +403,208 @@ fn cli_probe_during_substitution_never_supports_the_redirected_path() {
     assert!(successes > 0, "CLI did not observe the directory state");
     assert!(reparse_blocks > 0, "CLI did not observe the junction state");
     assert!(swaps > 0, "no completed directory/junction substitution");
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn file_hash_reports_exact_digests_for_empty_and_unicode_named_files() {
+    let fixture = new_fixture("hash-success");
+    for (name, contents, digest) in [
+        (
+            "empty.bin",
+            &b""[..],
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "binary héllo 文本.bin",
+            &b"synthetic secret marker"[..],
+            "cd8861d7f8ffc617ac29cd55505d7da0195c1f79017285ca23c41e9af7f38431",
+        ),
+    ] {
+        let file = fixture.join(name);
+        fs::write(&file, contents).unwrap();
+        let output = hash(&file);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let text = stdout(&output);
+        assert!(text.contains("operation=file-hash"));
+        assert!(text.contains("status=success"));
+        assert!(text.contains(&format!("sha256={digest}")));
+        assert!(text.contains(&format!("byte_length={}", contents.len())));
+        assert!(text.contains("limit_bytes=67108864"));
+        assert!(text.contains("warning=pdf-validation-not-performed"));
+        assert!(!text.contains("synthetic secret marker"));
+
+        let machine = hash_mode(&file, true);
+        assert!(machine.status.success());
+        assert!(machine.stderr.is_empty());
+        let json = stdout(&machine);
+        assert!(json.contains("\"operation\":\"file-hash\""));
+        assert!(json.contains(&format!("\"sha256\":\"{digest}\"")));
+        assert!(json.contains(&format!("\"byte_length\":{}", contents.len())));
+        assert!(json.contains("\"limit_bytes\":67108864"));
+        assert!(json.contains("pdf-validation-not-performed"));
+        assert_eq!(fs::read(&file).unwrap(), contents);
+    }
+}
+
+#[test]
+fn file_hash_rejects_missing_and_directory_inputs() {
+    let fixture = new_fixture("hash-failures");
+    for (path, reason) in [
+        (fixture.join("missing.bin"), "path-not-found"),
+        (fixture.to_path_buf(), "not-a-file"),
+    ] {
+        let output = hash(&path);
+        assert_eq!(output.status.code(), Some(3));
+        let error = stderr(&output);
+        assert!(error.contains("operation=file-hash"));
+        assert!(error.contains("status=blocked"));
+        assert!(error.contains(reason));
+    }
+}
+
+#[test]
+fn file_hash_rejects_an_unreadable_input() {
+    let fixture = new_fixture("hash-unreadable");
+    let file = fixture.join("deny-read.bin");
+    fs::write(&file, b"synthetic").unwrap();
+    let deny = Command::new("icacls")
+        .arg(&file)
+        .args(["/deny", "*S-1-1-0:R"])
+        .status()
+        .unwrap();
+    assert!(deny.success());
+
+    let output = hash(&file);
+    let restore = Command::new("icacls")
+        .arg(&file)
+        .args(["/remove:d", "*S-1-1-0"])
+        .status()
+        .unwrap();
+    assert!(restore.success());
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stderr(&output).contains("access-denied"));
+}
+
+#[test]
+fn file_hash_enforces_the_exact_64_mib_boundary() {
+    let fixture = new_fixture("hash-size-boundary");
+    let file = fixture.join("zeros.bin");
+    fs::File::create(&file)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES)
+        .unwrap();
+    let output = hash(&file);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("byte_length=67108864"));
+    assert!(
+        text.contains("sha256=3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351")
+    );
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES + 1)
+        .unwrap();
+    let output = hash(&file);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("input-exceeds-64-mib"));
+    assert_eq!(fs::metadata(&file).unwrap().len(), MAX_INPUT_BYTES + 1);
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
+}
+
+#[test]
+fn writer_child() {
+    let Ok(mode) = env::var("SIGNET_WRITER_CHILD") else {
+        return;
+    };
+    let path = PathBuf::from(env::var("SIGNET_WRITER_PATH").unwrap());
+    let mut file = Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap(),
+    );
+    if mode == "mapping" {
+        let section = unsafe {
+            CreateFileMappingW(
+                file.as_ref().unwrap().as_raw_handle(),
+                ptr::null(),
+                PAGE_READWRITE,
+                0,
+                4096,
+                ptr::null(),
+            )
+        };
+        assert_ne!(section, ptr::null_mut());
+        let view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 4096) };
+        assert!(!view.Value.is_null());
+        unsafe {
+            *view.Value.cast::<u8>() = b'm';
+            assert_ne!(CloseHandle(section), 0);
+        }
+        drop(file.take());
+    } else {
+        assert_eq!(mode, "handle");
+    }
+    println!("signet-writer-ready");
+    io::stdout().flush().unwrap();
+    let mut done = String::new();
+    io::stdin().read_line(&mut done).unwrap();
+}
+
+struct WriterProcess(Child);
+
+impl Drop for WriterProcess {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+fn writer_process(file: &Path, mode: &str) -> WriterProcess {
+    let mut child = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "writer_child", "--nocapture"])
+        .env("SIGNET_WRITER_CHILD", mode)
+        .env("SIGNET_WRITER_PATH", file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(
+        io::BufReader::new(child.stdout.as_mut().unwrap())
+            .lines()
+            .any(|line| line.unwrap().contains("signet-writer-ready"))
+    );
+    WriterProcess(child)
+}
+
+#[test]
+fn file_hash_fails_closed_while_a_writer_or_writable_mapping_exists() {
+    let fixture = new_fixture("hash-writer-exclusion");
+    for mode in ["handle", "mapping"] {
+        let file = fixture.join(format!("{mode}.bin"));
+        fs::write(&file, vec![b'x'; 4096]).unwrap();
+        {
+            let _writer = writer_process(&file, mode);
+            assert!(fs::File::open(&file).is_ok(), "{mode} read control failed");
+            let error = hash_path(&file).err().unwrap();
+            assert_eq!(error.reason(), "sharing-violation");
+            let output = hash(&file);
+            assert_eq!(output.status.code(), Some(3), "{mode}: {}", stderr(&output));
+            assert!(stderr(&output).contains("sharing-violation"));
+        }
+        let input = open_read_only_excluding_writers(&file).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&file).is_err());
+        drop(input);
+        assert!(hash(&file).status.success(), "{mode} cleanup failed");
+    }
 }
 
 fn identity_list(path: &Path, json: bool) -> Output {
