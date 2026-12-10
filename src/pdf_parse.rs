@@ -61,24 +61,29 @@ pub struct PdfInspection {
     pub parse: Result<PdfParseReport, PdfParseError>,
 }
 pub fn parse_path(path: &Path) -> Result<PdfParseReport, PdfParseError> {
-    parse_bytes(&read_path(path)?)
+    parse_bytes(&read_path(path)?).map(|(report, _)| report)
 }
 pub fn inspect_path(path: &Path) -> Result<PdfInspection, PdfParseError> {
     let bytes = read_path(path)?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let byte_length = bytes.len() as u64;
-    let parse = parse_bytes(&bytes);
+    let parse = parse_bytes(&bytes).map(|(report, _)| report);
     Ok(PdfInspection {
         sha256,
         byte_length,
         parse,
     })
 }
+pub(crate) fn load_document(path: &Path) -> Result<(String, Document), PdfParseError> {
+    let bytes = read_path(path)?;
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    parse_bytes(&bytes).map(|(_, document)| (sha256, document))
+}
 fn read_path(path: &Path) -> Result<Vec<u8>, PdfParseError> {
     let file = open_read_only_excluding_writers(path).map_err(PdfParseError::Open)?;
     read_bounded(&file)
 }
-fn parse_bytes(bytes: &[u8]) -> Result<PdfParseReport, PdfParseError> {
+fn parse_bytes(bytes: &[u8]) -> Result<(PdfParseReport, Document), PdfParseError> {
     if !supported_version(bytes) {
         return Err(PdfParseError::Unsupported);
     }
@@ -120,11 +125,14 @@ fn parse_bytes(bytes: &[u8]) -> Result<PdfParseReport, PdfParseError> {
         return Err(PdfParseError::Unsupported);
     }
     let (signature_state, signature_fields) = signature_inventory(&document);
-    Ok(PdfParseReport {
-        byte_length: bytes.len() as u64,
-        signature_state,
-        signature_fields,
-    })
+    Ok((
+        PdfParseReport {
+            byte_length: bytes.len() as u64,
+            signature_state,
+            signature_fields,
+        },
+        document,
+    ))
 }
 fn load(bytes: &[u8], account: bool) -> Result<Document, PdfParseError> {
     ACCOUNT_OBJECT_STREAMS.with(|enabled| enabled.set(account));

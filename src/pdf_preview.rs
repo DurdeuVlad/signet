@@ -1,0 +1,175 @@
+use lopdf::{Document, Object};
+use serde::Serialize;
+use std::path::Path;
+
+use crate::{
+    pdf_parse::{PdfParseError, load_document},
+    pdf_sign::{COORDINATE_SPACE, MAX_USER_SPACE_UNITS, UNIT_SCALE, rect_within},
+};
+
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
+pub struct DocumentPreview {
+    pub sha256: String,
+    pub page: u32,
+    pub page_count: u32,
+    pub crop_box_millionths: [i64; 4],
+    pub rotate_degrees_clockwise: u16,
+    pub user_unit_millionths: u64,
+    pub coordinate_space: &'static str,
+    pub placement_rect_millionths: Option<[u64; 4]>,
+    pub rendering: &'static str,
+    pub plan_status: &'static str,
+    pub preview_not_signed: bool,
+    pub token_access: bool,
+    pub network_access: bool,
+    pub persistent_write: bool,
+}
+
+#[derive(Debug)]
+pub enum DocumentPreviewError {
+    Pdf(PdfParseError),
+    InvalidPage,
+    GeometryUnsupported,
+    InvalidPlacement,
+}
+
+impl DocumentPreviewError {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Pdf(error) => error.reason(),
+            Self::InvalidPage => "invalid-preview-page",
+            Self::GeometryUnsupported => "pdf-page-geometry-unsupported",
+            Self::InvalidPlacement => "invalid-signature-placement",
+        }
+    }
+}
+
+pub fn preview_document(
+    path: &Path,
+    page: u32,
+    rect: Option<&str>,
+) -> Result<DocumentPreview, DocumentPreviewError> {
+    let (sha256, document) = load_document(path).map_err(DocumentPreviewError::Pdf)?;
+    let pages = document.get_pages();
+    let page_count = pages.len() as u32;
+    let page_id = pages
+        .get(&page)
+        .copied()
+        .ok_or(DocumentPreviewError::InvalidPage)?;
+    let (crop_box, crop_width, crop_height, rotation, user_unit) =
+        page_geometry(&document, page_id).ok_or(DocumentPreviewError::GeometryUnsupported)?;
+    let placement_rect_millionths = rect
+        .map(|text| {
+            rect_within(text, crop_width, crop_height).ok_or(DocumentPreviewError::InvalidPlacement)
+        })
+        .transpose()?;
+    Ok(DocumentPreview {
+        sha256,
+        page,
+        page_count,
+        crop_box_millionths: crop_box,
+        rotate_degrees_clockwise: rotation,
+        user_unit_millionths: user_unit,
+        coordinate_space: COORDINATE_SPACE,
+        placement_rect_millionths,
+        rendering: "not-performed",
+        plan_status: "not-created",
+        preview_not_signed: true,
+        token_access: false,
+        network_access: false,
+        persistent_write: false,
+    })
+}
+
+#[allow(clippy::type_complexity)]
+fn page_geometry(
+    document: &Document,
+    page_id: (u32, u16),
+) -> Option<([i64; 4], u64, u64, u16, u64)> {
+    let media_object = inherited_entry(document, page_id, b"MediaBox").ok()??;
+    let media = rectangle_millionths(document, media_object)?;
+    let crop_object = inherited_entry(document, page_id, b"CropBox").ok()?;
+    let declared_crop = match crop_object {
+        Some(object) => rectangle_millionths(document, object)?,
+        None => media,
+    };
+    let crop = intersect(media, declared_crop)?;
+    let width = (crop[2] - crop[0]) as u64;
+    let height = (crop[3] - crop[1]) as u64;
+    let rotation = match inherited_entry(document, page_id, b"Rotate").ok()? {
+        Some(object) => rotation_degrees(object)?,
+        None => 0,
+    };
+    let page = document.get_dictionary(page_id).ok()?;
+    let user_unit = match page.get(b"UserUnit").ok() {
+        Some(object) => {
+            let value = millionths(resolved(document, object)?)?;
+            u64::try_from(value).ok().filter(|value| *value > 0)?
+        }
+        None => UNIT_SCALE,
+    };
+    Some((crop, width, height, rotation, user_unit))
+}
+
+fn inherited_entry<'a>(
+    document: &'a Document,
+    page_id: (u32, u16),
+    key: &[u8],
+) -> Result<Option<&'a Object>, ()> {
+    let mut current = page_id;
+    for _ in 0..64 {
+        let dictionary = document.get_dictionary(current).map_err(|_| ())?;
+        if let Ok(object) = dictionary.get(key) {
+            return resolved(document, object).map(Some).ok_or(());
+        }
+        let Ok(parent) = dictionary.get(b"Parent") else {
+            return Ok(None);
+        };
+        current = parent.as_reference().map_err(|_| ())?;
+    }
+    Err(())
+}
+
+fn rectangle_millionths(document: &Document, object: &Object) -> Option<[i64; 4]> {
+    let array = object.as_array().ok()?;
+    if array.len() != 4 {
+        return None;
+    }
+    let mut values = [0i64; 4];
+    for (index, item) in array.iter().enumerate() {
+        values[index] = millionths(resolved(document, item)?)?;
+    }
+    Some([
+        values[0].min(values[2]),
+        values[1].min(values[3]),
+        values[0].max(values[2]),
+        values[1].max(values[3]),
+    ])
+}
+
+fn resolved<'a>(document: &'a Document, object: &'a Object) -> Option<&'a Object> {
+    document.dereference(object).ok().map(|(_, object)| object)
+}
+
+fn millionths(object: &Object) -> Option<i64> {
+    let value = object.as_float().ok()?;
+    if !value.is_finite() || value.abs() > MAX_USER_SPACE_UNITS as f32 {
+        return None;
+    }
+    Some((f64::from(value) * UNIT_SCALE as f64).round() as i64)
+}
+
+fn intersect(media: [i64; 4], crop: [i64; 4]) -> Option<[i64; 4]> {
+    let intersection = [
+        media[0].max(crop[0]),
+        media[1].max(crop[1]),
+        media[2].min(crop[2]),
+        media[3].min(crop[3]),
+    ];
+    (intersection[0] < intersection[2] && intersection[1] < intersection[3]).then_some(intersection)
+}
+
+fn rotation_degrees(object: &Object) -> Option<u16> {
+    let value = object.as_i64().ok()?;
+    (value % 90 == 0).then_some(value.rem_euclid(360) as u16)
+}

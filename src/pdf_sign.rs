@@ -4,9 +4,9 @@ use crate::plan::{CanonicalPlan, PlanError};
 
 pub const MAX_PREVIEW_PAGES: u32 = 1024;
 pub const MAX_USER_SPACE_UNITS: u64 = 1_000_000;
-const UNIT_SCALE: u64 = 1_000_000;
+pub(crate) const UNIT_SCALE: u64 = 1_000_000;
 const MAX_NUMERIC_CHARS: usize = 32;
-const COORDINATE_SPACE: &str = "unrotated-crop-box-lower-left-x-right-y-up";
+pub(crate) const COORDINATE_SPACE: &str = "unrotated-crop-box-lower-left-x-right-y-up";
 const UNIT: &str = "pdf-user-space-1-72-inch-before-userunit";
 const ROTATION_TRANSFORM: &str = "not-evaluated";
 
@@ -116,30 +116,37 @@ fn visible_placement(
     }
     let page_width = parse_units(width_text).ok_or_else(invalid)?;
     let page_height = parse_units(height_text).ok_or_else(invalid)?;
-    let parts: Vec<&str> = rect_text.split(',').collect();
-    if page_width == 0 || page_height == 0 || parts.len() != 4 {
-        return Err(PdfSignPreviewError::InvalidPlacement);
-    }
-    let x = parse_units(parts[0]).ok_or_else(invalid)?;
-    let y = parse_units(parts[1]).ok_or_else(invalid)?;
-    let width = parse_units(parts[2]).ok_or_else(invalid)?;
-    let height = parse_units(parts[3]).ok_or_else(invalid)?;
-    let empty_or_outside =
-        width == 0 || height == 0 || x + width > page_width || y + height > page_height;
-    if empty_or_outside {
-        return Err(PdfSignPreviewError::InvalidPlacement);
-    }
+    let rect = rect_within(rect_text, page_width, page_height).ok_or_else(invalid)?;
     Ok(PlacementPreview {
         page,
         declared_page_count: page_count,
-        rect_millionths: [x, y, width, height],
+        rect_millionths: rect,
         coordinate_space: COORDINATE_SPACE,
         unit: UNIT,
         rotation_transform: ROTATION_TRANSFORM,
     })
 }
 
-fn parse_page(text: &str) -> Option<u32> {
+pub(crate) fn rect_within(text: &str, page_width: u64, page_height: u64) -> Option<[u64; 4]> {
+    if page_width == 0 || page_height == 0 {
+        return None;
+    }
+    let mut parts = text.split(',');
+    let mut rect = [0u64; 4];
+    for value in &mut rect {
+        *value = parse_units(parts.next()?)?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    let [x, y, width, height] = rect;
+    if width == 0 || height == 0 || x + width > page_width || y + height > page_height {
+        return None;
+    }
+    Some(rect)
+}
+
+pub fn parse_page(text: &str) -> Option<u32> {
     if text.is_empty() || text.len() > 4 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
