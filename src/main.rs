@@ -13,6 +13,7 @@ use signet::{
     identity_ui,
     local_boundary::{BoundaryError, ErrorClass, open_read_only},
     pdf_parse::{PdfParseError, parse_path as parse_pdf_file},
+    pdf_sign::{PdfSignPreviewError, preview_plan as preview_pdf_sign_plan},
     plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
 };
@@ -24,6 +25,12 @@ const FILE_HASH_WARNINGS: &[&str] = &[
 ];
 const IDENTITY_WARNINGS: &[&str] = &["catalog-hints-not-authorization"];
 const PLAN_WARNINGS: &[&str] = &["digest-not-authorization"];
+const PDF_SIGN_PREVIEW_WARNINGS: &[&str] = &[
+    "preview-not-a-signature-or-authorization",
+    "source-certificate-and-token-not-accessed",
+    "declared-page-geometry-not-pdf-verified",
+    "rotation-cropbox-and-userunit-not-evaluated",
+];
 const DOCTOR_WARNINGS: &[&str] = &[
     "checks-proposed-not-run",
     "network-destinations-require-separate-authorization",
@@ -44,6 +51,7 @@ enum Invocation {
     IdentityList,
     IdentitySetup,
     PlanValidate(Option<String>),
+    PdfSignPreview,
     PdfParse(PathBuf),
     McpServe,
     DoctorPreview {
@@ -67,6 +75,7 @@ fn main() -> ExitCode {
             Invocation::IdentityList => identity_list(json),
             Invocation::IdentitySetup => identity_setup(json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
+            Invocation::PdfSignPreview => pdf_sign_preview(json),
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
@@ -113,6 +122,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let inspect = first == Some(OsStr::new("inspect-path"));
     let file = first == Some(OsStr::new("file"));
     let pdf = first == Some(OsStr::new("pdf"));
+    let pdf_sign = first == Some(OsStr::new("pdf-sign"));
     let doctor = first == Some(OsStr::new("doctor"));
     let plan_validate = positional.len() >= 2
         && first == Some(OsStr::new("plan"))
@@ -123,6 +133,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "file-hash"
     } else if pdf {
         "pdf-parse-check"
+    } else if pdf_sign {
+        "pdf-sign-preview"
     } else if doctor {
         "doctor-preview"
     } else if plan_validate {
@@ -157,6 +169,9 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             Invocation::PdfParse(path)
         };
         return Ok((invocation, json));
+    }
+    if positional.len() == 2 && pdf_sign && positional[1].as_os_str() == OsStr::new("preview") {
+        return Ok((Invocation::PdfSignPreview, json));
     }
     if positional.len() == 2 && first == Some(OsStr::new("identity")) {
         return match positional[1].as_os_str() {
@@ -293,6 +308,34 @@ fn validate_plan(expected: Option<String>, json: bool) -> ExitCode {
         },
     };
     emit(result, json)
+}
+
+fn pdf_sign_preview(json: bool) -> ExitCode {
+    let result = match read_plan_stdin() {
+        Err(error) => ResultEnvelope::failure("pdf-sign-preview", error),
+        Ok(text) => match preview_pdf_sign_plan(&text) {
+            Ok(preview) => ResultEnvelope::success(
+                "pdf-sign-preview",
+                ResultData::PdfSignPreview(Box::new(preview)),
+                PDF_SIGN_PREVIEW_WARNINGS,
+            ),
+            Err(error) => {
+                ResultEnvelope::failure("pdf-sign-preview", pdf_sign_preview_error(error))
+            }
+        },
+    };
+    emit(result, json)
+}
+
+fn pdf_sign_preview_error(error: PdfSignPreviewError) -> SemanticError {
+    if let PdfSignPreviewError::Plan(error) = error {
+        return plan_error(error);
+    }
+    SemanticError::new(
+        ErrorKind::InvalidInput,
+        error.reason(),
+        "Invalid PDF signing preview plan.",
+    )
 }
 
 fn read_plan_stdin() -> Result<String, SemanticError> {

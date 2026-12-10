@@ -8,11 +8,12 @@ use crate::{
         machine_or_redacted, message_or_redacted, operation_or_redacted, reason_or_redacted,
         warning_or_redacted,
     },
+    pdf_sign::PdfSignPreview,
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes static discovery only; signing, verification, vault fields and token links are not implemented yet";
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf-sign preview [--json] < PLAN | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf-sign preview inspects a canonical signing plan without file reads, token or network access; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes static discovery only; signing, verification, vault fields and token links are not implemented yet";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -128,6 +129,7 @@ pub enum ResultData {
     Plan {
         digest: Box<str>,
     },
+    PdfSignPreview(Box<PdfSignPreview>),
     PdfParse {
         byte_length: u64,
         limit_bytes: u64,
@@ -232,6 +234,40 @@ digest={}",
                 digest_or_redacted(digest)
             )
             .expect("writing to a string"),
+            ResultData::PdfSignPreview(preview) => {
+                let preview = sanitized_pdf_sign_preview(preview);
+                write!(
+                    output,
+                    "\ninput_sha256={}\noutput_identity={}\ncertificate_sha256={}\nvalidation={}\nplan_executable={}\npreview_not_signed={}\npreview_file_read={}\npreview_token_access={}\npreview_network_access={}\npreview_persistent_write={}",
+                    preview.input_sha256,
+                    preview.output_identity,
+                    preview.certificate_sha256,
+                    preview.validation,
+                    preview.plan_executable,
+                    preview.preview_not_signed,
+                    preview.preview_file_read,
+                    preview.preview_token_access,
+                    preview.preview_network_access,
+                    preview.preview_persistent_write
+                )
+                .expect("writing to a string");
+                if let Some(placement) = &preview.placement {
+                    write!(
+                        output,
+                        "\nplacement=present\nplacement.page={}\nplacement.declared_page_count={}\nplacement.rect_millionths={}\nplacement.coordinate_space={}\nplacement.unit={}\nplacement.rotation_transform={}",
+                        placement.page,
+                        placement.declared_page_count,
+                        serde_json::to_string(&placement.rect_millionths)
+                            .expect("array serialization"),
+                        placement.coordinate_space,
+                        placement.unit,
+                        placement.rotation_transform
+                    )
+                    .expect("writing to a string");
+                } else {
+                    output.push_str("\nplacement=none");
+                }
+            }
             ResultData::PdfParse {
                 byte_length,
                 limit_bytes,
@@ -332,6 +368,10 @@ limit_bytes={limit_bytes}"
                 "{{\"digest\":{},\"execution_authorization\":\"none\",\"validation\":\"schema-only\"}}",
                 json_string(digest_or_redacted(digest))
             ),
+            ResultData::PdfSignPreview(preview) => {
+                serde_json::to_string(&sanitized_pdf_sign_preview(preview))
+                    .expect("preview serialization")
+            }
             ResultData::PdfParse {
                 byte_length,
                 limit_bytes,
@@ -358,6 +398,15 @@ limit_bytes={limit_bytes}"
             }
         }
     }
+}
+
+fn sanitized_pdf_sign_preview(preview: &PdfSignPreview) -> PdfSignPreview {
+    let mut clean = preview.clone();
+    clean.input_sha256 = digest_or_redacted(&clean.input_sha256).to_string();
+    clean.output_identity =
+        display_or_redacted(&clean.output_identity, MAX_DISPLAY_CHARS).to_string();
+    clean.certificate_sha256 = digest_or_redacted(&clean.certificate_sha256).to_string();
+    clean
 }
 
 fn sanitized_preview(preview: &DoctorPreview) -> DoctorPreview {

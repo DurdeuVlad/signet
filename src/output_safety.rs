@@ -21,6 +21,7 @@ const OPERATIONS: &[&str] = &[
     "identity-setup",
     "inspect-path",
     "pdf-parse-check",
+    "pdf-sign-preview",
     "plan-validate",
     "version",
 ];
@@ -28,6 +29,7 @@ const OPERATIONS: &[&str] = &[
 const WARNINGS: &[&str] = &[
     "catalog-hints-not-authorization",
     "checks-proposed-not-run",
+    "declared-page-geometry-not-pdf-verified",
     "diagnostic-preview-not-signing-or-trust-evidence",
     "digest-not-authorization",
     "network-destinations-require-separate-authorization",
@@ -35,7 +37,10 @@ const WARNINGS: &[&str] = &[
     "pdf-structure-only-not-validation",
     "pdf-validation-not-performed",
     "physical-locality-and-os-network-unverified",
+    "preview-not-a-signature-or-authorization",
+    "rotation-cropbox-and-userunit-not-evaluated",
     "signature-validation-and-trust-not-performed",
+    "source-certificate-and-token-not-accessed",
 ];
 
 const REASONS: &[&str] = &[
@@ -65,6 +70,7 @@ const REASONS: &[&str] = &[
     "invalid-name",
     "invalid-plan",
     "invalid-signature",
+    "invalid-signature-placement",
     "io-failure",
     "metadata-unavailable",
     "missing-token",
@@ -92,6 +98,7 @@ const REASONS: &[&str] = &[
     "sharing-violation",
     "unc-network-namespace",
     "unknown-plan-schema-version",
+    "unsupported-plan-operation",
     "unsupported-path-component",
     "volume-mapping-ambiguous",
     "volume-mapping-unavailable",
@@ -117,6 +124,7 @@ const MESSAGES: &[&str] = &[
     "Invalid input path.",
     "Invalid input.",
     "Invalid or unsigned document.",
+    "Invalid PDF signing preview plan.",
     "Invalid reviewable plan.",
     "Operation blocked.",
     "Operation failed.",
