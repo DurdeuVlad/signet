@@ -20,6 +20,7 @@ const OPERATIONS: &[&str] = &[
     "identity-list",
     "identity-setup",
     "inspect-path",
+    "pdf-inspect",
     "pdf-parse-check",
     "pdf-sign-preview",
     "plan-validate",

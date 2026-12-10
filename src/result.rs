@@ -8,12 +8,13 @@ use crate::{
         machine_or_redacted, message_or_redacted, operation_or_redacted, reason_or_redacted,
         warning_or_redacted,
     },
+    pdf_parse::{MAX_BYTE_RANGE_VALUES, MAX_OBJECTS, SignatureFieldReport},
     pdf_sign::PdfSignPreview,
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf-sign preview [--json] < PLAN | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf-sign preview inspects a canonical signing plan without file reads, token or network access; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes static discovery only; signing, verification, vault fields and token links are not implemented yet";
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf inspect [--json] PATH | signet pdf-sign preview [--json] < PLAN | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf inspect reports unauthenticated signature-field metadata without cryptographic validation; pdf-sign preview inspects a canonical signing plan without file reads, token or network access; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes static discovery only; signing, verification, vault fields and token links are not implemented yet";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -134,6 +135,17 @@ pub enum ResultData {
         byte_length: u64,
         limit_bytes: u64,
     },
+    PdfInspect(Box<PdfInspectData>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PdfInspectData {
+    pub sha256: String,
+    pub byte_length: u64,
+    pub limit_bytes: u64,
+    pub pdf_state: &'static str,
+    pub signature_state: &'static str,
+    pub signature_fields: Option<Vec<SignatureFieldReport>>,
 }
 
 pub struct ResultEnvelope {
@@ -158,10 +170,19 @@ impl ResultEnvelope {
     }
 
     pub fn failure(operation: &'static str, error: SemanticError) -> Self {
+        Self::failure_with_data(operation, ResultData::Empty, &[], error)
+    }
+
+    pub fn failure_with_data(
+        operation: &'static str,
+        data: ResultData,
+        warnings: &'static [&'static str],
+        error: SemanticError,
+    ) -> Self {
         Self {
             operation,
-            data: ResultData::Empty,
-            warnings: &[],
+            data,
+            warnings,
             error: Some(error),
         }
     }
@@ -279,6 +300,21 @@ byte_length={byte_length}
 limit_bytes={limit_bytes}"
             )
             .expect("writing to a string"),
+            ResultData::PdfInspect(inspect) => {
+                let clean = sanitized_inspect(inspect);
+                let text = |key| clean[key].as_str().expect("sanitized text");
+                write!(
+                    output,
+                    "\nsha256={}\nbyte_length={}\nlimit_bytes={}\npdf_state={}\nsignature_state={}\nsignature_fields={}",
+                    text("sha256"),
+                    clean["byte_length"],
+                    clean["limit_bytes"],
+                    text("pdf_state"),
+                    text("signature_state"),
+                    clean["signature_fields"]
+                )
+                .expect("writing to a string");
+            }
             ResultData::DoctorPreview(preview) => {
                 write!(
                     output,
@@ -379,6 +415,7 @@ limit_bytes={limit_bytes}"
                 "{{\"parseable\":true,\"byte_length\":{},\"limit_bytes\":{}}}",
                 byte_length, limit_bytes
             ),
+            ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
             ResultData::DoctorPreview(preview) => {
                 serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
             }
@@ -407,6 +444,48 @@ fn sanitized_pdf_sign_preview(preview: &PdfSignPreview) -> PdfSignPreview {
         display_or_redacted(&clean.output_identity, MAX_DISPLAY_CHARS).to_string();
     clean.certificate_sha256 = digest_or_redacted(&clean.certificate_sha256).to_string();
     clean
+}
+
+fn sanitized_inspect(inspect: &PdfInspectData) -> serde_json::Value {
+    let fields = inspect.signature_fields.as_deref();
+    let fields = fields.map(|fields| {
+        serde_json::Value::Array(
+            fields
+                .iter()
+                .take(MAX_OBJECTS)
+                .map(safe_signature_field)
+                .collect(),
+        )
+    });
+    serde_json::json!({
+        "sha256": digest_or_redacted(&inspect.sha256),
+        "byte_length": inspect.byte_length,
+        "limit_bytes": inspect.limit_bytes,
+        "pdf_state": machine_or_redacted(inspect.pdf_state),
+        "signature_state": machine_or_redacted(inspect.signature_state),
+        "signature_fields": fields,
+    })
+}
+
+fn safe_signature_field(field: &SignatureFieldReport) -> serde_json::Value {
+    serde_json::json!({
+        "name": safe_text(field.name.as_deref()),
+        "filled": field.filled,
+        "byte_range": bounded_byte_range(field),
+        "subfilter": safe_text(field.subfilter.as_deref()),
+        "signing_time": safe_text(field.signing_time.as_deref()),
+    })
+}
+
+fn safe_text(text: Option<&str>) -> Option<&str> {
+    text.map(|text| display_or_redacted(text, MAX_DISPLAY_CHARS))
+}
+
+fn bounded_byte_range(field: &SignatureFieldReport) -> Option<&[u64]> {
+    field
+        .byte_range
+        .as_deref()
+        .filter(|range| range.len() <= MAX_BYTE_RANGE_VALUES)
 }
 
 fn sanitized_preview(preview: &DoctorPreview) -> DoctorPreview {
