@@ -33,9 +33,9 @@ use windows_sys::{
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_VIRTUAL, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_NO_RECALL as WIN32_OPEN_NO_RECALL,
             FILE_FLAG_OPEN_REPARSE_POINT as WIN32_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            FILE_WRITE_DATA, GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW,
-            SYNCHRONIZE,
+            FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            FILE_WRITE_DATA, FileIdInfo, GetFileInformationByHandleEx,
+            GetVolumeInformationByHandleW, OPEN_EXISTING, QueryDosDeviceW, SYNCHRONIZE,
         },
         System::{IO::IO_STATUS_BLOCK, SystemServices::FILE_SUPPORTS_REPARSE_POINTS},
     },
@@ -75,6 +75,36 @@ fn blocked(reason: &'static str) -> BoundaryError {
 
 fn unsupported(reason: &'static str) -> BoundaryError {
     boundary(ErrorClass::Unsupported, reason)
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct FileObjectIdentity {
+    volume_serial_number: u64,
+    file_id: [u8; 16],
+}
+
+pub(crate) fn file_object_identity(file: &File) -> Result<FileObjectIdentity, BoundaryError> {
+    let mut information = FILE_ID_INFO::default();
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            ptr::addr_of_mut!(information).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    let file_id = information.FileId.Identifier;
+    if success == 0 || !unique_file_id(file_id) {
+        return Err(unsupported("metadata-unavailable"));
+    }
+    Ok(FileObjectIdentity {
+        volume_serial_number: information.VolumeSerialNumber,
+        file_id,
+    })
+}
+
+fn unique_file_id(file_id: [u8; 16]) -> bool {
+    file_id != [0; 16] && file_id != [u8::MAX; 16]
 }
 
 struct ExposedPlaceholders(i8);
@@ -397,7 +427,7 @@ fn nt_open(root: &File, name: &[u16], access: u32, share: u32) -> io::Result<Fil
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorClass, validate_volume_mapping};
+    use super::{ErrorClass, unique_file_id, validate_volume_mapping};
 
     fn mappings(entries: &[&str]) -> Vec<u16> {
         entries
@@ -443,5 +473,14 @@ mod tests {
         let malformed = [0xDC00u16, 0];
         let error = validate_volume_mapping(&malformed).unwrap_err();
         assert_eq!(error.reason, "volume-mapping-unavailable");
+    }
+
+    #[test]
+    fn file_id_sentinels_are_rejected() {
+        assert!(!unique_file_id([0; 16]));
+        assert!(!unique_file_id([u8::MAX; 16]));
+        let mut valid = [0; 16];
+        valid[15] = 1;
+        assert!(unique_file_id(valid));
     }
 }
