@@ -49,6 +49,8 @@ pub struct SignatureFieldReport {
     pub byte_range: Option<Vec<u64>>,
     pub subfilter: Option<String>,
     pub signing_time: Option<String>,
+    #[doc(hidden)]
+    pub contents: Option<Vec<u8>>,
 }
 pub struct PdfParseReport {
     pub byte_length: u64,
@@ -79,11 +81,11 @@ pub(crate) fn load_document(path: &Path) -> Result<(String, Document), PdfParseE
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     parse_bytes(&bytes).map(|(_, document)| (sha256, document))
 }
-fn read_path(path: &Path) -> Result<Vec<u8>, PdfParseError> {
+pub(crate) fn read_path(path: &Path) -> Result<Vec<u8>, PdfParseError> {
     let file = open_read_only_excluding_writers(path).map_err(PdfParseError::Open)?;
     read_bounded(&file)
 }
-fn parse_bytes(bytes: &[u8]) -> Result<(PdfParseReport, Document), PdfParseError> {
+pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<(PdfParseReport, Document), PdfParseError> {
     if !supported_version(bytes) {
         return Err(PdfParseError::Unsupported);
     }
@@ -333,6 +335,7 @@ fn signature_field(
         byte_range: None,
         subfilter: None,
         signing_time: None,
+        contents: None,
     };
     if let Ok(value) = dict.get(b"V") {
         let signature = resolved(document, value)
@@ -344,8 +347,13 @@ fn signature_field(
             .and_then(|name| std::str::from_utf8(name).ok())
             .map(str::to_string);
         report.signing_time = text_entry(document, signature, b"M");
+        report.contents = match resolved_entry(document, signature, b"Contents") {
+            Some(Object::String(bytes, _)) => Some(bytes.clone()),
+            _ => None,
+        };
         if (signature.has(b"SubFilter") && report.subfilter.is_none())
             || (signature.has(b"M") && report.signing_time.is_none())
+            || (signature.has(b"Contents") && report.contents.is_none())
         {
             return Err(());
         }

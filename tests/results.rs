@@ -152,6 +152,7 @@ fn pdf_inspect_dynamic_fields_are_bounded_and_control_safe() {
         byte_range: Some((0..65).collect()),
         subfilter: Some("ETSI.CAdES.detached".to_string()),
         signing_time: Some("bad\u{202e}".to_string()),
+        contents: None,
     };
     let data = PdfInspectData {
         sha256: CREDENTIAL_CANARY.to_string(),
