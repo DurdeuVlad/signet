@@ -47,8 +47,8 @@ fn geometry_pdf() -> Vec<u8> {
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] /MediaBox [0 0 600 800] /CropBox [5 5 595 795] /Rotate 90 /UserUnit 3 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /CropBox [10 20 300 400] /Rotate 270 /UserUnit 2.5 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [500 700 -10 -20] /CropBox [600 800 0 0] /Rotate 0 /UserUnit 0.5 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /CropBox [10 20 300 400] /Rotate 270 /UserUnit 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [500 700 -10 -20] /CropBox [600 800 0 0] /Rotate 0 /UserUnit 4 >>".to_vec(),
     ])
 }
 
@@ -81,8 +81,8 @@ fn first_last_rotated_and_cropped_pages_report_geometry() {
     let path = write_geometry_pdf(&directory);
     let expected = [
         (1, [5, 5, 595, 795], 90, 1_000_000),
-        (2, [10, 20, 300, 400], 270, 2_500_000),
-        (3, [0, 0, 500, 700], 0, 500_000),
+        (2, [10, 20, 300, 400], 270, 2_000_000),
+        (3, [0, 0, 500, 700], 0, 4_000_000),
     ];
     for (page, crop, rotate, user_unit) in expected {
         let output = run(&path, &page.to_string(), None, true);
@@ -158,4 +158,66 @@ fn invalid_page_placement_and_geometry_fail_closed() {
         json(&output)["error"]["code"],
         "pdf-page-geometry-unsupported"
     );
+}
+
+#[test]
+fn null_entries_fall_back_and_noninteger_geometry_fails_closed() {
+    let directory = fixture("nulls");
+    let path = directory.join("nulls.pdf");
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 600 800] /CropBox [10 10 590 790] /Rotate 90 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /CropBox null /Rotate null /UserUnit null >>".to_vec(),
+    ];
+    fs::write(&path, build_pdf(&objects)).unwrap();
+    let output = run(&path, "1", None, true);
+    assert_eq!(output.status.code(), Some(0));
+    let data = json(&output)["data"].clone();
+    assert_eq!(
+        data["crop_box_millionths"],
+        serde_json::json!([10000000, 10000000, 590000000, 790000000])
+    );
+    assert_eq!(data["rotate_degrees_clockwise"], 90);
+    assert_eq!(data["user_unit_millionths"], 1000000);
+
+    let decimal = directory.join("decimal.pdf");
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612.000031 792] >>".to_vec(),
+    ];
+    fs::write(&decimal, build_pdf(&objects)).unwrap();
+    let output = run(&decimal, "1", None, true);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        json(&output)["error"]["code"],
+        "pdf-page-geometry-unsupported"
+    );
+}
+
+#[test]
+fn cyclic_or_inconsistent_page_tree_fails_closed() {
+    let directory = fixture("tree");
+    for (name, pages, page) in [
+        (
+            "cycle.pdf",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R 2 0 R] /MediaBox [0 0 600 800] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+        ),
+        (
+            "parent.pdf",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 600 800] >>".to_vec(),
+            b"<< /Type /Page /Parent 9 0 R >>".to_vec(),
+        ),
+    ] {
+        let path = directory.join(name);
+        let objects = [b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), pages, page];
+        fs::write(&path, build_pdf(&objects)).unwrap();
+        let output = run(&path, "1", None, true);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            json(&output)["error"]["code"],
+            "pdf-page-geometry-unsupported"
+        );
+    }
 }

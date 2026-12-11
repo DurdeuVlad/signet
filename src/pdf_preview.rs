@@ -1,6 +1,6 @@
 use lopdf::{Document, Object};
 use serde::Serialize;
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use crate::{
     pdf_parse::{PdfParseError, load_document},
@@ -50,6 +50,7 @@ pub fn preview_document(
     rect: Option<&str>,
 ) -> Result<DocumentPreview, DocumentPreviewError> {
     let (sha256, document) = load_document(path).map_err(DocumentPreviewError::Pdf)?;
+    validate_page_tree(&document).ok_or(DocumentPreviewError::GeometryUnsupported)?;
     let pages = document.get_pages();
     let page_count = pages.len() as u32;
     let page_id = pages
@@ -102,13 +103,93 @@ fn page_geometry(
     };
     let page = document.get_dictionary(page_id).ok()?;
     let user_unit = match page.get(b"UserUnit").ok() {
-        Some(object) => {
-            let value = millionths(resolved(document, object)?)?;
-            u64::try_from(value).ok().filter(|value| *value > 0)?
-        }
+        Some(object) => match resolved_entry(document, object).ok()? {
+            Some(object) => {
+                let value = millionths(object)?;
+                u64::try_from(value).ok().filter(|value| *value > 0)?
+            }
+            None => UNIT_SCALE,
+        },
         None => UNIT_SCALE,
     };
     Some((crop, width, height, rotation, user_unit))
+}
+
+fn validate_page_tree(document: &Document) -> Option<()> {
+    let root = document
+        .catalog()
+        .ok()?
+        .get(b"Pages")
+        .ok()?
+        .as_reference()
+        .ok()?;
+    let mut seen = HashSet::new();
+    validate_page_node(document, root, &mut seen, 0).map(|_| ())
+}
+
+fn validate_page_node(
+    document: &Document,
+    node: (u32, u16),
+    seen: &mut HashSet<(u32, u16)>,
+    depth: usize,
+) -> Option<usize> {
+    if depth > 256 || !seen.insert(node) {
+        return None;
+    }
+    let dictionary = document.get_dictionary(node).ok()?;
+    if dictionary.get_type().ok()? != b"Pages" {
+        return None;
+    }
+    let count = dictionary.get(b"Count").ok()?.as_i64().ok()?;
+    if count < 0 {
+        return None;
+    }
+    let kids = dictionary
+        .get_deref(b"Kids", document)
+        .ok()?
+        .as_array()
+        .ok()?;
+    if kids.is_empty() {
+        return None;
+    }
+    let mut leaves = 0usize;
+    for kid in kids {
+        let kid_id = kid.as_reference().ok()?;
+        let child = document.get_dictionary(kid_id).ok()?;
+        if child.get(b"Parent").ok()?.as_reference().ok()? != node {
+            return None;
+        }
+        match child.get_type().ok()? {
+            b"Page" => {
+                if !seen.insert(kid_id) {
+                    return None;
+                }
+                leaves += 1;
+            }
+            b"Pages" => leaves += validate_page_node(document, kid_id, seen, depth + 1)?,
+            _ => return None,
+        }
+    }
+    (count as usize == leaves).then_some(leaves)
+}
+
+fn resolved_entry<'a>(
+    document: &'a Document,
+    object: &'a Object,
+) -> Result<Option<&'a Object>, ()> {
+    if matches!(object, Object::Null) {
+        return Ok(None);
+    }
+    if let Object::Reference(id) = object
+        && !document.objects.contains_key(id)
+    {
+        return Ok(None);
+    }
+    match resolved(document, object) {
+        Some(Object::Null) => Ok(None),
+        Some(value) => Ok(Some(value)),
+        None => Err(()),
+    }
 }
 
 fn inherited_entry<'a>(
@@ -119,8 +200,10 @@ fn inherited_entry<'a>(
     let mut current = page_id;
     for _ in 0..64 {
         let dictionary = document.get_dictionary(current).map_err(|_| ())?;
-        if let Ok(object) = dictionary.get(key) {
-            return resolved(document, object).map(Some).ok_or(());
+        if let Ok(object) = dictionary.get(key)
+            && let Some(value) = resolved_entry(document, object)?
+        {
+            return Ok(Some(value));
         }
         let Ok(parent) = dictionary.get(b"Parent") else {
             return Ok(None);
@@ -153,7 +236,7 @@ fn resolved<'a>(document: &'a Document, object: &'a Object) -> Option<&'a Object
 
 fn millionths(object: &Object) -> Option<i64> {
     let value = object.as_float().ok()?;
-    if !value.is_finite() || value.abs() > MAX_USER_SPACE_UNITS as f32 {
+    if !value.is_finite() || value.fract() != 0.0 || value.abs() > MAX_USER_SPACE_UNITS as f32 {
         return None;
     }
     Some((f64::from(value) * UNIT_SCALE as f64).round() as i64)
