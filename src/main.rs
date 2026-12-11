@@ -7,6 +7,9 @@ use std::{
 };
 
 use signet::{
+    batch_preview::{
+        BatchPreviewError, MAX_BATCH_MANIFEST_BYTES, preview_manifest as preview_batch_manifest,
+    },
     diagnostics::{self, DEFAULT_CHECKS, LocalCheck, MAX_NETWORK_TARGETS, NetworkTarget},
     file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
     identity::{self, CatalogError},
@@ -32,6 +35,12 @@ const TOKEN_WARNINGS: &[&str] = &[
     "key-capability-not-signing-proof",
 ];
 const PLAN_WARNINGS: &[&str] = &["digest-not-authorization"];
+const BATCH_PREVIEW_WARNINGS: &[&str] = &[
+    "preview-not-a-signature-or-authorization",
+    "source-certificate-and-token-not-accessed",
+    "digest-not-authorization",
+    "physical-locality-and-os-network-unverified",
+];
 const PDF_SIGN_PREVIEW_WARNINGS: &[&str] = &[
     "preview-not-a-signature-or-authorization",
     "source-certificate-and-token-not-accessed",
@@ -65,6 +74,7 @@ enum Invocation {
     IdentitySetup,
     TokenList(Option<PathBuf>),
     PlanValidate(Option<String>),
+    BatchPreview,
     PdfSignPreview,
     DocumentPreview {
         path: PathBuf,
@@ -96,6 +106,7 @@ fn main() -> ExitCode {
             Invocation::IdentitySetup => identity_setup(json),
             Invocation::TokenList(path) => token_list(path, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
+            Invocation::BatchPreview => batch_preview(json),
             Invocation::PdfSignPreview => pdf_sign_preview(json),
             Invocation::DocumentPreview { path, page, rect } => {
                 document_preview(path, page, rect, json)
@@ -148,10 +159,12 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let file = first == Some(OsStr::new("file"));
     let pdf = first == Some(OsStr::new("pdf"));
     let pdf_sign = first == Some(OsStr::new("pdf-sign"));
+    let batch = first == Some(OsStr::new("batch"));
     let document = first == Some(OsStr::new("document"));
     let subcommand = positional.get(1).map(|arg| arg.as_os_str());
     let pdf_inspect = pdf && subcommand == Some(OsStr::new("inspect"));
     let document_preview_command = document && subcommand == Some(OsStr::new("preview"));
+    let batch_preview_command = batch && subcommand == Some(OsStr::new("preview"));
     let token_list = first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("list"));
     let doctor = first == Some(OsStr::new("doctor"));
     let plan_validate = positional.len() >= 2
@@ -167,6 +180,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "pdf-parse-check"
     } else if pdf_sign {
         "pdf-sign-preview"
+    } else if batch_preview_command {
+        "batch-preview"
     } else if document_preview_command {
         "document-preview"
     } else if token_list {
@@ -204,6 +219,9 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         if pdf_inspect {
             return Ok((Invocation::PdfInspect(path), json));
         }
+    }
+    if positional.len() == 2 && batch_preview_command {
+        return Ok((Invocation::BatchPreview, json));
     }
     if document_preview_command {
         return parse_document_preview(&positional[2..])
@@ -419,6 +437,52 @@ fn validate_plan(expected: Option<String>, json: bool) -> ExitCode {
         },
     };
     emit(result, json)
+}
+
+fn batch_preview(json: bool) -> ExitCode {
+    let result = match read_batch_manifest_stdin() {
+        Err(error) => ResultEnvelope::failure("batch-preview", error),
+        Ok(text) => match preview_batch_manifest(&text) {
+            Ok(preview) => ResultEnvelope::success(
+                "batch-preview",
+                ResultData::BatchPreview(Box::new(preview)),
+                BATCH_PREVIEW_WARNINGS,
+            ),
+            Err(error) => ResultEnvelope::failure("batch-preview", batch_preview_error(error)),
+        },
+    };
+    emit(result, json)
+}
+
+fn read_batch_manifest_stdin() -> Result<String, SemanticError> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_BATCH_MANIFEST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SemanticError::canonical(ErrorKind::IoFailure))?;
+    if bytes.len() > MAX_BATCH_MANIFEST_BYTES {
+        return Err(SemanticError::new(
+            ErrorKind::InvalidInput,
+            "batch-manifest-too-large",
+            "Invalid input.",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| SemanticError::new(ErrorKind::InvalidInput, "invalid-input", "Invalid input."))
+}
+
+fn batch_preview_error(error: BatchPreviewError) -> SemanticError {
+    match error {
+        BatchPreviewError::Invalid(code) => {
+            SemanticError::new(ErrorKind::InvalidInput, code, "Invalid input.")
+        }
+        BatchPreviewError::Blocked(code) => {
+            SemanticError::new(ErrorKind::OperationBlocked, code, "Operation blocked.")
+        }
+        BatchPreviewError::Hash(error) => hash_error(error),
+        BatchPreviewError::Path(error) => boundary_error(error),
+    }
 }
 
 fn document_preview(path: PathBuf, page: u32, rect: Option<String>, json: bool) -> ExitCode {

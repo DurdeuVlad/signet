@@ -179,7 +179,7 @@ fn classify_open_error(error: Option<i32>) -> BoundaryError {
     }
 }
 
-fn parse_path(path: &Path) -> Result<(u8, Vec<Vec<u16>>), BoundaryError> {
+pub(crate) fn parse_path(path: &Path) -> Result<(u8, Vec<Vec<u16>>), BoundaryError> {
     let mut components = path.components();
     let drive = match components.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
