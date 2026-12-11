@@ -114,7 +114,7 @@ pub fn is_sha256_hex(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn valid_text(text: &str) -> bool {
+pub(crate) fn valid_text(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 256
         && !text.chars().any(|c| {
@@ -126,7 +126,7 @@ fn valid_text(text: &str) -> bool {
         })
 }
 
-fn valid_key(text: &str, maximum: usize, separators: &[u8]) -> bool {
+pub(crate) fn valid_key(text: &str, maximum: usize, separators: &[u8]) -> bool {
     let bytes = text.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= maximum
