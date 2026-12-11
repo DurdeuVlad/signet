@@ -85,7 +85,7 @@ class McpStdioTests(unittest.TestCase):
         content = frames[3]["result"]["contents"][0]
         self.assertEqual(content["uri"], "signet://skills/mcp")
         self.assertEqual(content["text"], (ROOT / "docs" / "mcp-discovery.md").read_bytes().decode("utf-8"))
-        self.assertIn("CLI-only operations are inspect-path, file-hash, pdf-parse-check, pdf-inspect, document-preview, pdf-sign-preview, batch-preview, token-list, identity-list, identity-setup, doctor-preview, and plan-validate", frames[4]["result"]["content"][0]["text"])
+        self.assertIn("CLI-only operations are inspect-path, file-hash, pdf-parse-check, pdf-inspect, document-preview, pdf-verify-integrity, pdf-sign-preview, batch-preview, token-list, identity-list, identity-setup, doctor-preview, and plan-validate", frames[4]["result"]["content"][0]["text"])
         self.assertIs(frames[4]["result"]["isError"], False)
 
     def test_malformed_batch_wrong_version_method_and_params_fail_closed(self):

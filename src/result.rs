@@ -12,13 +12,13 @@ use crate::{
     pdf_parse::{MAX_BYTE_RANGE_VALUES, MAX_OBJECTS, SignatureFieldReport},
     pdf_preview::DocumentPreview,
     pdf_sign::PdfSignPreview,
+    pdf_verify::PdfVerifyReport,
     token::DiscoveryReport,
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf inspect [--json] PATH | signet document preview [--json] PATH --page N [--rect X,Y,W,H] | signet pdf-sign preview [--json] < PLAN | signet batch preview [--json] < MANIFEST | signet token list [--fixture PATH] [--json] | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf inspect reports unauthenticated signature-field metadata without cryptographic validation; document preview reports bounded page geometry and unsigned placement without rendering, token or network access; pdf-sign preview inspects a canonical signing plan without file reads, token or network access; batch preview validates an explicit manifest and reads only declared input bytes for bounded hashes without token, network, output, journal or execution effects; token list reads an explicit synthetic fixture only and never logs in because live PKCS#11 discovery is not implemented; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes static discovery only; signing, verification, vault fields and token links are not implemented yet";
-
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf inspect [--json] PATH | signet pdf verify-integrity [--json] PATH | signet document preview [--json] PATH --page N [--rect X,Y,W,H] | signet pdf-sign preview [--json] < PLAN | signet batch preview [--json] < MANIFEST | signet token list [--fixture PATH] [--json] | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf inspect reports unauthenticated signature-field metadata without cryptographic validation; pdf verify-integrity checks byte-range coverage and CMS integrity offline without certificate trust or revocation; document preview reports bounded page geometry and unsigned placement without rendering, token or network access; pdf-sign preview inspects a canonical signing plan without file reads, token or network access; batch preview validates an explicit manifest and reads only declared input bytes for bounded hashes without token, network, output, journal or execution effects; token list reads an explicit synthetic fixture only and never logs in because live PKCS#11 discovery is not implemented; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes static discovery only; signing, full trust verification, vault fields and token links are not implemented yet";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
     Success,
@@ -147,6 +147,7 @@ pub enum ResultData {
         limit_bytes: u64,
     },
     PdfInspect(Box<PdfInspectData>),
+    PdfVerify(Box<PdfVerifyReport>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -334,6 +335,18 @@ limit_bytes={limit_bytes}"
                 )
                 .expect("writing to a string");
             }
+            ResultData::PdfVerify(verify) => {
+                let clean = sanitized_verify(verify);
+                write!(
+                    output,
+                    "\nsha256={}\nbyte_length={}\ndocument_integrity={}\nnetwork_mode=offline\nsignatures={}",
+                    clean["sha256"].as_str().expect("digest"),
+                    clean["byte_length"],
+                    clean["document_integrity"].as_str().expect("integrity"),
+                    clean["signatures"]
+                )
+                .expect("writing to a string");
+            }
             ResultData::TokenList(report) => write!(
                 output,
                 "\ndiscovery={}",
@@ -449,6 +462,7 @@ limit_bytes={limit_bytes}"
                 byte_length, limit_bytes
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
+            ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
             }
@@ -558,6 +572,37 @@ fn sanitized_inspect(inspect: &PdfInspectData) -> serde_json::Value {
         "pdf_state": machine_or_redacted(inspect.pdf_state),
         "signature_state": machine_or_redacted(inspect.signature_state),
         "signature_fields": fields,
+    })
+}
+
+fn sanitized_verify(verify: &PdfVerifyReport) -> serde_json::Value {
+    let signatures: Vec<serde_json::Value> = verify
+        .signatures
+        .iter()
+        .take(MAX_OBJECTS)
+        .map(|signature| {
+            let reasons: Vec<&str> = signature
+                .reasons
+                .iter()
+                .take(MAX_WARNINGS)
+                .map(|reason| machine_or_redacted(reason))
+                .collect();
+            serde_json::json!({
+                "field": signature.field.as_deref().map(|name| display_or_redacted(name, MAX_DISPLAY_CHARS)),
+                "integrity": machine_or_redacted(signature.integrity),
+                "coverage": machine_or_redacted(signature.coverage),
+                "certificate_path": machine_or_redacted(signature.certificate_path),
+                "revocation": machine_or_redacted(signature.revocation),
+                "reasons": reasons,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "sha256": digest_or_redacted(&verify.sha256),
+        "byte_length": verify.byte_length,
+        "document_integrity": machine_or_redacted(verify.document_integrity),
+        "network_mode": "offline",
+        "signatures": signatures,
     })
 }
 

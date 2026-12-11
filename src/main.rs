@@ -18,6 +18,7 @@ use signet::{
     pdf_parse::{PdfParseError, inspect_path as inspect_pdf_file, parse_path as parse_pdf_file},
     pdf_preview::{DocumentPreviewError, preview_document},
     pdf_sign::{PdfSignPreviewError, parse_page, preview_plan as preview_pdf_sign_plan},
+    pdf_verify::verify_path as verify_pdf_integrity,
     plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
     result::{ErrorKind, PdfInspectData, ResultData, ResultEnvelope, SemanticError, Status},
     token::{self, TokenError},
@@ -64,6 +65,11 @@ const DOCUMENT_PREVIEW_WARNINGS: &[&str] = &[
     "signature-validation-and-trust-not-performed",
     "preview-not-a-signature-or-authorization",
 ];
+const PDF_VERIFY_WARNINGS: &[&str] = &[
+    "certificate-trust-not-checked",
+    "revocation-not-checked",
+    "integrity-not-authorization-or-legal-validity",
+];
 
 enum Invocation {
     Help,
@@ -83,6 +89,7 @@ enum Invocation {
     },
     PdfParse(PathBuf),
     PdfInspect(PathBuf),
+    PdfVerifyIntegrity(PathBuf),
     McpServe,
     DoctorPreview {
         checks: Vec<LocalCheck>,
@@ -113,6 +120,7 @@ fn main() -> ExitCode {
             }
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
             Invocation::PdfInspect(path) => inspect_pdf_path(path, json),
+            Invocation::PdfVerifyIntegrity(path) => verify_pdf_path(path, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
                 ResultEnvelope::success(
@@ -164,6 +172,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let subcommand = positional.get(1).map(|arg| arg.as_os_str());
     let pdf_inspect = pdf && subcommand == Some(OsStr::new("inspect"));
     let document_preview_command = document && subcommand == Some(OsStr::new("preview"));
+    let pdf_verify = pdf && subcommand == Some(OsStr::new("verify-integrity"));
     let batch_preview_command = batch && subcommand == Some(OsStr::new("preview"));
     let token_list = first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("list"));
     let doctor = first == Some(OsStr::new("doctor"));
@@ -176,6 +185,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "file-hash"
     } else if pdf_inspect {
         "pdf-inspect"
+    } else if pdf_verify {
+        "pdf-verify-integrity"
     } else if pdf {
         "pdf-parse-check"
     } else if pdf_sign {
@@ -218,6 +229,9 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         }
         if pdf_inspect {
             return Ok((Invocation::PdfInspect(path), json));
+        }
+        if pdf_verify {
+            return Ok((Invocation::PdfVerifyIntegrity(path), json));
         }
     }
     if positional.len() == 2 && batch_preview_command {
@@ -606,6 +620,36 @@ fn inspect_pdf_path(path: PathBuf, json: bool) -> ExitCode {
                     error,
                 ),
                 None => ResultEnvelope::success("pdf-inspect", data, PDF_PARSE_WARNINGS),
+            }
+        }
+    };
+    emit(result, json)
+}
+
+fn verify_pdf_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match verify_pdf_integrity(&path) {
+        Err(error) => ResultEnvelope::failure("pdf-verify-integrity", pdf_error(error)),
+        Ok(report) => {
+            let integrity = report.document_integrity;
+            let data = ResultData::PdfVerify(Box::new(report));
+            if integrity == "valid" {
+                ResultEnvelope::success("pdf-verify-integrity", data, PDF_VERIFY_WARNINGS)
+            } else {
+                let error = if integrity == "indeterminate" {
+                    SemanticError::new(
+                        ErrorKind::IndeterminateTrust,
+                        "pdf-integrity-indeterminate",
+                        "PDF signature integrity is indeterminate.",
+                    )
+                } else {
+                    SemanticError::canonical(ErrorKind::InvalidSignature)
+                };
+                ResultEnvelope::failure_with_data(
+                    "pdf-verify-integrity",
+                    data,
+                    PDF_VERIFY_WARNINGS,
+                    error,
+                )
             }
         }
     };
