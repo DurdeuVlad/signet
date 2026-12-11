@@ -14,6 +14,7 @@ pub const REDACTED_VALUE: &str = "[redacted]";
 
 const OPERATIONS: &[&str] = &[
     "cli",
+    "document-preview",
     "doctor-preview",
     "file-hash",
     "help",
@@ -74,6 +75,7 @@ const REASONS: &[&str] = &[
     "invalid-input",
     "invalid-name",
     "invalid-plan",
+    "invalid-preview-page",
     "invalid-signature",
     "invalid-signature-placement",
     "io-failure",
@@ -93,6 +95,7 @@ const REASONS: &[&str] = &[
     "pdf-decompressed-limit-exceeded",
     "pdf-encrypted-unsupported",
     "pdf-malformed",
+    "pdf-page-geometry-unsupported",
     "pdf-parser-limit-exceeded",
     "pdf-unsupported",
     "placeholder-mode-unavailable",
