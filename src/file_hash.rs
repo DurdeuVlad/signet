@@ -1,6 +1,8 @@
 use std::{fs::File, os::windows::fs::FileExt, path::Path};
 
-use crate::local_boundary::{BoundaryError, open_read_only_excluding_writers};
+use crate::local_boundary::{
+    BoundaryError, FileObjectIdentity, file_object_identity, open_read_only_excluding_writers,
+};
 
 use sha2::{Digest, Sha256};
 
@@ -33,6 +35,13 @@ pub struct FileFingerprint {
     pub sha256: String,
 }
 
+pub(crate) struct OpenFileFingerprint {
+    pub fingerprint: FileFingerprint,
+    pub identity: FileObjectIdentity,
+    // Keep the object open so its file ID cannot be reused during batch comparison.
+    _open_file: File,
+}
+
 /// ```compile_fail
 /// use signet::file_hash::hash_bounded;
 /// fn arbitrary(file: &std::fs::File) { hash_bounded(file); }
@@ -40,6 +49,17 @@ pub struct FileFingerprint {
 pub fn hash_path(path: &Path) -> Result<FileFingerprint, HashError> {
     let file = open_read_only_excluding_writers(path).map_err(HashError::Open)?;
     hash_bounded(&file)
+}
+
+pub(crate) fn hash_path_identity(path: &Path) -> Result<OpenFileFingerprint, HashError> {
+    let file = open_read_only_excluding_writers(path).map_err(HashError::Open)?;
+    let fingerprint = hash_bounded(&file)?;
+    let identity = file_object_identity(&file).map_err(|_| HashError::MetadataUnavailable)?;
+    Ok(OpenFileFingerprint {
+        fingerprint,
+        identity,
+        _open_file: file,
+    })
 }
 
 fn hash_bounded(file: &File) -> Result<FileFingerprint, HashError> {

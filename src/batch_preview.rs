@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs::File,
     path::Path,
 };
 
@@ -9,8 +10,11 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
-    file_hash::{HashError, hash_path},
-    local_boundary::{BoundaryError, open_read_only, open_write_parent, parse_path},
+    file_hash::{HashError, hash_path_identity},
+    local_boundary::{
+        BoundaryError, FileObjectIdentity, file_object_identity, open_read_only, open_write_parent,
+        parse_path,
+    },
     plan::{Parameter, is_sha256_hex, valid_key, valid_text},
 };
 
@@ -77,6 +81,13 @@ pub enum BatchPreviewError {
     Path(BoundaryError),
 }
 
+struct OutputDestination {
+    file_name: String,
+    parent_identity: FileObjectIdentity,
+    // Keep the parent open so its file ID cannot be reused during comparison.
+    _parent: File,
+}
+
 pub fn preview_manifest(text: &str) -> Result<BatchPreview, BatchPreviewError> {
     if text.len() > MAX_BATCH_MANIFEST_BYTES {
         return Err(BatchPreviewError::Invalid("batch-manifest-too-large"));
@@ -87,15 +98,30 @@ pub fn preview_manifest(text: &str) -> Result<BatchPreview, BatchPreviewError> {
         return Err(BatchPreviewError::Invalid("unknown-batch-schema-version"));
     }
     validate(&manifest)?;
+    let mut destinations = Vec::new();
+    let mut output_identities = HashSet::new();
     for item in &manifest.items {
-        check_destination(Path::new(&item.output_path))?;
+        let destination = check_destination(Path::new(&item.output_path))?;
+        let key = (destination.parent_identity, fold(&destination.file_name));
+        if !output_identities.insert(key) {
+            return Err(BatchPreviewError::Invalid("duplicate-output-identity"));
+        }
+        destinations.push(destination);
     }
+    drop(destinations);
     let mut items = Vec::new();
+    let mut input_identities = HashSet::new();
+    let mut open_inputs = Vec::new();
     for item in &manifest.items {
-        let input = hash_path(Path::new(&item.input_path)).map_err(BatchPreviewError::Hash)?;
-        if input.sha256 != item.input_sha256 {
+        let input =
+            hash_path_identity(Path::new(&item.input_path)).map_err(BatchPreviewError::Hash)?;
+        if input.fingerprint.sha256 != item.input_sha256 {
             return Err(BatchPreviewError::Invalid("input-digest-mismatch"));
         }
+        if !input_identities.insert(input.identity) {
+            return Err(BatchPreviewError::Invalid("duplicate-input-identity"));
+        }
+        open_inputs.push(input);
         items.push(BatchItemPreview {
             certificate_sha256: item.certificate_sha256.clone(),
             input_path: item.input_path.clone(),
@@ -107,6 +133,7 @@ pub fn preview_manifest(text: &str) -> Result<BatchPreview, BatchPreviewError> {
             readiness: "input-hash-match-output-absent",
         });
     }
+    drop(open_inputs);
     let canonical = serde_json::to_string(&manifest)
         .map_err(|_| BatchPreviewError::Invalid("invalid-input"))?;
     Ok(BatchPreview {
@@ -192,11 +219,20 @@ fn fold(text: &str) -> String {
     text.chars().nfd().default_case_fold().nfd().collect()
 }
 
-fn check_destination(path: &Path) -> Result<(), BatchPreviewError> {
-    let (_parents, _final_name) = open_write_parent(path).map_err(BatchPreviewError::Path)?;
+fn check_destination(path: &Path) -> Result<OutputDestination, BatchPreviewError> {
+    let (mut parents, final_name) = open_write_parent(path).map_err(BatchPreviewError::Path)?;
     match open_read_only(path) {
-        Ok(_existing) => Err(BatchPreviewError::Blocked("destination-exists")),
-        Err(error) if error.reason == "path-not-found" => Ok(()),
-        Err(error) => Err(BatchPreviewError::Path(error)),
+        Ok(_existing) => return Err(BatchPreviewError::Blocked("destination-exists")),
+        Err(error) if error.reason == "path-not-found" => {}
+        Err(error) => return Err(BatchPreviewError::Path(error)),
     }
+    let parent = parents.pop().expect("volume root");
+    let parent_identity = file_object_identity(&parent).map_err(BatchPreviewError::Path)?;
+    let file_name =
+        String::from_utf16(&final_name).map_err(|_| BatchPreviewError::Invalid("invalid-input"))?;
+    Ok(OutputDestination {
+        file_name,
+        parent_identity,
+        _parent: parent,
+    })
 }

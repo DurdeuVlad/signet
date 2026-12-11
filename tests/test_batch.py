@@ -1,3 +1,4 @@
+import ctypes
 import hashlib
 import json
 import os
@@ -15,6 +16,18 @@ LIMIT = 128 * 1024
 
 def fixture(name):
     return Path(tempfile.mkdtemp(prefix=f"signet-batch-{os.getpid()}-{name}-"))
+
+
+def short_path(path):
+    length = ctypes.windll.kernel32.GetShortPathNameW(str(path), None, 0)
+    if length == 0:
+        return None
+    buffer = ctypes.create_unicode_buffer(length)
+    result = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, length)
+    value = buffer.value
+    if result == 0 or result >= length or os.path.normcase(value) == os.path.normcase(str(path)):
+        return None
+    return value if Path(value).exists() else None
 
 
 def run(manifest, json_mode=False):
@@ -104,6 +117,80 @@ class BatchPreviewTests(unittest.TestCase):
         output = run(manifest([first, aliased]))
         self.assertEqual(output.returncode, 2)
         self.assertIn("input-output-alias", error_text(output))
+
+    def test_hard_link_input_identities_fail(self):
+        directory = fixture("hard-link-input")
+        (directory / "long-source.pdf").write_bytes(b"same bytes")
+        try:
+            os.link(directory / "long-source.pdf", directory / "hard-link.pdf")
+        except OSError as error:
+            self.skipTest(f"hard links unavailable: {error}")
+        items = [
+            item(directory, "item-1", "long-source.pdf", "one.pdf"),
+            item(directory, "item-2", "hard-link.pdf", "two.pdf"),
+        ]
+        output = run(manifest(items))
+        self.assertEqual(output.returncode, 2, error_text(output))
+        self.assertIn("duplicate-input-identity", error_text(output))
+
+    def test_short_name_input_identity_fails_or_skips_when_disabled(self):
+        directory = fixture("short-input")
+        (directory / "long-input-name.pdf").write_bytes(b"same bytes")
+        short = short_path(directory / "long-input-name.pdf")
+        if short is None:
+            self.skipTest("8.3 short names unavailable on this volume")
+        items = [
+            item(directory, "item-1", "long-input-name.pdf", "one.pdf"),
+            item(directory, "item-2", "long-input-name.pdf", "two.pdf"),
+        ]
+        items[1]["input_path"] = short
+        output = run(manifest(items))
+        self.assertEqual(output.returncode, 2, error_text(output))
+        self.assertIn("duplicate-input-identity", error_text(output))
+
+    def test_case_and_short_name_output_parent_identities_fail(self):
+        directory = pair_fixture("variant-output-parent")
+        name = directory.name
+        index = next(index for index, character in enumerate(name) if character.isalpha())
+        variant = name[:index] + name[index].swapcase() + name[index + 1:]
+        parents = [str(directory.with_name(variant))]
+        short = short_path(directory)
+        if short is not None:
+            parents.append(short)
+        for parent in parents:
+            items = [
+                item(directory, "item-1", "a.pdf", "same-output.pdf"),
+                item(directory, "item-2", "b.pdf", "same-output.pdf"),
+            ]
+            items[1]["output_path"] = str(Path(parent) / "same-output.pdf")
+            output = run(manifest(items))
+            self.assertEqual(output.returncode, 2, error_text(output))
+            self.assertIn("duplicate-output-identity", error_text(output))
+
+    def test_short_name_output_aliasing_input_is_destination_or_skips(self):
+        directory = pair_fixture("short-alias")
+        short = short_path(directory / "a.pdf")
+        if short is None:
+            self.skipTest("8.3 short names unavailable on this volume")
+        items = [
+            item(directory, "item-1", "a.pdf", "one.pdf"),
+            item(directory, "item-2", "b.pdf", "two.pdf"),
+        ]
+        items[1]["output_path"] = short
+        output = run(manifest(items))
+        self.assertEqual(output.returncode, 3, error_text(output))
+        self.assertIn("destination-exists", error_text(output))
+
+    def test_distinct_inputs_with_same_bytes_and_distinct_outputs_pass(self):
+        directory = fixture("distinct")
+        (directory / "a.pdf").write_bytes(b"same bytes")
+        (directory / "b.pdf").write_bytes(b"same bytes")
+        items = [
+            item(directory, "item-1", "a.pdf", "one.pdf"),
+            item(directory, "item-2", "b.pdf", "two.pdf"),
+        ]
+        output = run(manifest(items))
+        self.assertEqual(output.returncode, 0, error_text(output))
 
     def test_hostile_destinations_reparse_and_existing_output_fail_closed(self):
         cases = [
