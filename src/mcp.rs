@@ -9,7 +9,7 @@ const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
 const TOOL_NAME: &str = "signet_describe_contracts";
 const SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
-const SUMMARY: &str = "Signet MCP 2026-07-28 exposes static discovery only. CLI-only operations are inspect-path, file-hash, pdf-parse-check, pdf-inspect, document-preview, pdf-sign-preview, token-list, identity-list, identity-setup, doctor-preview, and plan-validate; token-list is fixture-backed test discovery, not live token access. Publish and batch-journal primitives remain internal library components. Signing, verification, visual signature rendering, plan execution, audit, live token, credential, network probing, and document-content access are not implemented.";
+const SUMMARY: &str = "Signet MCP 2026-07-28 exposes static discovery only. CLI-only operations are inspect-path, file-hash, pdf-parse-check, pdf-inspect, document-preview, pdf-verify-integrity, pdf-sign-preview, token-list, identity-list, identity-setup, doctor-preview, and plan-validate; token-list is fixture-backed test discovery, not live token access. Publish and batch-journal primitives remain internal library components. Signing, full trust verification, visual signature rendering, plan execution, audit, live token, credential, network probing, and document-content access are not implemented.";
 
 // (uri, name, title, embedded text); resources are compile-time static data.
 const RESOURCES: &[(&str, &str, &str, &str)] = &[
