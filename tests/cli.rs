@@ -1899,6 +1899,20 @@ fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
             serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
         )
     };
+    let run_ocsp = |ocsp: &str| {
+        let path = fixture.join("evidence.ocsp");
+        fs::write(&path, hex_bytes(ocsp)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+        command.args(["pdf", "verify-integrity", "--json"]);
+        command.arg(&file);
+        command.arg("--trust-anchor").arg(&root);
+        command.arg("--ocsp").arg(&path);
+        let output = command.output().unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
 
     // Authenticated good evidence with a trusted chain yields full valid.
     let (code, json) = run(&file, Some(&good));
@@ -1929,6 +1943,28 @@ fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
     assert_eq!(code, 4, "{json}");
     assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
 
+    // OCSP evidence produces the same distinct verdicts.
+    let (code, json) = run_ocsp(OCSP_GOOD);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "good");
+    assert_eq!(json["data"]["document_integrity"], "valid");
+    let (code, json) = run_ocsp(OCSP_REVOKED);
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "revoked");
+    let (code, json) = run_ocsp(OCSP_STALE);
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+
+    // Unauthorized OCSP signer is rejected as evidence.
+    let (code, json) = run_ocsp(OCSP_UNAUTHORIZED);
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+    assert!(
+        json["data"]["signatures"][0]["reasons"]
+            .to_string()
+            .contains("revocation-ocsp-signer-unauthorized")
+    );
+
     // Absent evidence is indeterminate under the default policy.
     let (code, json) = run(&file, None);
     assert_eq!(code, 4, "{json}");
@@ -1936,6 +1972,31 @@ fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
     assert_eq!(json["data"]["signatures"][0]["integrity"], "valid");
 }
 
+#[test]
+fn pdf_verify_ocsp_response_without_response_bytes_is_rejected() {
+    use revocation_data::*;
+    let fixture = new_fixture("probe-nb");
+    let file = fixture.join("signed.pdf");
+    fs::write(&file, hex_bytes(REVAC_PDF)).unwrap();
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(REVAC_ROOT_CA)).unwrap();
+    let ocsp = fixture.join("nb.ocsp");
+    fs::write(&ocsp, [0x30u8, 0x03, 0x0A, 0x01, 0x00]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["pdf", "verify-integrity", "--json"])
+        .arg(&file)
+        .arg("--trust-anchor")
+        .arg(&root)
+        .arg("--ocsp")
+        .arg(&ocsp)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        json["data"]["signatures"][0]["revocation"], "unknown",
+        "{json}"
+    );
+}
 #[test]
 fn pdf_verify_revocation_rejects_rogue_issuer_impersonation() {
     use revocation_data::*;

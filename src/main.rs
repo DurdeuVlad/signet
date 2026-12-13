@@ -85,7 +85,7 @@ enum Invocation {
     },
     PdfParse(PathBuf),
     PdfInspect(PathBuf),
-    PdfVerifyIntegrity(PathBuf, Vec<PathBuf>, Vec<PathBuf>),
+    PdfVerifyIntegrity(PathBuf, Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>),
     McpServe,
     DoctorPreview {
         checks: Vec<LocalCheck>,
@@ -116,8 +116,8 @@ fn main() -> ExitCode {
             }
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
             Invocation::PdfInspect(path) => inspect_pdf_path(path, json),
-            Invocation::PdfVerifyIntegrity(path, anchors, crls) => {
-                verify_pdf_path(path, anchors, crls, json)
+            Invocation::PdfVerifyIntegrity(path, anchors, crls, ocsps) => {
+                verify_pdf_path(path, anchors, crls, ocsps, json)
             }
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
@@ -158,6 +158,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
 
     let mut anchors: Vec<PathBuf> = Vec::new();
     let mut crls: Vec<PathBuf> = Vec::new();
+    let mut ocsps: Vec<PathBuf> = Vec::new();
     let mut positional: Vec<OsString> = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -177,6 +178,15 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             match args.next() {
                 Some(path) if !path.to_string_lossy().starts_with('-') => {
                     crls.push(PathBuf::from(path))
+                }
+                _ => return Err(invalid("pdf-verify-integrity")),
+            }
+            continue;
+        }
+        if arg == OsStr::new("--ocsp") {
+            match args.next() {
+                Some(path) if !path.to_string_lossy().starts_with('-') => {
+                    ocsps.push(PathBuf::from(path))
                 }
                 _ => return Err(invalid("pdf-verify-integrity")),
             }
@@ -254,7 +264,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         }
         if pdf_verify {
             return Ok((
-                Invocation::PdfVerifyIntegrity(path, anchors.clone(), crls.clone()),
+                Invocation::PdfVerifyIntegrity(path, anchors.clone(), crls.clone(), ocsps.clone()),
                 json,
             ));
         }
@@ -655,6 +665,7 @@ fn verify_pdf_path(
     path: PathBuf,
     anchor_paths: Vec<PathBuf>,
     crl_paths: Vec<PathBuf>,
+    ocsp_paths: Vec<PathBuf>,
     json: bool,
 ) -> ExitCode {
     let anchors: Vec<Vec<u8>> = anchor_paths
@@ -667,7 +678,12 @@ fn verify_pdf_path(
         .filter_map(|path| std::fs::read(path).ok())
         .filter(|bytes| bytes.first() == Some(&0x30) && bytes.len() > 8)
         .collect();
-    let result = match verify_pdf_integrity(&path, &anchors, &crls) {
+    let ocsps: Vec<Vec<u8>> = ocsp_paths
+        .iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .filter(|bytes| bytes.first() == Some(&0x30) && bytes.len() > 8)
+        .collect();
+    let result = match verify_pdf_integrity(&path, &anchors, &crls, &ocsps) {
         Err(error) => ResultEnvelope::failure("pdf-verify-integrity", pdf_error(error)),
         Ok(report) => {
             let integrity = report.document_integrity;
