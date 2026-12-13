@@ -39,6 +39,7 @@ pub fn verify_path(
     path: &Path,
     anchors: &[Vec<u8>],
     crls: &[Vec<u8>],
+    ocsps: &[Vec<u8>],
 ) -> Result<PdfVerifyReport, PdfParseError> {
     let bytes = read_path(path)?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
@@ -50,7 +51,7 @@ pub fn verify_path(
             .signature_fields
             .iter()
             .filter(|field| field.filled)
-            .map(|field| verify_signature(&bytes, field, anchors, crls))
+            .map(|field| verify_signature(&bytes, field, anchors, crls, ocsps))
             .collect()
     };
     Ok(PdfVerifyReport {
@@ -96,6 +97,7 @@ fn verify_signature(
     field: &SignatureFieldReport,
     anchors: &[Vec<u8>],
     crls: &[Vec<u8>],
+    ocsps: &[Vec<u8>],
 ) -> SignatureVerifyReport {
     let field_name = field.name.clone();
     let Some(byte_range) = field.byte_range.as_deref() else {
@@ -122,7 +124,7 @@ fn verify_signature(
         .map(|cms| crate::certchain::evaluate_path(cms, anchors));
     let revocation = cms.as_deref().and_then(|cms| {
         crate::certchain::signer_and_certificates(cms).map(|(signer, embedded)| {
-            crate::revocation::evaluate_crl_evidence(&signer, &embedded, crls)
+            crate::revocation::evaluate_evidence(&signer, &embedded, crls, ocsps)
         })
     });
     let later = crate::revision::classify_later_modifications(bytes, ranges.second.1);

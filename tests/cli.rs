@@ -1899,6 +1899,20 @@ fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
             serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
         )
     };
+    let run_ocsp = |ocsp: &str| {
+        let path = fixture.join("evidence.ocsp");
+        fs::write(&path, hex_bytes(ocsp)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+        command.args(["pdf", "verify-integrity", "--json"]);
+        command.arg(&file);
+        command.arg("--trust-anchor").arg(&root);
+        command.arg("--ocsp").arg(&path);
+        let output = command.output().unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
 
     // Authenticated good evidence with a trusted chain yields full valid.
     let (code, json) = run(&file, Some(&good));
@@ -1928,6 +1942,28 @@ fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
     let (code, json) = run(&file, Some(&wrong_scope));
     assert_eq!(code, 4, "{json}");
     assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+
+    // OCSP evidence produces the same distinct verdicts.
+    let (code, json) = run_ocsp(OCSP_GOOD);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "good");
+    assert_eq!(json["data"]["document_integrity"], "valid");
+    let (code, json) = run_ocsp(OCSP_REVOKED);
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "revoked");
+    let (code, json) = run_ocsp(OCSP_STALE);
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+
+    // Unauthorized OCSP signer is rejected as evidence.
+    let (code, json) = run_ocsp(OCSP_UNAUTHORIZED);
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+    assert!(
+        json["data"]["signatures"][0]["reasons"]
+            .to_string()
+            .contains("revocation-ocsp-signer-unauthorized")
+    );
 
     // Absent evidence is indeterminate under the default policy.
     let (code, json) = run(&file, None);
