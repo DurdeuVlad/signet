@@ -26,6 +26,9 @@ fn filetime_value(filetime: &FILETIME) -> u64 {
 }
 
 fn blob_bytes(blob: &windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> &[u8] {
+    if blob.cbData == 0 || blob.pbData.is_null() {
+        return &[];
+    }
     unsafe { std::slice::from_raw_parts(blob.pbData, blob.cbData as usize) }
 }
 
@@ -156,34 +159,54 @@ pub fn evaluate_crl_evidence(
         return verdict("unknown", &["revocation-evidence-unavailable"]);
     };
     let signer_info = unsafe { &*(*signer.0).pCertInfo };
-    let issuer_der = embedded.iter().find(|blob| {
-        CertHandle::create(blob).is_some_and(|issuer| {
-            let info = unsafe { &*(*issuer.0).pCertInfo };
-            blob_bytes(&info.Subject) == blob_bytes(&signer_info.Issuer)
+    // Name matching alone never authenticates an issuer: embedded certificates
+    // are attacker-controlled, so a candidate must also cryptographically sign
+    // the signer certificate before its CRLs count as evidence.
+    let issuers: Vec<&Vec<u8>> = embedded
+        .iter()
+        .filter(|blob| {
+            CertHandle::create(blob).is_some_and(|issuer| {
+                let info = unsafe { &*(*issuer.0).pCertInfo };
+                if blob_bytes(&info.Subject) != blob_bytes(&signer_info.Issuer) {
+                    return false;
+                }
+                unsafe {
+                    CryptVerifyCertificateSignature(
+                        0,
+                        X509_ASN_ENCODING,
+                        signer_der.as_ptr(),
+                        signer_der.len() as u32,
+                        &info.SubjectPublicKeyInfo,
+                    ) != 0
+                }
+            })
         })
-    });
-    let Some(issuer_der) = issuer_der else {
+        .collect();
+    if issuers.is_empty() {
         return verdict("unknown", &["revocation-issuer-unavailable"]);
-    };
-    // Every in-scope CRL is evaluated; a verified revoked status dominates
-    // any good verdict because superseding issuance order is not attacker-proof.
+    }
+    // Every verified issuer and in-scope CRL is evaluated; a verified revoked
+    // status dominates any good verdict because superseding issuance order is
+    // not attacker-proof.
     let mut good = false;
     let mut unknown_reason = "revocation-evidence-unavailable";
-    for crl in crls {
-        let outcome = evaluate_crl(crl, signer_der, issuer_der);
-        if outcome
-            .reasons
-            .contains(&"revocation-evidence-out-of-scope")
-        {
-            continue;
-        }
-        if outcome.status == "revoked" {
-            return outcome;
-        }
-        if outcome.status == "good" {
-            good = true;
-        } else if let Some(reason) = outcome.reasons.first() {
-            unknown_reason = reason;
+    for issuer_der in &issuers {
+        for crl in crls {
+            let outcome = evaluate_crl(crl, signer_der, issuer_der);
+            if outcome
+                .reasons
+                .contains(&"revocation-evidence-out-of-scope")
+            {
+                continue;
+            }
+            if outcome.status == "revoked" {
+                return outcome;
+            }
+            if outcome.status == "good" {
+                good = true;
+            } else if let Some(reason) = outcome.reasons.first() {
+                unknown_reason = reason;
+            }
         }
     }
     if good {

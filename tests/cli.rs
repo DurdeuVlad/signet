@@ -1869,6 +1869,113 @@ fn pdf_verify_certificate_chain_verdicts_are_distinct() {
 }
 
 #[test]
+fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
+    use revocation_data::*;
+    let fixture = new_fixture("pdf-verify-revocation");
+    let file = fixture.join("revac.pdf");
+    fs::write(&file, hex_bytes(REVAC_PDF)).unwrap();
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(REVAC_ROOT_CA)).unwrap();
+    let evidence = |label: &str, hex: &str| {
+        let path = fixture.join(label);
+        fs::write(&path, hex_bytes(hex)).unwrap();
+        path
+    };
+    let good = evidence("good.crl", CRL_GOOD);
+    let revoked = evidence("revoked.crl", CRL_REVOKED);
+    let stale = evidence("stale.crl", CRL_STALE);
+    let wrong_scope = evidence("wrong.crl", CRL_WRONG_SCOPE);
+    let run = |input: &Path, crl: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+        command.args(["pdf", "verify-integrity", "--json"]);
+        command.arg(input);
+        command.arg("--trust-anchor").arg(&root);
+        if let Some(crl) = crl {
+            command.arg("--crl").arg(crl);
+        }
+        let output = command.output().unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
+
+    // Authenticated good evidence with a trusted chain yields full valid.
+    let (code, json) = run(&file, Some(&good));
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["document_integrity"], "valid");
+    let sig = json["data"]["signatures"][0].clone();
+    assert_eq!(sig["revocation"], "good");
+    assert_eq!(sig["certificate_path"], "trusted");
+
+    // Verified revoked evidence dominates to invalid.
+    let (code, json) = run(&file, Some(&revoked));
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "revoked");
+    assert_eq!(json["data"]["document_integrity"], "invalid");
+
+    // Stale evidence is unknown - never good, never valid.
+    let (code, json) = run(&file, Some(&stale));
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+    assert!(
+        json["data"]["signatures"][0]["reasons"]
+            .to_string()
+            .contains("revocation-evidence-stale")
+    );
+
+    // Out-of-scope evidence is rejected as evidence; verdict indeterminate.
+    let (code, json) = run(&file, Some(&wrong_scope));
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+
+    // Absent evidence is indeterminate under the default policy.
+    let (code, json) = run(&file, None);
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+    assert_eq!(json["data"]["signatures"][0]["integrity"], "valid");
+}
+
+#[test]
+fn pdf_verify_revocation_rejects_rogue_issuer_impersonation() {
+    use revocation_data::*;
+    let fixture = new_fixture("pdf-verify-rogue");
+    // The CMS embeds an impersonator certificate copying the issuer name
+    // verbatim under an attacker key, ahead of the genuine intermediate.
+    let file = fixture.join("rogue.pdf");
+    fs::write(&file, hex_bytes(REVAC_ROGUE_PDF)).unwrap();
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(REVAC_ROOT_CA)).unwrap();
+    let forged = fixture.join("forged.crl");
+    fs::write(&forged, hex_bytes(CRL_ROGUE_SIGNED)).unwrap();
+    let real_revoked = fixture.join("real.crl");
+    fs::write(&real_revoked, hex_bytes(CRL_REVOKED)).unwrap();
+    let run = |crl: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+        command.args(["pdf", "verify-integrity", "--json"]);
+        command.arg(&file);
+        command.arg("--trust-anchor").arg(&root);
+        command.arg("--crl").arg(crl);
+        let output = command.output().unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
+
+    // A forged CRL signed by the impersonator key must never read as good.
+    let (code, json) = run(&forged);
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+    assert_ne!(json["data"]["document_integrity"], "valid");
+
+    // Genuine revoked evidence still dominates despite the embedded decoy.
+    let (code, json) = run(&real_revoked);
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "revoked");
+}
+
+#[test]
 fn pdf_verify_revision_evasion_regressions() {
     let fixture = new_fixture("pdf-verify-evasion");
     // Newline-delimited object header must not hide a forbidden redefinition.

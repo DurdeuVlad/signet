@@ -170,6 +170,10 @@ def main():
                        int_key, signer_key, False, 2003)
     rogue = make_cert("Signet Rogue Responder", cn("Signet Rogue Responder"),
                       rogue_key, rogue_key, False, 2004)
+    # Impersonator copies the intermediate subject name verbatim under an
+    # attacker key; embedding it must never authenticate revocation evidence.
+    impersonator = make_cert("Signet Revocation Intermediate", intermediate.subject,
+                             rogue_key, rogue_key, True, 2006)
     other_root_key = rsa_key()
     other_root = make_cert("Signet Other Root", cn("Signet Other Root"),
                            other_root_key, other_root_key, True, 2005)
@@ -179,13 +183,20 @@ def main():
     ca_pem.write_bytes(intermediate.public_bytes(serialization.Encoding.PEM))
     pdf = sign_pdf(tmp, signer, signer_key, ca_pem)
 
-    artifacts = {"REVAC_PDF": pdf}
+    rogue_pem = tmp / "rogueca.pem"
+    rogue_pem.write_bytes(
+        impersonator.public_bytes(serialization.Encoding.PEM)
+        + intermediate.public_bytes(serialization.Encoding.PEM))
+    rogue_pdf = sign_pdf(tmp, signer, signer_key, rogue_pem)
+
+    artifacts = {"REVAC_PDF": pdf, "REVAC_ROGUE_PDF": rogue_pdf}
     crls = {
         "CRL_GOOD": make_crl(intermediate, int_key, [], NOW - DAY, NOW + 30 * DAY),
         "CRL_REVOKED": make_crl(intermediate, int_key, [signer.serial_number], NOW - DAY, NOW + 30 * DAY),
         "CRL_STALE": make_crl(intermediate, int_key, [], NOW - 40 * DAY, NOW - 10 * DAY),
         "CRL_WRONG_SCOPE": make_crl(other_root, other_root_key, [], NOW - DAY, NOW + 30 * DAY),
     }
+    crls["CRL_ROGUE_SIGNED"] = make_crl(impersonator, rogue_key, [], NOW - DAY, NOW + 30 * DAY)
     for label, crl in crls.items():
         artifacts[label] = crl.public_bytes(serialization.Encoding.DER)
 
