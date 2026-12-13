@@ -1743,3 +1743,127 @@ fn pdf_verify_classifies_later_revision_changes() {
         );
     }
 }
+
+#[test]
+fn pdf_verify_multiple_signatures_keep_results_and_invalid_dominates() {
+    let fixture = new_fixture("pdf-verify-multisig");
+    // Second signature wired in through a confined /Fields prefix extension,
+    // carrying garbage CMS bytes so its integrity is invalid.
+    let (code, json) = revised(
+        &fixture,
+        "multisig.pdf",
+        &[
+            obj(8, "<< /FT /Sig /T (Second) /V 9 0 R >>"),
+            obj(
+                9,
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <deadbeef> >>",
+            ),
+            obj(4, "<< /Fields [5 0 R 8 0 R] >>"),
+        ],
+    );
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["data"]["document_integrity"], "invalid");
+    let sigs = json["data"]["signatures"].as_array().unwrap();
+    assert_eq!(sigs.len(), 2, "{json}");
+    assert_eq!(sigs[0]["integrity"], "valid", "{json}");
+    assert_eq!(sigs[0]["later_modifications"], "permitted", "{json}");
+    assert_ne!(sigs[1]["integrity"], "valid", "{json}");
+}
+
+#[test]
+fn pdf_verify_revision_evasion_regressions() {
+    let fixture = new_fixture("pdf-verify-evasion");
+    // Newline-delimited object header must not hide a forbidden redefinition.
+    let mut bytes = signed_fixture("adbe.pkcs7.detached");
+    append_update(
+        &mut bytes,
+        &[obj(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [6 0 R] >>",
+        )],
+    );
+    let at = bytes.windows(7).rposition(|w| w == b"3 0 obj").unwrap();
+    bytes[at + 3] = b'\n';
+    let file = fixture.join("newline-header.pdf");
+    fs::write(&file, &bytes).unwrap();
+    let (code, json) = verify_json(&file);
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "forbidden"
+    );
+    // An escaped /ObjS#74m object-stream name must degrade to unknown.
+    let (code, json) = revised(
+        &fixture,
+        "escaped-objstm.pdf",
+        &[obj(8, "<< /Type /ObjS#74m /N 1 /First 4 >>")],
+    );
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "unknown"
+    );
+    // Duplicate dictionary keys are reader-dependent: never a valid verdict.
+    let (code, json) = revised(
+        &fixture,
+        "duplicate-keys.pdf",
+        &[obj(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [6 0 R] /Annots [] >>",
+        )],
+    );
+    assert!(code != 0, "{json}");
+    assert_ne!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "permitted"
+    );
+    // A bare closing parenthesis must terminate and never pass.
+    let (code, json) = revised(&fixture, "bare-paren.pdf", &[obj(3, "<< /K 1 ) >>")]);
+    assert!(code != 0, "{json}");
+    assert_ne!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "permitted"
+    );
+}
+
+#[test]
+fn pdf_verify_revision_stream_and_xref_regressions() {
+    let fixture = new_fixture("pdf-verify-stream-xref");
+    // Redefining a dictionary object into stream form is never confined:
+    // stream bytes cannot be diffed, so modification is forbidden.
+    let (code, json) = revised(
+        &fixture,
+        "streamed.pdf",
+        &[obj(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Length 4 >>\nstream\nabcd\nendstream",
+        )],
+    );
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "forbidden"
+    );
+    // An xref entry pointing back into the signed region must never yield
+    // a valid verdict, regardless of how far parsing degrades.
+    let mut bytes = signed_fixture("adbe.pkcs7.detached");
+    append_update(
+        &mut bytes,
+        &[obj(5, "<< /FT /Sig /T (Parent) /Kids [6 0 R] /V 7 0 R >>")],
+    );
+    let marker = b"xref\n5 1\n";
+    let at = bytes
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+        .unwrap()
+        + marker.len();
+    bytes[at..at + 10].copy_from_slice(b"0000000009");
+    let file = fixture.join("xref-backref.pdf");
+    fs::write(&file, &bytes).unwrap();
+    let (code, json) = verify_json(&file);
+    assert!(code != 0, "{json}");
+    assert_ne!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "permitted"
+    );
+}
