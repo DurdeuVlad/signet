@@ -1648,3 +1648,133 @@ fn pdf_verify_unsupported_and_malformed_are_never_valid() {
     assert_eq!(code, 3);
     assert_eq!(out["document_integrity"], "unsigned");
 }
+
+fn append_update(pdf: &mut Vec<u8>, objects: &[(u32, Vec<u8>)]) {
+    let marker = b"startxref\n";
+    let at = pdf
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+        .unwrap()
+        + marker.len();
+    let end = at + pdf[at..].iter().position(|b| !b.is_ascii_digit()).unwrap();
+    let prev: usize = std::str::from_utf8(&pdf[at..end]).unwrap().parse().unwrap();
+    let mut offsets = Vec::new();
+    for (num, body) in objects {
+        offsets.push((*num, pdf.len()));
+        writeln!(pdf, "{num} 0 obj").unwrap();
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    writeln!(pdf, "xref").unwrap();
+    for (num, offset) in &offsets {
+        writeln!(pdf, "{num} 1").unwrap();
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    let size = objects
+        .iter()
+        .map(|(num, _)| *num + 1)
+        .max()
+        .unwrap()
+        .max(8);
+    write!(
+        pdf,
+        "trailer\n<< /Size {size} /Root 1 0 R /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n"
+    )
+    .unwrap();
+}
+
+fn verify_json(path: &Path) -> (i32, serde_json::Value) {
+    let output = pdf_verify_mode(path, true);
+    (
+        output.status.code().unwrap_or(-1),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+fn revised(fixture: &Path, name: &str, objects: &[(u32, Vec<u8>)]) -> (i32, serde_json::Value) {
+    let mut bytes = signed_fixture("adbe.pkcs7.detached");
+    append_update(&mut bytes, objects);
+    let file = fixture.join(name);
+    fs::write(&file, &bytes).unwrap();
+    verify_json(&file)
+}
+
+#[test]
+fn pdf_verify_classifies_later_revision_changes() {
+    let fixture = new_fixture("pdf-verify-revisions");
+    // Confined: the signature field gains only /V.
+    let (code, json) = revised(
+        &fixture,
+        "permitted.pdf",
+        &[(
+            5,
+            b"<< /FT /Sig /T (Parent) /Kids [6 0 R] /V 7 0 R >>".to_vec(),
+        )],
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["document_integrity"], "valid");
+    assert_eq!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "permitted"
+    );
+    let (code, json) = revised(
+        &fixture,
+        "forbidden.pdf",
+        &[(
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [6 0 R] >>".to_vec(),
+        )],
+    );
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["data"]["document_integrity"], "invalid");
+    assert_eq!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "forbidden"
+    );
+    assert!(
+        json["data"]["signatures"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason == "later-modification-forbidden")
+    );
+    let (code, json) = revised(
+        &fixture,
+        "unknown.pdf",
+        &[(
+            5,
+            b"<< /FT /Sig /T (Parent) /Kids [6 0 R] /V 7 0 R /Ff 1 >>".to_vec(),
+        )],
+    );
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["document_integrity"], "indeterminate");
+    assert_eq!(
+        json["data"]["signatures"][0]["later_modifications"],
+        "unknown"
+    );
+}
+
+#[test]
+fn pdf_verify_multiple_signatures_keep_results_and_invalid_dominates() {
+    let fixture = new_fixture("pdf-verify-multi");
+    // Second signature wired in through confined AcroForm extension; its
+    // garbage CMS must dominate while the first signature stays valid.
+    let (code, json) = revised(
+        &fixture,
+        "two-signatures.pdf",
+        &[
+            (4, b"<< /Fields [5 0 R 8 0 R] >>".to_vec()),
+            (8, b"<< /FT /Sig /T (Second) /V 9 0 R >>".to_vec()),
+            (9, b"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <0102> >>".to_vec()),
+        ],
+    );
+    assert_eq!(code, 3, "{json}");
+    let signatures = json["data"]["signatures"].as_array().unwrap();
+    assert_eq!(signatures.len(), 2, "{json}");
+    assert_eq!(signatures[0]["integrity"], "valid");
+    assert_eq!(signatures[0]["coverage"], "partial");
+    assert_eq!(signatures[0]["later_modifications"], "permitted");
+    assert_eq!(signatures[1]["integrity"], "invalid");
+    assert_eq!(json["data"]["document_integrity"], "invalid");
+}

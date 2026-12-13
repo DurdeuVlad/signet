@@ -72,8 +72,10 @@ fn aggregate(parsed: &PdfParseReport, signatures: &[SignatureVerifyReport]) -> &
         return "invalid";
     }
     if signatures.iter().all(|signature| {
+        let coverage_ok = signature.coverage == "complete"
+            || (signature.coverage == "partial" && signature.later_modifications == "permitted");
         signature.integrity == "valid"
-            && signature.coverage == "complete"
+            && coverage_ok
             && matches!(signature.later_modifications, "none" | "permitted")
     }) {
         return "valid";
