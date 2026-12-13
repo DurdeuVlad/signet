@@ -189,13 +189,13 @@ def main():
         "",
     ]
     for label, pdf in fixtures.items():
-        lines.append(f"pub const {label}: &str =")
-        lines.append(f"    \"{pdf.hex()}\";")
+        lines.append("#[allow(dead_code)]")
+        lines.append(f"pub const {label}: &str = \"{pdf.hex()}\";")
         lines.append("")
     for label, cert in [("SYNTHETIC_ROOT_CA", root), ("SYNTHETIC_INTERMEDIATE_CA", intermediate)]:
         der = cert.public_bytes(serialization.Encoding.DER).hex()
-        lines.append(f"pub const {label}: &str =")
-        lines.append(f"    \"{der}\";")
+        lines.append("#[allow(dead_code)]")
+        lines.append(f"pub const {label}: &str = \"{der}\";")
         lines.append("")
     OUT_MODULE.write_text("\n".join(lines), encoding="utf-8")
     print(f"wrote {OUT_MODULE} ({len(lines)} lines)")
