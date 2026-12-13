@@ -1973,6 +1973,31 @@ fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
 }
 
 #[test]
+fn pdf_verify_ocsp_response_without_response_bytes_is_rejected() {
+    use revocation_data::*;
+    let fixture = new_fixture("probe-nb");
+    let file = fixture.join("signed.pdf");
+    fs::write(&file, hex_bytes(REVAC_PDF)).unwrap();
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(REVAC_ROOT_CA)).unwrap();
+    let ocsp = fixture.join("nb.ocsp");
+    fs::write(&ocsp, [0x30u8, 0x03, 0x0A, 0x01, 0x00]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["pdf", "verify-integrity", "--json"])
+        .arg(&file)
+        .arg("--trust-anchor")
+        .arg(&root)
+        .arg("--ocsp")
+        .arg(&ocsp)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        json["data"]["signatures"][0]["revocation"], "unknown",
+        "{json}"
+    );
+}
+#[test]
 fn pdf_verify_revocation_rejects_rogue_issuer_impersonation() {
     use revocation_data::*;
     let fixture = new_fixture("pdf-verify-rogue");

@@ -238,7 +238,7 @@ const OCSP_RESPONSE_TEMPLATE: windows_sys::core::PCSTR = 67 as windows_sys::core
 const OCSP_BASIC_SIGNED_TEMPLATE: windows_sys::core::PCSTR = 68 as windows_sys::core::PCSTR;
 const OCSP_BASIC_RESPONSE_TEMPLATE: windows_sys::core::PCSTR = 69 as windows_sys::core::PCSTR;
 
-fn decode<T>(template: windows_sys::core::PCSTR, der: &[u8]) -> Option<(Vec<u8>, *mut T)> {
+fn decode<T>(template: windows_sys::core::PCSTR, der: &[u8]) -> Option<(Vec<u64>, *mut T)> {
     let mut size = 0u32;
     let probe = unsafe {
         CryptDecodeObject(
@@ -254,7 +254,9 @@ fn decode<T>(template: windows_sys::core::PCSTR, der: &[u8]) -> Option<(Vec<u8>,
     if probe == 0 || size == 0 {
         return None;
     }
-    let mut buffer = vec![0u8; size as usize];
+    // u64 backing store guarantees 8-byte alignment for pointer-bearing
+    // decoded structures; capacity always covers the exact byte size.
+    let mut backing = vec![0u64; (size as usize).div_ceil(8)];
     let decoded = unsafe {
         CryptDecodeObject(
             X509_ASN_ENCODING,
@@ -262,16 +264,16 @@ fn decode<T>(template: windows_sys::core::PCSTR, der: &[u8]) -> Option<(Vec<u8>,
             der.as_ptr(),
             der.len() as u32,
             0,
-            buffer.as_mut_ptr().cast(),
+            backing.as_mut_ptr().cast(),
             &mut size,
         )
     };
     if decoded == 0 {
         return None;
     }
-    // The decode buffer owns referenced memory; the typed view borrows it.
-    let typed = buffer.as_mut_ptr().cast::<T>();
-    Some((buffer, typed))
+    // The backing store owns referenced memory; the typed view borrows it.
+    let typed = backing.as_mut_ptr().cast::<T>();
+    Some((backing, typed))
 }
 
 /// Verify an RSA/SHA256 signature over bytes using a certificate public key.
@@ -363,6 +365,9 @@ pub fn evaluate_ocsp(
     if outer.dwStatus != 0 {
         return verdict("unknown", &["revocation-ocsp-response-unsuccessful"]);
     }
+    if outer.pszObjId.is_null() {
+        return malformed();
+    }
     let oid = unsafe { std::ffi::CStr::from_ptr(outer.pszObjId.cast()) }.to_bytes();
     if oid != b"1.3.6.1.5.5.7.48.1.1" {
         return malformed();
@@ -437,6 +442,9 @@ pub fn evaluate_ocsp(
     let mut matched = None;
     for entry in entries {
         let id = &entry.CertId;
+        if id.HashAlgorithm.pszObjId.is_null() {
+            continue;
+        }
         let hash_oid =
             unsafe { std::ffi::CStr::from_ptr(id.HashAlgorithm.pszObjId.cast()) }.to_bytes();
         if hash_oid != b"2.16.840.1.101.3.4.2.1" {
