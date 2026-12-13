@@ -1,30 +1,42 @@
 //! Conservative later-revision classification for signed PDFs. Objects are
-//! located by byte scanning rather than xref tables; stream-hidden objects,
-//! deletions and unanalyzable structure degrade to `unknown` instead of
-//! passing silently. New objects are inert unless wired in through a
-//! modification, so only modifications are classified. Not a full ISO 32000
-//! modification-policy engine.
+//! located by byte scanning rather than xref tables; unanalyzable structure
+//! degrades to `unknown` instead of passing silently. New objects are inert
+//! unless wired in through a modification, so only modifications classify.
 
 pub fn classify_later_modifications(bytes: &[u8], signed_end: usize) -> &'static str {
     let signed_end = signed_end.min(bytes.len());
-    let trailing = &bytes[signed_end..];
-    if trailing.iter().all(|byte| byte.is_ascii_whitespace()) {
+    if bytes[signed_end..]
+        .iter()
+        .all(|byte| byte.is_ascii_whitespace())
+    {
         return "none";
     }
-    let signed = &bytes[..signed_end];
-    if contains(signed, b"/ObjStm") || contains(trailing, b"/ObjStm") || has_free_entries(trailing)
+    // PDF names permit #HH escapes; decoding everywhere prevents evasion and
+    // corrupts strings/streams only toward mismatch, which fails safe.
+    let signed = decode_names(&bytes[..signed_end]);
+    let trailing = decode_names(&bytes[signed_end..]);
+    if contains(&signed, b"/ObjStm")
+        || contains(&trailing, b"/ObjStm")
+        || contains(&trailing, b"/XRef")
+        || has_free_entries(&trailing)
     {
         return "unknown";
     }
-    let added = scan_objects(trailing);
+    let added = scan_objects(&trailing);
     if added.is_empty() {
         return "unknown";
     }
-    let inventory = scan_objects(signed);
+    // xref entries are byte offsets; an entry pointing back into the signed
+    // region redefines an object without touching appended bytes — unknown.
+    if xref_points_before(&trailing, signed_end) {
+        return "unknown";
+    }
+    let inventory = scan_objects(&signed);
     let mut unknown = false;
     for object in &added {
         let Some(old) = inventory
             .iter()
+            .rev()
             .find(|candidate| candidate.number == object.number)
         else {
             continue;
@@ -36,6 +48,55 @@ pub fn classify_later_modifications(bytes: &[u8], signed_end: usize) -> &'static
         }
     }
     if unknown { "unknown" } else { "permitted" }
+}
+
+fn decode_names(region: &[u8]) -> Vec<u8> {
+    let hex = |byte: &u8| (*byte as char).to_digit(16);
+    let mut out = Vec::with_capacity(region.len());
+    let mut index = 0usize;
+    while index < region.len() {
+        let (high, low) = (
+            region.get(index + 1).and_then(hex),
+            region.get(index + 2).and_then(hex),
+        );
+        if region[index] == b'#'
+            && let (Some(high), Some(low)) = (high, low)
+        {
+            out.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            out.push(region[index]);
+            index += 1;
+        }
+    }
+    out
+}
+
+fn xref_entries(region: &[u8]) -> Vec<(usize, u8)> {
+    region
+        .split(|byte| *byte == b'\n' || *byte == b'\r')
+        .filter_map(|line| {
+            let shape = line.len() == 19
+                && line[..10].iter().all(u8::is_ascii_digit)
+                && line[10] == b' '
+                && line[11..16].iter().all(u8::is_ascii_digit)
+                && line[16] == b' '
+                && matches!(line[17], b'n' | b'f');
+            if !shape {
+                return None;
+            }
+            Some((
+                std::str::from_utf8(&line[..10]).ok()?.parse().ok()?,
+                line[17],
+            ))
+        })
+        .collect()
+}
+
+fn xref_points_before(region: &[u8], signed_end: usize) -> bool {
+    xref_entries(region)
+        .iter()
+        .any(|(offset, kind)| *kind == b'n' && *offset < signed_end)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -78,17 +139,16 @@ fn object_header(region: &[u8], index: usize) -> Option<(u32, usize)> {
         return None;
     }
     let (number, after) = scan_number(region, index)?;
-    if region.get(after) != Some(&b' ') {
-        return None;
+    let (_gen, gen_end) = scan_number(region, skip_ws(region, after))?;
+    let after_gen = skip_ws(region, gen_end);
+    (region.get(after_gen..after_gen + 3) == Some(b"obj")).then(|| (number, after_gen + 3))
+}
+
+fn skip_ws(region: &[u8], mut index: usize) -> usize {
+    while index < region.len() && (region[index].is_ascii_whitespace() || region[index] == 0) {
+        index += 1;
     }
-    let (_gen, after_gen) = scan_number(region, after + 1)?;
-    if region.get(after_gen) == Some(&b' ')
-        && region.get(after_gen + 1..after_gen + 4) == Some(b"obj")
-    {
-        Some((number, after_gen + 4))
-    } else {
-        None
-    }
+    index
 }
 
 fn scan_number(region: &[u8], start: usize) -> Option<(u32, usize)> {
@@ -99,10 +159,8 @@ fn scan_number(region: &[u8], start: usize) -> Option<(u32, usize)> {
     if end == start {
         return None;
     }
-    let number = std::str::from_utf8(&region[start..end])
-        .ok()?
-        .parse()
-        .ok()?;
+    let text = std::str::from_utf8(&region[start..end]).ok()?;
+    let number: u32 = text.parse().ok()?;
     Some((number, end))
 }
 
@@ -110,22 +168,20 @@ fn find_endobj(region: &[u8], start: usize) -> Option<usize> {
     (start..region.len().saturating_sub(5)).find(|index| &region[*index..index + 6] == b"endobj")
 }
 
-// xref free entries (`%010d %05d f`) signal deletions the scanner cannot account for.
+// xref free entries signal deletions the scanner cannot account for; the
+// object-zero head entry `0000000000 65535 f` is always present and ignored.
 fn has_free_entries(region: &[u8]) -> bool {
-    region.split(|byte| *byte == b'\n').any(|line| {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        line.len() == 19
-            && line[..10].iter().all(u8::is_ascii_digit)
-            && line[10] == b' '
-            && line[11..16].iter().all(u8::is_ascii_digit)
-            && line[16] == b' '
-            && line[17] == b'f'
-            && line[..10].iter().any(|byte| *byte != b'0')
-    })
+    xref_entries(region)
+        .iter()
+        .any(|(offset, kind)| *kind == b'f' && *offset != 0)
+}
+
+fn verdict(pass: bool, fail: Verdict) -> Verdict {
+    if pass { Verdict::Confined } else { fail }
 }
 
 fn classify_modification(old: &[u8], new: &[u8]) -> Verdict {
-    if normalize(old) == normalize(new) {
+    if old == new {
         return Verdict::Confined;
     }
     if is_stream(old) || is_stream(new) {
@@ -144,37 +200,20 @@ fn classify_modification(old: &[u8], new: &[u8]) -> Verdict {
         return Verdict::Forbidden;
     }
     if entry(&old_entries, b"Type") == Some(b"/Page") {
-        return if changed == [b"Annots"] && extends(&old_entries, &new_entries, b"Annots") {
-            Verdict::Confined
-        } else {
-            Verdict::Forbidden
-        };
+        let pass = changed == [b"Annots"] && extends(&old_entries, &new_entries, b"Annots");
+        return verdict(pass, Verdict::Forbidden);
     }
     if entry(&old_entries, b"FT") == Some(b"/Sig") {
-        return if changed == [b"V"] {
-            Verdict::Confined
-        } else {
-            Verdict::Unknown
-        };
+        return verdict(changed == [b"V"], Verdict::Unknown);
     }
     if entry(&old_entries, b"Type") == Some(b"/Catalog") {
         return Verdict::Unknown;
     }
     if value_of(&old_entries, b"Fields").is_some() {
-        return if changed == [b"Fields"] && extends(&old_entries, &new_entries, b"Fields") {
-            Verdict::Confined
-        } else {
-            Verdict::Unknown
-        };
+        let pass = changed == [b"Fields"] && extends(&old_entries, &new_entries, b"Fields");
+        return verdict(pass, Verdict::Unknown);
     }
     Verdict::Unknown
-}
-
-fn normalize(body: &[u8]) -> Vec<u8> {
-    body.split(|byte| byte.is_ascii_whitespace())
-        .flatten()
-        .copied()
-        .collect()
 }
 
 fn is_stream(body: &[u8]) -> bool {
@@ -183,18 +222,15 @@ fn is_stream(body: &[u8]) -> bool {
 
 type Entries<'a> = Vec<(&'a [u8], Vec<&'a [u8]>)>;
 
-fn entry<'a>(entries: &Entries<'a>, key: &[u8]) -> Option<&'a [u8]> {
-    entries
-        .iter()
-        .find(|(name, _)| *name == key)
-        .and_then(|(_, value)| (value.len() == 1).then(|| value[0]))
-}
-
 fn value_of<'a>(entries: &Entries<'a>, key: &[u8]) -> Option<Vec<&'a [u8]>> {
     entries
         .iter()
         .find(|(name, _)| *name == key)
         .map(|(_, value)| value.clone())
+}
+
+fn entry<'a>(entries: &Entries<'a>, key: &[u8]) -> Option<&'a [u8]> {
+    value_of(entries, key).and_then(|value| (value.len() == 1).then(|| value[0]))
 }
 
 fn changed_keys<'a>(old: &Entries<'a>, new: &Entries<'a>) -> Vec<&'a [u8]> {
@@ -209,23 +245,15 @@ fn changed_keys<'a>(old: &Entries<'a>, new: &Entries<'a>) -> Vec<&'a [u8]> {
         .collect()
 }
 
-fn array_inner<'a>(value: &'a [&'a [u8]]) -> Option<&'a [&'a [u8]]> {
-    if value.len() >= 2
-        && value.first() == Some(&b"[".as_slice())
-        && value.last() == Some(&b"]".as_slice())
-    {
-        Some(&value[1..value.len() - 1])
-    } else {
-        None
-    }
-}
-
 fn extends(old: &Entries, new: &Entries, key: &[u8]) -> bool {
-    let (Some(old_value), Some(new_value)) = (value_of(old, key), value_of(new, key)) else {
-        return false;
-    };
-    let (Some(old_inner), Some(new_inner)) = (array_inner(&old_value), array_inner(&new_value))
-    else {
+    fn inner(value: Vec<&[u8]>) -> Option<Vec<&[u8]>> {
+        (value.len() >= 2 && value.first() == Some(&b"[".as_slice()))
+            .then_some(value[1..value.len() - 1].to_vec())
+    }
+    let (Some(old_inner), Some(new_inner)) = (
+        value_of(old, key).and_then(inner),
+        value_of(new, key).and_then(inner),
+    ) else {
         return false;
     };
     new_inner.len() > old_inner.len() && new_inner[..old_inner.len()] == old_inner[..]
@@ -302,13 +330,14 @@ fn tokenize(body: &[u8]) -> Vec<&[u8]> {
                 while index < body.len() && body[index] != b'>' {
                     index += 1;
                 }
-                tokens.push(&body[start..index.min(index + 1)]);
+                tokens.push(&body[start..(index + 1).min(body.len())]);
                 index += 1;
             }
         } else if byte == b'>' {
-            let end = (index + 2).min(body.len());
-            tokens.push(&body[index..end]);
-            index = end;
+            let wide = index + 1 < body.len() && body[index + 1] == b'>';
+            let width = if wide { 2 } else { 1 };
+            tokens.push(&body[index..index + width]);
+            index += width;
         } else if byte == b'[' || byte == b']' {
             tokens.push(&body[index..index + 1]);
             index += 1;
@@ -319,7 +348,7 @@ fn tokenize(body: &[u8]) -> Vec<&[u8]> {
             while index < body.len() && body[index] != b')' {
                 index += 1;
             }
-            tokens.push(&body[start..index.min(index + 1)]);
+            tokens.push(&body[start..(index + 1).min(body.len())]);
             index += 1;
         } else {
             let start = index;
