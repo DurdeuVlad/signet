@@ -1540,9 +1540,6 @@ const VERIFY_SIGNER_CERT_HEX: &str = "3082033d30820225a003020102021413b0a2fb4fed
 #[path = "fixture_data/mod.rs"]
 mod fixture_data;
 
-#[path = "fixture_data/mod.rs"]
-mod fixture_data;
-
 fn signed_fixture(subfilter: &str) -> Vec<u8> {
     let capacity = 4096usize;
     let signature = format!(
