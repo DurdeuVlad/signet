@@ -1539,6 +1539,8 @@ const VERIFY_SIGNER_CERT_HEX: &str = "3082033d30820225a003020102021413b0a2fb4fed
 
 #[path = "fixture_data/mod.rs"]
 mod fixture_data;
+#[path = "revocation_data/mod.rs"]
+mod revocation_data;
 
 fn signed_fixture(subfilter: &str) -> Vec<u8> {
     let capacity = 4096usize;
@@ -1969,6 +1971,32 @@ fn hex_bytes(text: &str) -> Vec<u8> {
         .step_by(2)
         .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
         .collect()
+}
+
+#[test]
+fn revocation_fixtures_are_wellformed_and_signed() {
+    use revocation_data::*;
+    let fixture = new_fixture("revac-fixture-probe");
+    let file = fixture.join("revac.pdf");
+    fs::write(&file, hex_bytes(REVAC_PDF)).unwrap();
+    let (_code, json) = verify_json(&file);
+    assert_eq!(json["data"]["signatures"][0]["integrity"], "valid");
+    for hex in [
+        CRL_GOOD,
+        CRL_REVOKED,
+        CRL_STALE,
+        CRL_WRONG_SCOPE,
+        OCSP_GOOD,
+        OCSP_REVOKED,
+        OCSP_STALE,
+        OCSP_UNAUTHORIZED,
+    ] {
+        assert!(hex_bytes(hex).len() > 100);
+    }
+    // Revoked membership differs between good and revoked CRLs by construction;
+    // detailed validation semantics land with the evidence engine.
+    assert_ne!(CRL_GOOD, CRL_REVOKED);
+    assert_ne!(OCSP_GOOD, OCSP_REVOKED);
 }
 
 #[test]
