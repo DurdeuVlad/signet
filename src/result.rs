@@ -591,6 +591,7 @@ fn sanitized_verify(verify: &PdfVerifyReport) -> serde_json::Value {
                 "field": signature.field.as_deref().map(|name| display_or_redacted(name, MAX_DISPLAY_CHARS)),
                 "integrity": machine_or_redacted(signature.integrity),
                 "coverage": machine_or_redacted(signature.coverage),
+                "later_modifications": machine_or_redacted(signature.later_modifications),
                 "certificate_path": machine_or_redacted(signature.certificate_path),
                 "revocation": machine_or_redacted(signature.revocation),
                 "reasons": reasons,
