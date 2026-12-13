@@ -16,4 +16,5 @@ pub mod plan;
 pub mod publish;
 pub mod result;
 pub mod revision;
+pub mod revocation;
 pub mod token;

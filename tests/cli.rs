@@ -1585,7 +1585,7 @@ fn verify_bytes(fixture: &Path, name: &str, bytes: &[u8]) -> (i32, HashMap<Strin
 }
 
 #[test]
-fn pdf_verify_valid_signature_passes_and_writes_nothing() {
+fn pdf_verify_valid_signature_integrity_holds_but_verdict_needs_revocation() {
     let fixture = new_fixture("pdf-verify-valid");
     let file = fixture.join("signed.pdf");
     let bytes = signed_fixture("adbe.pkcs7.detached");
@@ -1605,21 +1605,20 @@ fn pdf_verify_valid_signature_passes_and_writes_nothing() {
             .arg(anchor[0])
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.status.code(), Some(4));
         let text = stdout(&output);
         assert!(!text.contains("certificate-trust-not-checked"));
-        assert!(text.contains("revocation-not-checked"));
         assert!(!text.contains(&file.display().to_string()));
         assert!(!text.contains(VERIFY_CMS_HEX));
     }
     let (code, json) = verify_json_with_anchors(&file, &anchor);
-    assert_eq!(code, 0);
-    assert_eq!(json["data"]["document_integrity"], "valid");
+    assert_eq!(code, 4);
+    assert_eq!(json["data"]["document_integrity"], "indeterminate");
     let signature = &json["data"]["signatures"][0];
     assert_eq!(signature["integrity"], "valid");
     assert_eq!(signature["coverage"], "complete");
     assert_eq!(signature["certificate_path"], "trusted");
-    assert_eq!(signature["revocation"], "not_checked");
+    assert_eq!(signature["revocation"], "unknown");
     assert_eq!(fs::read(&file).unwrap(), bytes);
 }
 
@@ -1761,7 +1760,7 @@ fn pdf_verify_classifies_later_revision_changes() {
             "permitted.pdf",
             5,
             "<< /FT /Sig /T (Parent) /Kids [6 0 R] /V 7 0 R >>",
-            0,
+            4,
             "permitted",
         ),
         (
@@ -1833,10 +1832,11 @@ fn pdf_verify_certificate_chain_verdicts_are_distinct() {
     let expired = write("expired.pdf", CHAIN_EXPIRED_PDF);
     let untrusted = write("untrusted.pdf", CHAIN_UNTRUSTED_PDF);
 
-    // Trusted chain: integrity valid plus a trusted path yields fully valid.
+    // Trusted chain without revocation evidence is indeterminate: the path
+    // is trusted but full-valid additionally requires good revocation evidence.
     let (code, json) = verify_json_with_anchors(&valid, &[&root]);
-    assert_eq!(code, 0);
-    assert_eq!(json["data"]["document_integrity"], "valid");
+    assert_eq!(code, 4);
+    assert_eq!(json["data"]["document_integrity"], "indeterminate");
     let signature = &json["data"]["signatures"][0];
     assert_eq!(signature["integrity"], "valid");
     assert_eq!(signature["certificate_path"], "trusted");
