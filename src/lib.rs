@@ -1,6 +1,5 @@
 pub mod batch_journal;
 pub mod batch_preview;
-pub mod certchain;
 pub mod diagnostics;
 pub mod file_hash;
 pub mod identity;

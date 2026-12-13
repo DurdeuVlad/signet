@@ -35,7 +35,7 @@ pub struct SignatureVerifyReport {
     pub reasons: Vec<&'static str>,
 }
 
-pub fn verify_path(path: &Path, anchors: &[Vec<u8>]) -> Result<PdfVerifyReport, PdfParseError> {
+pub fn verify_path(path: &Path) -> Result<PdfVerifyReport, PdfParseError> {
     let bytes = read_path(path)?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let (parsed, _) = parse_bytes(&bytes)?;
@@ -46,7 +46,7 @@ pub fn verify_path(path: &Path, anchors: &[Vec<u8>]) -> Result<PdfVerifyReport, 
             .signature_fields
             .iter()
             .filter(|field| field.filled)
-            .map(|field| verify_signature(&bytes, field, anchors))
+            .map(|field| verify_signature(&bytes, field))
             .collect()
     };
     Ok(PdfVerifyReport {
@@ -68,7 +68,6 @@ fn aggregate(parsed: &PdfParseReport, signatures: &[SignatureVerifyReport]) -> &
         signature.integrity == "invalid"
             || signature.coverage == "invalid"
             || signature.later_modifications == "forbidden"
-            || signature.certificate_path == "invalid"
     }) {
         return "invalid";
     }
@@ -78,18 +77,13 @@ fn aggregate(parsed: &PdfParseReport, signatures: &[SignatureVerifyReport]) -> &
         signature.integrity == "valid"
             && coverage_ok
             && matches!(signature.later_modifications, "none" | "permitted")
-            && signature.certificate_path == "trusted"
     }) {
         return "valid";
     }
     "indeterminate"
 }
 
-fn verify_signature(
-    bytes: &[u8],
-    field: &SignatureFieldReport,
-    anchors: &[Vec<u8>],
-) -> SignatureVerifyReport {
+fn verify_signature(bytes: &[u8], field: &SignatureFieldReport) -> SignatureVerifyReport {
     let field_name = field.name.clone();
     let Some(byte_range) = field.byte_range.as_deref() else {
         return report(field_name, "invalid", "invalid", &["byte-range-missing"]);
@@ -109,24 +103,16 @@ fn verify_signature(
         );
     }
     let (integrity, reason) = cms_integrity(bytes, &ranges, field);
-    let chain = cms_extract(bytes, &ranges, field)
-        .map(|cms| crate::certchain::evaluate_path(&cms, anchors));
     let later = crate::revision::classify_later_modifications(bytes, ranges.second.1);
     let partial = (ranges.coverage == "partial").then_some("coverage-partial");
     let modification = (later == "forbidden").then_some("later-modification-forbidden");
     let unresolved = (later == "unknown").then_some("later-modification-unknown");
-    let mut reasons: Vec<&'static str> = [reason, partial, modification, unresolved]
+    let reasons: Vec<&'static str> = [reason, partial, modification, unresolved]
         .into_iter()
         .flatten()
         .collect();
-    if let Some(chain) = &chain {
-        reasons.extend(chain.reasons.iter().copied());
-    }
     let mut result = report(field_name, integrity, ranges.coverage, &reasons);
     result.later_modifications = later;
-    if let Some(chain) = chain {
-        result.certificate_path = chain.path;
-    }
     result
 }
 
@@ -173,15 +159,6 @@ impl Ranges {
     }
 }
 
-fn cms_extract(bytes: &[u8], ranges: &Ranges, field: &SignatureFieldReport) -> Option<Vec<u8>> {
-    let gap = &bytes[ranges.first.1..ranges.second.0];
-    let padded = decode_hex_string(gap)?;
-    if field.contents.as_deref() != Some(padded.as_slice()) {
-        return None;
-    }
-    der_prefix(&padded).map(|prefix| prefix.to_vec())
-}
-
 fn cms_integrity(
     bytes: &[u8],
     ranges: &Ranges,
@@ -189,10 +166,16 @@ fn cms_integrity(
 ) -> (&'static str, Option<&'static str>) {
     let mismatch = ("invalid", Some("signature-or-digest-mismatch"));
     let unsupported = ("unsupported", Some("cms-or-algorithm-unsupported"));
-    let Some(cms) = cms_extract(bytes, ranges, field) else {
+    let gap = &bytes[ranges.first.1..ranges.second.0];
+    let Some(padded) = decode_hex_string(gap) else {
         return mismatch;
     };
-    let cms = cms.as_slice();
+    if field.contents.as_deref() != Some(padded.as_slice()) {
+        return mismatch;
+    }
+    let Some(cms) = der_prefix(&padded) else {
+        return unsupported;
+    };
     let first = &bytes[ranges.first.0..ranges.first.1];
     let second = &bytes[ranges.second.0..ranges.second.1];
     // The first CMS signer signs the whole content, so its successful

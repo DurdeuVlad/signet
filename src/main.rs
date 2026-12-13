@@ -66,6 +66,7 @@ const DOCUMENT_PREVIEW_WARNINGS: &[&str] = &[
     "preview-not-a-signature-or-authorization",
 ];
 const PDF_VERIFY_WARNINGS: &[&str] = &[
+    "certificate-trust-not-checked",
     "revocation-not-checked",
     "integrity-not-authorization-or-legal-validity",
 ];
@@ -88,7 +89,7 @@ enum Invocation {
     },
     PdfParse(PathBuf),
     PdfInspect(PathBuf),
-    PdfVerifyIntegrity(PathBuf, Vec<PathBuf>),
+    PdfVerifyIntegrity(PathBuf),
     McpServe,
     DoctorPreview {
         checks: Vec<LocalCheck>,
@@ -119,7 +120,7 @@ fn main() -> ExitCode {
             }
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
             Invocation::PdfInspect(path) => inspect_pdf_path(path, json),
-            Invocation::PdfVerifyIntegrity(path, anchors) => verify_pdf_path(path, anchors, json),
+            Invocation::PdfVerifyIntegrity(path) => verify_pdf_path(path, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
                 ResultEnvelope::success(
@@ -157,24 +158,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         return Err(invalid("cli"));
     }
 
-    let mut anchors: Vec<PathBuf> = Vec::new();
-    let mut positional: Vec<OsString> = Vec::new();
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == OsStr::new("--json") {
-            continue;
-        }
-        if arg == OsStr::new("--trust-anchor") {
-            match args.next() {
-                Some(path) if !path.to_string_lossy().starts_with('-') => {
-                    anchors.push(PathBuf::from(path))
-                }
-                _ => return Err(invalid("pdf-verify-integrity")),
-            }
-            continue;
-        }
-        positional.push(arg);
-    }
+    let positional: Vec<OsString> = args
+        .into_iter()
+        .filter(|arg| arg.as_os_str() != OsStr::new("--json"))
+        .collect();
     let first = positional.first().map(|arg| arg.as_os_str());
     let inspect = first == Some(OsStr::new("inspect-path"));
     let file = first == Some(OsStr::new("file"));
@@ -244,7 +231,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             return Ok((Invocation::PdfInspect(path), json));
         }
         if pdf_verify {
-            return Ok((Invocation::PdfVerifyIntegrity(path, anchors.clone()), json));
+            return Ok((Invocation::PdfVerifyIntegrity(path), json));
         }
     }
     if positional.len() == 2 && batch_preview_command {
@@ -639,13 +626,8 @@ fn inspect_pdf_path(path: PathBuf, json: bool) -> ExitCode {
     emit(result, json)
 }
 
-fn verify_pdf_path(path: PathBuf, anchor_paths: Vec<PathBuf>, json: bool) -> ExitCode {
-    let anchors: Vec<Vec<u8>> = anchor_paths
-        .iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .filter_map(|bytes| signet::certchain::decode_anchor(&bytes))
-        .collect();
-    let result = match verify_pdf_integrity(&path, &anchors) {
+fn verify_pdf_path(path: PathBuf, json: bool) -> ExitCode {
+    let result = match verify_pdf_integrity(&path) {
         Err(error) => ResultEnvelope::failure("pdf-verify-integrity", pdf_error(error)),
         Ok(report) => {
             let integrity = report.document_integrity;
