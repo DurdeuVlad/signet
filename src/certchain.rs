@@ -11,9 +11,9 @@ use windows_sys::Win32::Security::Cryptography::{
     CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, CERT_TRUST_IS_NOT_SIGNATURE_VALID,
     CERT_TRUST_IS_NOT_TIME_NESTED, CERT_TRUST_IS_NOT_TIME_VALID, CMSG_CERT_COUNT_PARAM,
     CMSG_CERT_PARAM, CMSG_SIGNER_CERT_INFO_PARAM, CertAddEncodedCertificateToStore, CertCloseStore,
-    CertCreateCertificateContext, CertFreeCertificateChain, CertGetCertificateChain, CertOpenStore,
-    CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate, PKCS_7_ASN_ENCODING,
-    X509_ASN_ENCODING,
+    CertCreateCertificateContext, CertFreeCertificateChain, CertFreeCertificateContext,
+    CertGetCertificateChain, CertOpenStore, CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode,
+    CryptMsgUpdate, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
 };
 
 pub struct ChainVerdict {
@@ -67,6 +67,40 @@ pub fn decode_anchor(bytes: &[u8]) -> Option<Vec<u8>> {
     } else {
         None
     }
+}
+
+/// Extract the signer certificate blob and all embedded certificate blobs
+/// from a CMS/PKCS7 blob without trusting or verifying anything. The signer
+/// is matched by issuer-and-serial identity against embedded certificates.
+pub fn signer_and_certificates(cms: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    let (certificates, signer_info) = extract_certificates(cms)?;
+    if signer_info.len() < mem::size_of::<CERT_INFO>() {
+        return None;
+    }
+    let wanted = unsafe { &*(signer_info.as_ptr() as *const CERT_INFO) };
+    for blob in &certificates {
+        let context =
+            unsafe { CertCreateCertificateContext(ENCODING, blob.as_ptr(), blob.len() as u32) };
+        if context.is_null() {
+            continue;
+        }
+        let info = unsafe { &*(*context).pCertInfo };
+        let equal = unsafe {
+            let pair_eq = |a: &windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB,
+                           b: &windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB| {
+                a.cbData == b.cbData
+                    && std::slice::from_raw_parts(a.pbData, a.cbData as usize)
+                        == std::slice::from_raw_parts(b.pbData, b.cbData as usize)
+            };
+            pair_eq(&info.Issuer, &wanted.Issuer)
+                && pair_eq(&info.SerialNumber, &wanted.SerialNumber)
+        };
+        unsafe { CertFreeCertificateContext(context) };
+        if equal {
+            return Some((blob.clone(), certificates));
+        }
+    }
+    None
 }
 
 /// Extract embedded certificate blobs and the signer certificate blob from a

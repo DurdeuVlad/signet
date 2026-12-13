@@ -1585,7 +1585,7 @@ fn verify_bytes(fixture: &Path, name: &str, bytes: &[u8]) -> (i32, HashMap<Strin
 }
 
 #[test]
-fn pdf_verify_valid_signature_passes_and_writes_nothing() {
+fn pdf_verify_valid_signature_integrity_holds_but_verdict_needs_revocation() {
     let fixture = new_fixture("pdf-verify-valid");
     let file = fixture.join("signed.pdf");
     let bytes = signed_fixture("adbe.pkcs7.detached");
@@ -1605,21 +1605,20 @@ fn pdf_verify_valid_signature_passes_and_writes_nothing() {
             .arg(anchor[0])
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.status.code(), Some(4));
         let text = stdout(&output);
         assert!(!text.contains("certificate-trust-not-checked"));
-        assert!(text.contains("revocation-not-checked"));
         assert!(!text.contains(&file.display().to_string()));
         assert!(!text.contains(VERIFY_CMS_HEX));
     }
     let (code, json) = verify_json_with_anchors(&file, &anchor);
-    assert_eq!(code, 0);
-    assert_eq!(json["data"]["document_integrity"], "valid");
+    assert_eq!(code, 4);
+    assert_eq!(json["data"]["document_integrity"], "indeterminate");
     let signature = &json["data"]["signatures"][0];
     assert_eq!(signature["integrity"], "valid");
     assert_eq!(signature["coverage"], "complete");
     assert_eq!(signature["certificate_path"], "trusted");
-    assert_eq!(signature["revocation"], "not_checked");
+    assert_eq!(signature["revocation"], "unknown");
     assert_eq!(fs::read(&file).unwrap(), bytes);
 }
 
@@ -1761,7 +1760,7 @@ fn pdf_verify_classifies_later_revision_changes() {
             "permitted.pdf",
             5,
             "<< /FT /Sig /T (Parent) /Kids [6 0 R] /V 7 0 R >>",
-            0,
+            4,
             "permitted",
         ),
         (
@@ -1833,10 +1832,11 @@ fn pdf_verify_certificate_chain_verdicts_are_distinct() {
     let expired = write("expired.pdf", CHAIN_EXPIRED_PDF);
     let untrusted = write("untrusted.pdf", CHAIN_UNTRUSTED_PDF);
 
-    // Trusted chain: integrity valid plus a trusted path yields fully valid.
+    // Trusted chain without revocation evidence is indeterminate: the path
+    // is trusted but full-valid additionally requires good revocation evidence.
     let (code, json) = verify_json_with_anchors(&valid, &[&root]);
-    assert_eq!(code, 0);
-    assert_eq!(json["data"]["document_integrity"], "valid");
+    assert_eq!(code, 4);
+    assert_eq!(json["data"]["document_integrity"], "indeterminate");
     let signature = &json["data"]["signatures"][0];
     assert_eq!(signature["integrity"], "valid");
     assert_eq!(signature["certificate_path"], "trusted");
@@ -1866,6 +1866,113 @@ fn pdf_verify_certificate_chain_verdicts_are_distinct() {
 
     // Trust state never bleeds into the integrity dimension.
     assert_eq!(json["data"]["signatures"][0]["integrity"], "valid");
+}
+
+#[test]
+fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
+    use revocation_data::*;
+    let fixture = new_fixture("pdf-verify-revocation");
+    let file = fixture.join("revac.pdf");
+    fs::write(&file, hex_bytes(REVAC_PDF)).unwrap();
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(REVAC_ROOT_CA)).unwrap();
+    let evidence = |label: &str, hex: &str| {
+        let path = fixture.join(label);
+        fs::write(&path, hex_bytes(hex)).unwrap();
+        path
+    };
+    let good = evidence("good.crl", CRL_GOOD);
+    let revoked = evidence("revoked.crl", CRL_REVOKED);
+    let stale = evidence("stale.crl", CRL_STALE);
+    let wrong_scope = evidence("wrong.crl", CRL_WRONG_SCOPE);
+    let run = |input: &Path, crl: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+        command.args(["pdf", "verify-integrity", "--json"]);
+        command.arg(input);
+        command.arg("--trust-anchor").arg(&root);
+        if let Some(crl) = crl {
+            command.arg("--crl").arg(crl);
+        }
+        let output = command.output().unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
+
+    // Authenticated good evidence with a trusted chain yields full valid.
+    let (code, json) = run(&file, Some(&good));
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["document_integrity"], "valid");
+    let sig = json["data"]["signatures"][0].clone();
+    assert_eq!(sig["revocation"], "good");
+    assert_eq!(sig["certificate_path"], "trusted");
+
+    // Verified revoked evidence dominates to invalid.
+    let (code, json) = run(&file, Some(&revoked));
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "revoked");
+    assert_eq!(json["data"]["document_integrity"], "invalid");
+
+    // Stale evidence is unknown - never good, never valid.
+    let (code, json) = run(&file, Some(&stale));
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+    assert!(
+        json["data"]["signatures"][0]["reasons"]
+            .to_string()
+            .contains("revocation-evidence-stale")
+    );
+
+    // Out-of-scope evidence is rejected as evidence; verdict indeterminate.
+    let (code, json) = run(&file, Some(&wrong_scope));
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+
+    // Absent evidence is indeterminate under the default policy.
+    let (code, json) = run(&file, None);
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+    assert_eq!(json["data"]["signatures"][0]["integrity"], "valid");
+}
+
+#[test]
+fn pdf_verify_revocation_rejects_rogue_issuer_impersonation() {
+    use revocation_data::*;
+    let fixture = new_fixture("pdf-verify-rogue");
+    // The CMS embeds an impersonator certificate copying the issuer name
+    // verbatim under an attacker key, ahead of the genuine intermediate.
+    let file = fixture.join("rogue.pdf");
+    fs::write(&file, hex_bytes(REVAC_ROGUE_PDF)).unwrap();
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(REVAC_ROOT_CA)).unwrap();
+    let forged = fixture.join("forged.crl");
+    fs::write(&forged, hex_bytes(CRL_ROGUE_SIGNED)).unwrap();
+    let real_revoked = fixture.join("real.crl");
+    fs::write(&real_revoked, hex_bytes(CRL_REVOKED)).unwrap();
+    let run = |crl: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+        command.args(["pdf", "verify-integrity", "--json"]);
+        command.arg(&file);
+        command.arg("--trust-anchor").arg(&root);
+        command.arg("--crl").arg(crl);
+        let output = command.output().unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
+
+    // A forged CRL signed by the impersonator key must never read as good.
+    let (code, json) = run(&forged);
+    assert_eq!(code, 4, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "unknown");
+    assert_ne!(json["data"]["document_integrity"], "valid");
+
+    // Genuine revoked evidence still dominates despite the embedded decoy.
+    let (code, json) = run(&real_revoked);
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["data"]["signatures"][0]["revocation"], "revoked");
 }
 
 #[test]
