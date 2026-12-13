@@ -1533,6 +1533,9 @@ fn pdf_verify_mode(path: &Path, json: bool) -> Output {
 // OpenSSL over the exact byte ranges of signed_fixture below; no private key
 // or real identity exists in this fixture.
 const VERIFY_CMS_HEX: &str = "3082055406092a864886f70d010702a082054530820541020101310d300b0609608648016503040201300b06092a864886f70d010701a08203413082033d30820225a003020102021413b0a2fb4fed71236454a4995240b5529fb0b835300d06092a864886f70d01010b0500302d312b302906035504030c225369676e65742053796e74686574696320496e7465677269747920466978747572653020170d3236313231313031333833365a180f32313236313131373031333833365a302d312b302906035504030c225369676e65742053796e74686574696320496e74656772697479204669787475726530820122300d06092a864886f70d01010105000382010f003082010a0282010100b3578f404fdd392e96064c716d8fc83bfaf2fb481606564fadf973786a7766b2999952f69d6c609d6d16a6ad11f8830454d574acc90049dcf92e14dfdc11b3e9683aca9f4b05609540a75c21cbcae4dbab08baa9e7d55f55c9f03fd429dc8204038cdc2f028b43587310bfedcd5bea259ddbfd5fa62f2fac769a5626c83e5a0d123b3d7ec6be1c06b1736e88d32e55a40abadbd49651dd189614a9655d0117716f324d3624de181847f84c07a4c2f0c96c3c5ff3275ff89ecd7374e3399bba0cebad096728ce2a1069c85369bc5cadefdda626c2e9293a90bdc0f007864645cfe49344a771a9833eafd13e723c4a0aab6f0b611f1ea14f35f082f31e87a93e9b0203010001a3533051301d0603551d0e04160414c8dddf2ff8e90c1212e56d11d56f741140d434b1301f0603551d23041830168014c8dddf2ff8e90c1212e56d11d56f741140d434b1300f0603551d130101ff040530030101ff300d06092a864886f70d01010b05000382010100764046485b090c877677e15c213c6c882ad69e8a9e132b689cd3fd91816d9454dc6af0d06659ba44c3a13f1f9e4f6d5e6c5bdbfbaf34fbb94d6a42ecdeb484a068f9655fe1b5c4b34c590b75dff30473543d24b16c46c0530e7b130f295e9e7ff7ad8269c66a679a55c84c450311729c071a165d25c8a23d110822555e28cdf29b924fac85fb537db2b3efeab7c8f895e9a34b7838c1a38af67d1afb00a1ea3092cf4c19b3eab8bbebb2c43c81a6bcef11046aa0febb1b8991171ccd09bf092a9cbe0d70ed09b75c21de5c3ed64b8e4e529aff1f993b69f0299572cd8280b3c9a6eacb0bcfa8e59877f8b44210899db9115b4a29e4b327eed04172ef7ef2ba79318201d9308201d50201013045302d312b302906035504030c225369676e65742053796e74686574696320496e746567726974792046697874757265021413b0a2fb4fed71236454a4995240b5529fb0b835300b0609608648016503040201a069301806092a864886f70d010903310b06092a864886f70d010701301c06092a864886f70d010905310f170d3236313231313031333833365a302f06092a864886f70d01090431220420bbdab6f3e6c302dbd999ac62d7d12c5968073afebf095b42acc814007c4bc646300d06092a864886f70d010101050004820100874c1e455dc75c6262b838a3c2ebbd859db4c7847fbaf964728ec01ca3e681ca7587d4751f254b9dc7f8740fd4967faca238d9cd50708936f5c7e0941ea83d4be929e22b7f4464ba4081e56cfc5e1923f5c7ca5fab57a1d98f14bb6fe8a7b7da6f733891d4e3918f2f2721aa0b489f4e93408e9174b9b1063cccf92aa27ee41b1c2a20e474f7172cbd77440cb911a4d32c0a72e7f911fa4a368dd6326e94f514c26be39f71dc63b9905b02784cb761fefe5a3deb58e3de1be672fa1797cf689c3a65b4b4156858f9d3c79582a68fa64b35785f619d1ff9e7d52b7f9d6e602146dae28a841f1eeb33f5b72d396d175e3f7f105bf9dfa3a3e2e13be93b574286a5";
+// Self-signed signer certificate embedded in VERIFY_CMS_HEX; anchoring it explicitly
+// keeps positive verdicts valid once chain evaluation is enforced.
+const VERIFY_SIGNER_CERT_HEX: &str = "3082033d30820225a003020102021413b0a2fb4fed71236454a4995240b5529fb0b835300d06092a864886f70d01010b0500302d312b302906035504030c225369676e65742053796e74686574696320496e7465677269747920466978747572653020170d3236313231313031333833365a180f32313236313131373031333833365a302d312b302906035504030c225369676e65742053796e74686574696320496e74656772697479204669787475726530820122300d06092a864886f70d01010105000382010f003082010a0282010100b3578f404fdd392e96064c716d8fc83bfaf2fb481606564fadf973786a7766b2999952f69d6c609d6d16a6ad11f8830454d574acc90049dcf92e14dfdc11b3e9683aca9f4b05609540a75c21cbcae4dbab08baa9e7d55f55c9f03fd429dc8204038cdc2f028b43587310bfedcd5bea259ddbfd5fa62f2fac769a5626c83e5a0d123b3d7ec6be1c06b1736e88d32e55a40abadbd49651dd189614a9655d0117716f324d3624de181847f84c07a4c2f0c96c3c5ff3275ff89ecd7374e3399bba0cebad096728ce2a1069c85369bc5cadefdda626c2e9293a90bdc0f007864645cfe49344a771a9833eafd13e723c4a0aab6f0b611f1ea14f35f082f31e87a93e9b0203010001a3533051301d0603551d0e04160414c8dddf2ff8e90c1212e56d11d56f741140d434b1301f0603551d23041830168014c8dddf2ff8e90c1212e56d11d56f741140d434b1300f0603551d130101ff040530030101ff300d06092a864886f70d01010b05000382010100764046485b090c877677e15c213c6c882ad69e8a9e132b689cd3fd91816d9454dc6af0d06659ba44c3a13f1f9e4f6d5e6c5bdbfbaf34fbb94d6a42ecdeb484a068f9655fe1b5c4b34c590b75dff30473543d24b16c46c0530e7b130f295e9e7ff7ad8269c66a679a55c84c450311729c071a165d25c8a23d110822555e28cdf29b924fac85fb537db2b3efeab7c8f895e9a34b7838c1a38af67d1afb00a1ea3092cf4c19b3eab8bbebb2c43c81a6bcef11046aa0febb1b8991171ccd09bf092a9cbe0d70ed09b75c21de5c3ed64b8e4e529aff1f993b69f0299572cd8280b3c9a6eacb0bcfa8e59877f8b44210899db9115b4a29e4b327eed04172ef7ef2ba79";
 
 #[path = "fixture_data/mod.rs"]
 mod fixture_data;
@@ -1585,22 +1588,35 @@ fn pdf_verify_valid_signature_passes_and_writes_nothing() {
     let file = fixture.join("signed.pdf");
     let bytes = signed_fixture("adbe.pkcs7.detached");
     fs::write(&file, &bytes).unwrap();
+    let anchor = anchor_file(&fixture);
+    let anchor = anchor.as_path();
+    let anchor = [anchor];
     for json in [true, false] {
-        let output = pdf_verify_mode(&file, json);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+        command.args(["pdf", "verify-integrity"]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command
+            .arg(&file)
+            .arg("--trust-anchor")
+            .arg(anchor[0])
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(0));
         let text = stdout(&output);
-        assert!(text.contains("certificate-trust-not-checked"));
+        assert!(!text.contains("certificate-trust-not-checked"));
         assert!(text.contains("revocation-not-checked"));
         assert!(!text.contains(&file.display().to_string()));
         assert!(!text.contains(VERIFY_CMS_HEX));
     }
-    let json: serde_json::Value =
-        serde_json::from_slice(&pdf_verify_mode(&file, true).stdout).unwrap();
+    let (code, json) = verify_json_with_anchors(&file, &anchor);
+    assert_eq!(code, 0);
     assert_eq!(json["data"]["document_integrity"], "valid");
     let signature = &json["data"]["signatures"][0];
     assert_eq!(signature["integrity"], "valid");
     assert_eq!(signature["coverage"], "complete");
-    assert_eq!(signature["certificate_path"], "not_checked");
+    assert_eq!(signature["certificate_path"], "trusted");
     assert_eq!(signature["revocation"], "not_checked");
     assert_eq!(fs::read(&file).unwrap(), bytes);
 }
@@ -1687,12 +1703,38 @@ fn append_update(pdf: &mut Vec<u8>, objects: &[(u32, Vec<u8>)]) {
     .unwrap();
 }
 
-fn verify_json(path: &Path) -> (i32, serde_json::Value) {
-    let output = pdf_verify_mode(path, true);
+fn verify_json_with_anchors(path: &Path, anchors: &[&Path]) -> (i32, serde_json::Value) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_signet"));
+    command.args(["pdf", "verify-integrity", "--json"]);
+    command.arg(path);
+    for anchor in anchors {
+        command.arg("--trust-anchor").arg(anchor);
+    }
+    let output = command.output().expect("signet run");
     (
         output.status.code().unwrap_or(-1),
         serde_json::from_slice(&output.stdout).unwrap(),
     )
+}
+
+fn anchor_file(fixture: &Path) -> PathBuf {
+    let file = fixture.join("anchor.der");
+    fs::write(&file, hex_bytes(VERIFY_SIGNER_CERT_HEX)).unwrap();
+    file
+}
+
+fn verify_json(path: &Path) -> (i32, serde_json::Value) {
+    let fixture = path.parent().unwrap().to_path_buf();
+    let anchor = fixture.join("anchor.der");
+    if anchor.exists() {
+        verify_json_with_anchors(path, &[&anchor])
+    } else {
+        let output = pdf_verify_mode(path, true);
+        (
+            output.status.code().unwrap_or(-1),
+            serde_json::from_slice(&output.stdout).unwrap(),
+        )
+    }
 }
 
 fn obj(num: u32, body: &str) -> (u32, Vec<u8>) {
@@ -1704,6 +1746,7 @@ fn revised(fixture: &Path, name: &str, objects: &[(u32, Vec<u8>)]) -> (i32, serd
     append_update(&mut bytes, objects);
     let file = fixture.join(name);
     fs::write(&file, &bytes).unwrap();
+    anchor_file(fixture);
     verify_json(&file)
 }
 
@@ -1771,6 +1814,56 @@ fn pdf_verify_multiple_signatures_keep_results_and_invalid_dominates() {
     assert_eq!(sigs[0]["integrity"], "valid", "{json}");
     assert_eq!(sigs[0]["later_modifications"], "permitted", "{json}");
     assert_ne!(sigs[1]["integrity"], "valid", "{json}");
+}
+
+#[test]
+fn pdf_verify_certificate_chain_verdicts_are_distinct() {
+    use fixture_data::*;
+    let fixture = new_fixture("pdf-verify-chains");
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(SYNTHETIC_ROOT_CA)).unwrap();
+    let write = |name: &str, hex: &str| {
+        let file = fixture.join(name);
+        fs::write(&file, hex_bytes(hex)).unwrap();
+        file
+    };
+    let valid = write("valid.pdf", CHAIN_VALID_PDF);
+    let expired = write("expired.pdf", CHAIN_EXPIRED_PDF);
+    let untrusted = write("untrusted.pdf", CHAIN_UNTRUSTED_PDF);
+
+    // Trusted chain: integrity valid plus a trusted path yields fully valid.
+    let (code, json) = verify_json_with_anchors(&valid, &[&root]);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["document_integrity"], "valid");
+    let signature = &json["data"]["signatures"][0];
+    assert_eq!(signature["integrity"], "valid");
+    assert_eq!(signature["certificate_path"], "trusted");
+
+    // Expired signer: path is invalid and dominates; trust never reads valid.
+    let (code, json) = verify_json_with_anchors(&expired, &[&root]);
+    assert_eq!(code, 3);
+    assert_eq!(json["data"]["document_integrity"], "invalid");
+    assert_eq!(json["data"]["signatures"][0]["certificate_path"], "invalid");
+
+    // Chain to an unknown root: untrusted, never valid, never invalid.
+    let (code, json) = verify_json_with_anchors(&untrusted, &[&root]);
+    assert_eq!(code, 4);
+    assert_eq!(json["data"]["document_integrity"], "indeterminate");
+    assert_eq!(
+        json["data"]["signatures"][0]["certificate_path"],
+        "untrusted"
+    );
+
+    // Without anchors even a well-formed chain is untrusted, never valid.
+    let (code, json) = verify_json_with_anchors(&valid, &[]);
+    assert_eq!(code, 4);
+    assert_eq!(
+        json["data"]["signatures"][0]["certificate_path"],
+        "untrusted"
+    );
+
+    // Trust state never bleeds into the integrity dimension.
+    assert_eq!(json["data"]["signatures"][0]["integrity"], "valid");
 }
 
 #[test]
@@ -1889,7 +1982,7 @@ fn chain_fixtures_carry_valid_integrity() {
         let file = fixture.join(format!("chain-{label}.pdf"));
         fs::write(&file, hex_bytes(hex)).unwrap();
         let (code, json) = verify_json(&file);
-        assert_eq!(code, 0, "{label}: {json}");
+        assert_eq!(code, 4, "{label}: {json}");
         assert_eq!(
             json["data"]["signatures"][0]["integrity"], "valid",
             "{label}"
