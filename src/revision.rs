@@ -1,7 +1,6 @@
 //! Conservative later-revision classification for signed PDFs. Objects are
-//! located by byte scanning rather than xref tables; unanalyzable structure
-//! degrades to `unknown` instead of passing silently. New objects are inert
-//! unless wired in through a modification, so only modifications classify.
+//! byte-scanned rather than xref-trusted; unanalyzable structure degrades to
+//! `unknown`. New objects are inert unless wired in through a modification.
 
 pub fn classify_later_modifications(bytes: &[u8], signed_end: usize) -> &'static str {
     let signed_end = signed_end.min(bytes.len());
@@ -11,27 +10,35 @@ pub fn classify_later_modifications(bytes: &[u8], signed_end: usize) -> &'static
     {
         return "none";
     }
-    // PDF names permit #HH escapes; decoding everywhere prevents evasion and
-    // corrupts strings/streams only toward mismatch, which fails safe.
-    let signed = decode_names(&bytes[..signed_end]);
-    let trailing = decode_names(&bytes[signed_end..]);
-    if contains(&signed, b"/ObjStm")
-        || contains(&trailing, b"/ObjStm")
-        || contains(&trailing, b"/XRef")
-        || has_free_entries(&trailing)
+    let signed = &bytes[..signed_end];
+    let trailing = &bytes[signed_end..];
+    // #HH escapes must not hide object/xref streams; decoding is used only
+    // for detection, never comparison (it can corrupt strings toward equality).
+    let decoded_signed = decode_names(signed);
+    let decoded_trailing = decode_names(trailing);
+    if contains(&decoded_signed, b"/ObjStm")
+        || contains(&decoded_trailing, b"/ObjStm")
+        || contains(&decoded_trailing, b"/XRef")
+        || xref_anomaly(trailing, signed_end)
     {
         return "unknown";
     }
-    let added = scan_objects(&trailing);
+    let Some(added) = scan_objects(trailing, true) else {
+        return "unknown";
+    };
     if added.is_empty() {
         return "unknown";
     }
-    // xref entries are byte offsets; an entry pointing back into the signed
-    // region redefines an object without touching appended bytes — unknown.
-    if xref_points_before(&trailing, signed_end) {
+    let inventory = scan_objects(signed, false).unwrap_or_default();
+    // Scanning cannot distinguish real pre-signature redefinitions from
+    // phantom objects inside signed stream data; duplicates are unanalyzable.
+    let mut numbers = std::collections::HashSet::new();
+    if inventory
+        .iter()
+        .any(|object| !numbers.insert(object.number))
+    {
         return "unknown";
     }
-    let inventory = scan_objects(&signed);
     let mut unknown = false;
     for object in &added {
         let Some(old) = inventory
@@ -76,7 +83,7 @@ fn xref_entries(region: &[u8]) -> Vec<(usize, u8)> {
     region
         .split(|byte| *byte == b'\n' || *byte == b'\r')
         .filter_map(|line| {
-            let shape = line.len() == 19
+            let shape = (line.len() == 18 || line.len() == 19)
                 && line[..10].iter().all(u8::is_ascii_digit)
                 && line[10] == b' '
                 && line[11..16].iter().all(u8::is_ascii_digit)
@@ -85,18 +92,19 @@ fn xref_entries(region: &[u8]) -> Vec<(usize, u8)> {
             if !shape {
                 return None;
             }
-            Some((
-                std::str::from_utf8(&line[..10]).ok()?.parse().ok()?,
-                line[17],
-            ))
+            let offset: usize = std::str::from_utf8(&line[..10]).ok()?.parse().ok()?;
+            Some((offset, line[17]))
         })
         .collect()
 }
 
-fn xref_points_before(region: &[u8], signed_end: usize) -> bool {
-    xref_entries(region)
-        .iter()
-        .any(|(offset, kind)| *kind == b'n' && *offset < signed_end)
+// xref anomalies the scanner cannot account for: free entries signal deletions
+// (the object-zero head entry at offset 0 is always present and ignored), and
+// entries pointing back into the signed region enable aliasing redefinitions.
+fn xref_anomaly(region: &[u8], signed_end: usize) -> bool {
+    xref_entries(region).iter().any(|(offset, kind)| {
+        (*kind == b'n' && *offset < signed_end) || (*kind == b'f' && *offset != 0)
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -115,13 +123,20 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     needle.len() <= haystack.len() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn scan_objects(region: &[u8]) -> Vec<ObjectDef> {
+// Strict mode treats a header without endobj as anomalous: readers tolerate
+// it when xref supplies the extent, so silence would hide objects.
+fn scan_objects(region: &[u8], strict: bool) -> Option<Vec<ObjectDef>> {
     let mut objects = Vec::new();
     let mut index = 0usize;
     while index + 8 < region.len() {
-        if let Some((number, body_start)) = object_header(region, index)
-            && let Some(end) = find_endobj(region, body_start)
-        {
+        if let Some((number, body_start)) = object_header(region, index) {
+            let Some(end) = find_endobj(region, body_start) else {
+                if strict {
+                    return None;
+                }
+                index += 1;
+                continue;
+            };
             objects.push(ObjectDef {
                 number,
                 body: region[body_start..end].to_vec(),
@@ -131,11 +146,12 @@ fn scan_objects(region: &[u8]) -> Vec<ObjectDef> {
         }
         index += 1;
     }
-    objects
+    Some(objects)
 }
 
+// Readers locate objects through xref offsets regardless of preceding bytes.
 fn object_header(region: &[u8], index: usize) -> Option<(u32, usize)> {
-    if !region[index].is_ascii_digit() || (index > 0 && !region[index - 1].is_ascii_whitespace()) {
+    if !region[index].is_ascii_digit() {
         return None;
     }
     let (number, after) = scan_number(region, index)?;
@@ -166,14 +182,6 @@ fn scan_number(region: &[u8], start: usize) -> Option<(u32, usize)> {
 
 fn find_endobj(region: &[u8], start: usize) -> Option<usize> {
     (start..region.len().saturating_sub(5)).find(|index| &region[*index..index + 6] == b"endobj")
-}
-
-// xref free entries signal deletions the scanner cannot account for; the
-// object-zero head entry `0000000000 65535 f` is always present and ignored.
-fn has_free_entries(region: &[u8]) -> bool {
-    xref_entries(region)
-        .iter()
-        .any(|(offset, kind)| *kind == b'f' && *offset != 0)
 }
 
 fn verdict(pass: bool, fail: Verdict) -> Verdict {
@@ -271,7 +279,8 @@ fn shallow_entries(body: &[u8]) -> Option<Entries<'_>> {
             return Some(entries);
         }
         let key = tokens[index];
-        if !key.starts_with(b"/") {
+        // duplicate keys are reader-dependent (first-vs-last wins): unanalyzable
+        if !key.starts_with(b"/") || entries.iter().any(|(seen, _)| *seen == &key[1..]) {
             return None;
         }
         let (value, next) = read_value(&tokens, index + 1)?;
@@ -338,7 +347,7 @@ fn tokenize(body: &[u8]) -> Vec<&[u8]> {
             let width = if wide { 2 } else { 1 };
             tokens.push(&body[index..index + width]);
             index += width;
-        } else if byte == b'[' || byte == b']' {
+        } else if byte == b'[' || byte == b']' || byte == b')' {
             tokens.push(&body[index..index + 1]);
             index += 1;
         } else if byte == b'(' {
