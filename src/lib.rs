@@ -14,4 +14,5 @@ pub mod pdf_verify;
 pub mod plan;
 pub mod publish;
 pub mod result;
+pub mod revision;
 pub mod token;

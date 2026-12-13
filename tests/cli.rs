@@ -1648,3 +1648,98 @@ fn pdf_verify_unsupported_and_malformed_are_never_valid() {
     assert_eq!(code, 3);
     assert_eq!(out["document_integrity"], "unsigned");
 }
+
+fn append_update(pdf: &mut Vec<u8>, objects: &[(u32, Vec<u8>)]) {
+    let marker = b"startxref\n";
+    let at = pdf
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+        .unwrap()
+        + marker.len();
+    let end = at + pdf[at..].iter().position(|b| !b.is_ascii_digit()).unwrap();
+    let prev: usize = std::str::from_utf8(&pdf[at..end]).unwrap().parse().unwrap();
+    let mut offsets = Vec::new();
+    for (num, body) in objects {
+        offsets.push((*num, pdf.len()));
+        writeln!(pdf, "{num} 0 obj").unwrap();
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    writeln!(pdf, "xref").unwrap();
+    for (num, offset) in &offsets {
+        writeln!(pdf, "{num} 1").unwrap();
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    let size = objects
+        .iter()
+        .map(|(num, _)| *num + 1)
+        .max()
+        .unwrap()
+        .max(8);
+    write!(
+        pdf,
+        "trailer\n<< /Size {size} /Root 1 0 R /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n"
+    )
+    .unwrap();
+}
+
+fn verify_json(path: &Path) -> (i32, serde_json::Value) {
+    let output = pdf_verify_mode(path, true);
+    (
+        output.status.code().unwrap_or(-1),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+fn obj(num: u32, body: &str) -> (u32, Vec<u8>) {
+    (num, body.as_bytes().to_vec())
+}
+
+fn revised(fixture: &Path, name: &str, objects: &[(u32, Vec<u8>)]) -> (i32, serde_json::Value) {
+    let mut bytes = signed_fixture("adbe.pkcs7.detached");
+    append_update(&mut bytes, objects);
+    let file = fixture.join(name);
+    fs::write(&file, &bytes).unwrap();
+    verify_json(&file)
+}
+
+#[test]
+fn pdf_verify_classifies_later_revision_changes() {
+    let fixture = new_fixture("pdf-verify-revisions");
+    // Confined cases must pass; forbidden invalidates; anything else degrades.
+    let cases: [(&str, u32, &str, i32, &str); 3] = [
+        (
+            "permitted.pdf",
+            5,
+            "<< /FT /Sig /T (Parent) /Kids [6 0 R] /V 7 0 R >>",
+            0,
+            "permitted",
+        ),
+        (
+            "forbidden.pdf",
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots [6 0 R] >>",
+            3,
+            "forbidden",
+        ),
+        (
+            "unknown.pdf",
+            5,
+            "<< /FT /Sig /T (Parent) /Kids [6 0 R] /V 7 0 R /Ff 1 >>",
+            4,
+            "unknown",
+        ),
+    ];
+    for (name, number, body, code, modifications) in cases {
+        let (actual, json) = revised(&fixture, name, &[obj(number, body)]);
+        assert_eq!(actual, code, "{json}");
+        let sig = &json["data"]["signatures"][0];
+        assert_eq!(sig["later_modifications"], modifications);
+        let reasons = sig["reasons"].to_string();
+        assert_eq!(
+            reasons.contains("later-modification-forbidden"),
+            modifications == "forbidden"
+        );
+    }
+}

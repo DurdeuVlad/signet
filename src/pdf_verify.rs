@@ -29,6 +29,7 @@ pub struct SignatureVerifyReport {
     pub field: Option<String>,
     pub integrity: &'static str,
     pub coverage: &'static str,
+    pub later_modifications: &'static str,
     pub certificate_path: &'static str,
     pub revocation: &'static str,
     pub reasons: Vec<&'static str>,
@@ -63,16 +64,20 @@ fn aggregate(parsed: &PdfParseReport, signatures: &[SignatureVerifyReport]) -> &
     if signatures.is_empty() {
         return "unsigned";
     }
-    if signatures
-        .iter()
-        .any(|signature| signature.integrity == "invalid" || signature.coverage == "invalid")
-    {
+    if signatures.iter().any(|signature| {
+        signature.integrity == "invalid"
+            || signature.coverage == "invalid"
+            || signature.later_modifications == "forbidden"
+    }) {
         return "invalid";
     }
-    if signatures
-        .iter()
-        .all(|signature| signature.integrity == "valid" && signature.coverage == "complete")
-    {
+    if signatures.iter().all(|signature| {
+        let coverage_ok = signature.coverage == "complete"
+            || (signature.coverage == "partial" && signature.later_modifications == "permitted");
+        signature.integrity == "valid"
+            && coverage_ok
+            && matches!(signature.later_modifications, "none" | "permitted")
+    }) {
         return "valid";
     }
     "indeterminate"
@@ -98,9 +103,17 @@ fn verify_signature(bytes: &[u8], field: &SignatureFieldReport) -> SignatureVeri
         );
     }
     let (integrity, reason) = cms_integrity(bytes, &ranges, field);
+    let later = crate::revision::classify_later_modifications(bytes, ranges.second.1);
     let partial = (ranges.coverage == "partial").then_some("coverage-partial");
-    let reasons: Vec<&'static str> = [reason, partial].into_iter().flatten().collect();
-    report(field_name, integrity, ranges.coverage, &reasons)
+    let modification = (later == "forbidden").then_some("later-modification-forbidden");
+    let unresolved = (later == "unknown").then_some("later-modification-unknown");
+    let reasons: Vec<&'static str> = [reason, partial, modification, unresolved]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut result = report(field_name, integrity, ranges.coverage, &reasons);
+    result.later_modifications = later;
+    result
 }
 
 fn report(
@@ -113,6 +126,7 @@ fn report(
         field,
         integrity,
         coverage,
+        later_modifications: "unknown",
         certificate_path: "not_checked",
         revocation: "not_checked",
         reasons: reasons.to_vec(),
