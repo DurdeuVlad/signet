@@ -11,7 +11,7 @@ use std::{
     ptr,
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use signet::file_hash::{MAX_INPUT_BYTES, hash_path};
@@ -273,6 +273,96 @@ fn directory_is_blocked_instead_of_accepted_as_a_file() {
     let output = inspect(&fixture);
     assert_eq!(output.status.code(), Some(3));
     assert!(stderr(&output).contains("not-a-file"));
+}
+
+// Drive mappings mutate the host object-manager namespace, so this fixture is
+// only created on a genuinely disposable CI runner; the project evidence rules
+// forbid creating mappings, even temporary ones, on the user's host.
+fn ci_disposable_environment() -> bool {
+    env::var_os("GITHUB_ACTIONS").is_some_and(|value| value == "true")
+}
+
+struct SubstDrive(char);
+
+impl SubstDrive {
+    fn create(target: &Path) -> Option<Self> {
+        for byte in (b'E'..=b'Z').rev() {
+            let letter = byte as char;
+            if Path::new(&format!(r"{letter}:\")).exists() {
+                continue;
+            }
+            let created = Command::new("subst")
+                .arg(format!("{letter}:"))
+                .arg(target)
+                .status()
+                .is_ok_and(|status| status.success());
+            if created {
+                return Some(Self(letter));
+            }
+        }
+        None
+    }
+}
+
+impl Drop for SubstDrive {
+    fn drop(&mut self) {
+        let _ = Command::new("subst")
+            .args([format!("{}:", self.0), "/d".to_string()])
+            .status();
+    }
+}
+
+#[test]
+fn subst_mapped_drive_is_rejected_before_any_open() {
+    if !ci_disposable_environment() {
+        eprintln!("skipped: temporary drive mappings are limited to disposable CI runners");
+        return;
+    }
+    let fixture = new_fixture("subst-mapping");
+    fs::write(fixture.join("probe.txt"), b"synthetic").unwrap();
+    let Some(drive) = SubstDrive::create(&fixture) else {
+        panic!("no free drive letter on the disposable runner");
+    };
+    let probe = PathBuf::from(format!(r"{}:\probe.txt", drive.0));
+    let output = inspect(&probe);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stderr(&output).contains("non-local-volume"));
+}
+
+fn tcp_endpoints_containing(ip: &str) -> usize {
+    let output = Command::new("netstat")
+        .args(["-n", "-p", "tcp"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains(ip))
+        .count()
+}
+
+// RFC 5737 TEST-NET-2 is unroutable: a genuine network open would stall in TCP
+// retransmission far beyond the probe budget, and its SYN_SENT state persists
+// in the connection table long after the probe loop, so post-loop observation
+// still detects any attempt. Synchronous rejection is instant per probe.
+#[test]
+fn unc_rejection_is_immediate_and_opens_no_network_connection() {
+    let target = Path::new(r"\\198.51.100.77\share\file.txt");
+    let start = Instant::now();
+    for _ in 0..10 {
+        let output = inspect(target);
+        assert_eq!(output.status.code(), Some(3));
+        assert!(stderr(&output).contains("unc-network-namespace"));
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "unc rejection stalled as if network access was attempted: {elapsed:?}"
+    );
+    assert_eq!(
+        tcp_endpoints_containing("198.51.100.77"),
+        0,
+        "a network endpoint to the unroutable unc target was observed"
+    );
 }
 
 fn flip_directory(link: &Path, first: &Path, second: &Path, first_hidden: &mut bool) -> bool {
