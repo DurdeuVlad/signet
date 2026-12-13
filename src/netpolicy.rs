@@ -197,6 +197,12 @@ pub fn ipv6_publicly_routable(ip: std::net::Ipv6Addr) -> bool {
     if seg[0] == 0x2001 && seg[1] == 0x0db8 {
         return false; // 2001:db8::/32 documentation
     }
+    if seg[0] == 0x2002 || (seg[0] == 0x2001 && seg[1] == 0) {
+        return false; // 6to4/Teredo transition space embeds IPv4 opaquely
+    }
+    if seg[0] == 0x0064 && seg[1] == 0xff9b {
+        return false; // residual NAT64 local-use forms beyond the /96 above
+    }
     if seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 {
         return false; // 100::/64 discard-only
     }
