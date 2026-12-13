@@ -141,7 +141,7 @@ def main():
     root = make_cert("Signet Synthetic Root", cn("Signet Synthetic Root"), root_key,
                      root_key, True, before, after, 1000)
     int_key = rsa_key()
-    intermediate = make_cert("Signet Synthetic Intermediate", root.subject, int_key,
+    intermediate = make_cert("Signet Synthetic Intermediate", root.subject, root_key,
                              int_key, True, before, after, 1001)
     sv_key = rsa_key()
     signer_valid = make_cert("Signet Synthetic Signer", intermediate.subject, int_key,
