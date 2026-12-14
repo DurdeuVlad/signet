@@ -27,6 +27,20 @@ fn spawn_server() -> std::process::Child {
         .expect("spawns")
 }
 
+/// Build a request carrying the mandatory namespaced _meta contract of
+/// the 2026 spec revision — discovered live: initialize is unsupported
+/// legacy on this server; the handshake is per-request _meta.
+fn request(id: u32, method: &str, extra_params: &str) -> String {
+    let mut frame = r#"{"jsonrpc":"2.0","id":"#.to_string();
+    frame.push_str(&id.to_string());
+    frame.push_str(r#","method":""#);
+    frame.push_str(method);
+    frame.push_str(r#"","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"}}"#);
+    frame.push_str(extra_params);
+    frame.push_str("}}");
+    frame
+}
+
 /// Pipelined frames: multiple requests written before any response is
 /// read are answered in strict arrival order — one response per line,
 /// never torn, never reordered, never lost or duplicated.
@@ -34,29 +48,32 @@ fn spawn_server() -> std::process::Child {
 fn pipelined_requests_answer_in_strict_order() {
     let mut child = spawn_server();
     let mut stdin = child.stdin.take().unwrap();
-    let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
-    let list3 = r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#;
+    // Correct-contract requests: real successful tool calls, so the
+    // ordering evidence covers success-path serialization, not merely
+    // error-path processing.
+    let list2 = request(2, "tools/list", "");
+    let list3 = request(3, "tools/list", "");
     let mut outgoing = Vec::new();
-    outgoing.extend_from_slice(&lines(INIT));
-    outgoing.extend_from_slice(&lines(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#));
-    outgoing.extend_from_slice(&lines(list));
-    outgoing.extend_from_slice(&lines(list3));
+    outgoing.extend_from_slice(&lines(&list2));
+    outgoing.extend_from_slice(&lines(&list3));
     stdin.write_all(&outgoing).unwrap();
     drop(stdin);
     let output = child.wait_with_output().expect("completes");
     assert_eq!(output.status.code(), Some(0), "clean drain exit at EOF");
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let responses: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
-    // init + 2 list responses = 3 lines, each complete JSON.
-    assert_eq!(responses.len(), 3, "exact response count — no loss, no duplication");
+    // 2 list responses, each complete JSON.
+    assert_eq!(responses.len(), 2, "exact response count — no loss, no duplication");
     for line in &responses {
         serde_json::from_str::<serde_json::Value>(line).expect("each line complete JSON");
     }
-    // Strict ordering: id 1, then 2, then 3.
-    let pos1 = stdout.find("\"id\":1").expect("init response");
+    // Strict ordering: id 2 before id 3 — and crucially, SUCCESSFUL
+    // results not errors, proving success-path serialization.
     let pos2 = stdout.find("\"id\":2").expect("second response");
     let pos3 = stdout.find("\"id\":3").expect("third response");
-    assert!(pos1 < pos2 && pos2 < pos3, "strict arrival ordering");
+    assert!(pos2 < pos3, "strict arrival ordering");
+    assert!(stdout.contains("\"result\""), "successful results, not error paths");
+    assert!(!stdout.contains("\"error\""), "no errors — the evidence covers real success paths");
 }
 
 /// Malformed mid-stream input: parse-error responses are per-line but
@@ -70,10 +87,10 @@ fn malformed_lines_cannot_desynchronize() {
     let mut child = spawn_server();
     let mut stdin = child.stdin.take().unwrap();
     let mut outgoing = Vec::new();
-    outgoing.extend_from_slice(&lines(INIT));
+    outgoing.extend_from_slice(&lines(&request(1, "tools/list", "")));
     outgoing.extend_from_slice(b"this is not json
 ");
-    outgoing.extend_from_slice(&lines(r#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}"#));
+    outgoing.extend_from_slice(&lines(&request(9, "tools/list", "")));
     stdin.write_all(&outgoing).unwrap();
     drop(stdin);
     let output = child.wait_with_output().expect("completes");
