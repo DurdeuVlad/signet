@@ -68,6 +68,7 @@ enum Invocation {
     FileHash(PathBuf),
     IdentityList,
     IdentitySetup,
+    TokenAuth,
     TokenList(Option<PathBuf>),
     TokenSelect {
         fixture: PathBuf,
@@ -117,6 +118,7 @@ fn main() -> ExitCode {
             Invocation::FileHash(path) => hash_path(path, json),
             Invocation::IdentityList => identity_list(json),
             Invocation::IdentitySetup => identity_setup(json),
+            Invocation::TokenAuth => token_auth(json),
             Invocation::TokenList(path) => token_list(path, json),
             Invocation::TokenSelect {
                 fixture,
@@ -350,6 +352,9 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             ));
         }
         return Err(invalid(operation));
+    }
+    if positional.len() == 1 && first == Some(OsStr::new("auth")) {
+        return Ok((Invocation::TokenAuth, json));
     }
     if positional.len() == 2 && first == Some(OsStr::new("identity")) {
         return match positional[1].as_os_str() {
@@ -925,6 +930,86 @@ fn hash_error(error: HashError) -> SemanticError {
         _ => (ErrorKind::IoFailure, "Input hashing failed."),
     };
     SemanticError::new(kind, error.reason(), message)
+}
+
+fn token_auth(json: bool) -> ExitCode {
+    use signet::auth::AuthReport;
+    let result = match identity::catalog_dir() {
+        Ok(dir) => {
+            let mut port = signet::token_auth::RealAuthPort;
+            match signet::auth::run(&dir, &mut port) {
+                Ok(report) => match report {
+                    AuthReport::SavedAndAuthenticated => {
+                        ResultEnvelope::success("token-auth", ResultData::Empty, &[])
+                    }
+                    AuthReport::AuthenticatedNotStored => ResultEnvelope::success(
+                        "token-auth",
+                        ResultData::Empty,
+                        &["pin-not-stored"],
+                    ),
+                    AuthReport::AuthenticatedNotPersisted => ResultEnvelope::failure(
+                        "token-auth",
+                        SemanticError::new(
+                            ErrorKind::OperationalFailure,
+                            "credential-not-persisted",
+                            "The credential could not be persisted.",
+                        ),
+                    ),
+                    AuthReport::Rejected => ResultEnvelope::failure(
+                        "token-auth",
+                        SemanticError::new(
+                            ErrorKind::OperationBlocked,
+                            "pin-rejected",
+                            "The PIN was rejected; no retry or deletion occurred.",
+                        ),
+                    ),
+                    AuthReport::LockedReport => ResultEnvelope::failure(
+                        "token-auth",
+                        SemanticError::new(
+                            ErrorKind::OperationBlocked,
+                            "token-locked",
+                            "The token is locked.",
+                        ),
+                    ),
+                    AuthReport::UnavailableReport => ResultEnvelope::failure(
+                        "token-auth",
+                        SemanticError::new(
+                            ErrorKind::OperationBlocked,
+                            "authentication-unavailable",
+                            "Authentication is unavailable in this version.",
+                        ),
+                    ),
+                    AuthReport::Cancelled => ResultEnvelope::failure(
+                        "token-auth",
+                        SemanticError::new(
+                            ErrorKind::OperationBlocked,
+                            "auth-cancelled",
+                            "Authentication cancelled or incomplete.",
+                        ),
+                    ),
+                    AuthReport::NoTokens => ResultEnvelope::failure(
+                        "token-auth",
+                        SemanticError::new(
+                            ErrorKind::MissingToken,
+                            "no-enrolled-tokens",
+                            "No tokens are enrolled.",
+                        ),
+                    ),
+                    AuthReport::VaultUnavailable => ResultEnvelope::failure(
+                        "token-auth",
+                        SemanticError::new(
+                            ErrorKind::OperationalFailure,
+                            "vault-unavailable",
+                            "The private vault is unavailable.",
+                        ),
+                    ),
+                },
+                Err(error) => ResultEnvelope::failure("token-auth", catalog_error(error)),
+            }
+        }
+        Err(error) => ResultEnvelope::failure("token-auth", catalog_error(error)),
+    };
+    emit(result, json)
 }
 
 fn identity_setup(json: bool) -> ExitCode {

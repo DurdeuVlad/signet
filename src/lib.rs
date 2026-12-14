@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod batch_journal;
 pub mod batch_preview;
 pub mod certchain;
