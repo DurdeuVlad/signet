@@ -54,7 +54,7 @@ fn inherited_box(document: &Document, page_id: (u32, u16), key: &[u8]) -> Option
                         _ => None,
                     })
                     .collect();
-                if values.len() == 4 {
+                if values.len() == 4 && values.iter().all(|v| v.is_finite()) {
                     return Some(values);
                 }
             }
@@ -186,7 +186,7 @@ pub fn prepare_visible_revision(
         .map_err(|_| WriteError::Unsupported)?
         .clone();
     let mut rewritten_page = page_dict.clone();
-    let mut annots_rewrite: Option<((u32, u16), Vec<Object>)> = None;
+    let mut annots_new: Option<((u32, u16), Vec<Object>)> = None;
     let widget_ref = Object::Reference(widget_id);
     match page_dict.get(b"Annots").ok() {
         None => {
@@ -198,6 +198,11 @@ pub fn prepare_visible_revision(
             rewritten_page.set("Annots", Object::Array(items));
         }
         Some(Object::Reference(annots_id)) => {
+            // Copy-on-write, never in-place: an indirect array may be
+            // shared with other pages (template duplication), and
+            // rewriting it would leak the widget onto every sharer. A
+            // fresh array object carries the appended entries; only the
+            // signing page points at it.
             let existing = document
                 .get_object(*annots_id)
                 .map_err(|_| WriteError::Unsupported)?
@@ -206,7 +211,10 @@ pub fn prepare_visible_revision(
                 .clone();
             let mut items = existing;
             items.push(widget_ref);
-            annots_rewrite = Some((*annots_id, items));
+            let fresh_array_id = (next_free, 0u16);
+            next_free += 1;
+            rewritten_page.set("Annots", Object::Reference(fresh_array_id));
+            annots_new = Some((fresh_array_id, items));
         }
         _ => return Err(WriteError::Unsupported),
     }
@@ -388,7 +396,7 @@ pub fn prepare_visible_revision(
                 hole_offset: None,
             },
         ];
-        if let Some((annots_id, items)) = &annots_rewrite {
+        if let Some((annots_id, items)) = &annots_new {
             objects.push(ObjectToWrite {
                 id: *annots_id,
                 body: {
@@ -413,6 +421,15 @@ pub fn prepare_visible_revision(
                 body: serialize_dictionary(&rewritten)?.into_bytes(),
                 hole_offset: None,
             });
+        }
+        // Degenerate-input guard: two writes to one object id would emit
+        // a malformed xref. Fail closed rather than corrupting.
+        {
+            let mut ids: Vec<(u32, u16)> = objects.iter().map(|object| object.id).collect();
+            ids.sort_unstable();
+            if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(WriteError::Unsupported);
+            }
         }
         let built = crate::pdf_signwrite::layout(
             input,
