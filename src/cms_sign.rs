@@ -236,6 +236,17 @@ impl SyntheticSigner {
     /// buffers with SHA-256. The content is never embedded — exactly the
     /// adbe.pkcs7.detached form PDF signing requires and the verifier's
     /// two-buffer verification consumes.
+    /// The signer's public certificate in DER — verifier-side evidence
+    /// uses it for cert-explicit platform verification without any
+    /// store lookup or trust implication.
+    pub fn certificate_der(&self) -> Vec<u8> {
+        unsafe {
+            let context = &*self.certificate.0;
+            std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize)
+                .to_vec()
+        }
+    }
+
     pub fn sign_detached(&self, contents: &[&[u8]]) -> Result<Vec<u8>, CmsError> {
         let hash_algorithm =
             windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
