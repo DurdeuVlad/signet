@@ -350,8 +350,11 @@ fn forged_page_dimensions_are_rejected_even_with_valid_authorization() {
         }
         let params = plan["parameters"].as_array_mut().unwrap();
         for extra in [
-            ("page", "1"), ("page_count", "1"), ("page_height", "1"),
-            ("page_width", "999"), ("rect", "0,0,0.5,0.5"),
+            ("page", "1"),
+            ("page_count", "1"),
+            ("page_height", "1"),
+            ("page_width", "999"),
+            ("rect", "0,0,0.5,0.5"),
         ] {
             params.push(json!({"name": extra.0, "value": extra.1}));
         }
