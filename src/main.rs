@@ -83,6 +83,11 @@ enum Invocation {
         page: Option<u32>,
         rect: Option<String>,
     },
+    PdfSignExecute {
+        plan: PathBuf,
+        authorize: Option<String>,
+        fixture: Option<PathBuf>,
+    },
     DocumentPreview {
         path: PathBuf,
         page: u32,
@@ -127,6 +132,11 @@ fn main() -> ExitCode {
                 page,
                 rect,
             } => pdf_sign_preview(path, output, certificate, page, rect, json),
+            Invocation::PdfSignExecute {
+                plan,
+                authorize,
+                fixture,
+            } => pdf_sign_execute(plan, authorize, fixture, json),
             Invocation::DocumentPreview { path, page, rect } => {
                 document_preview(path, page, rect, json)
             }
@@ -314,6 +324,11 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("pdf-sign-preview"));
     }
+    if pdf_sign && positional[1].as_os_str() == OsStr::new("execute") {
+        return parse_pdf_sign_execute(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("pdf-sign-execute"));
+    }
     let token_select =
         first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("select"));
     if token_select {
@@ -397,6 +412,39 @@ fn parse_token_select(args: &[OsString]) -> Option<Invocation> {
         fixture: fixture?,
         certificate: certificate?,
         token,
+    })
+}
+
+fn parse_pdf_sign_execute(args: &[OsString]) -> Option<Invocation> {
+    let mut plan = None;
+    let mut authorize = None;
+    let mut fixture = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        let value = args.get(index + 1)?;
+        if value.to_string_lossy().starts_with('-') {
+            return None;
+        }
+        let text = value.to_str()?;
+        let target = if flag == OsStr::new("--plan") && plan.is_none() {
+            &mut plan
+        } else if flag == OsStr::new("--authorize") && authorize.is_none() {
+            &mut authorize
+        } else if flag == OsStr::new("--fixture") && fixture.is_none() {
+            fixture = Some(PathBuf::from(text));
+            index += 2;
+            continue;
+        } else {
+            return None;
+        };
+        *target = Some(text.to_string());
+        index += 2;
+    }
+    Some(Invocation::PdfSignExecute {
+        plan: PathBuf::from(plan?),
+        authorize,
+        fixture,
     })
 }
 
@@ -726,6 +774,64 @@ fn token_select(
         }
     };
     emit(result, json)
+}
+
+fn pdf_sign_execute(
+    plan: PathBuf,
+    authorize: Option<String>,
+    fixture: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
+    use signet::sign_execute::{ExecuteError, validate_execution};
+    let result = match signet::sign_execute::read_plan_file(&plan) {
+        Err(error) => ResultEnvelope::failure("pdf-sign-execute", plan_file_error(error)),
+        Ok(text) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs() as u32)
+                .unwrap_or(0);
+            match validate_execution(&text, authorize.as_deref(), fixture.as_deref(), now) {
+                Ok(_report) => {
+                    // Validation passed but no signing backend exists: the
+                    // operation is blocked honestly, never a fabricated signature.
+                    ResultEnvelope::failure(
+                        "pdf-sign-execute",
+                        SemanticError::new(
+                            ErrorKind::OperationalFailure,
+                            ExecuteError::SigningUnsupported.reason(),
+                            "Live signing is unsupported in this environment.",
+                        ),
+                    )
+                }
+                Err(error) => ResultEnvelope::failure("pdf-sign-execute", execute_error(error)),
+            }
+        }
+    };
+    emit(result, json)
+}
+
+fn plan_file_error(error: signet::sign_execute::PlanFileError) -> SemanticError {
+    use signet::sign_execute::PlanFileError::*;
+    match error {
+        Open(inner) => boundary_error(inner),
+        TooLarge => SemanticError::with_code(ErrorKind::InvalidInput, "plan-too-large"),
+        InvalidText => SemanticError::with_code(ErrorKind::InvalidInput, "invalid-plan"),
+    }
+}
+
+fn execute_error(error: signet::sign_execute::ExecuteError) -> SemanticError {
+    use signet::sign_execute::ExecuteError::*;
+    if let Pdf(inner) = error {
+        return pdf_error(inner);
+    }
+    let kind = match error {
+        Plan(_) | UnsupportedOperation => ErrorKind::InvalidInput,
+        MissingAuthorization | AuthorizationMismatch | CertificateUnresolved => {
+            ErrorKind::MissingToken
+        }
+        _ => ErrorKind::OperationBlocked,
+    };
+    SemanticError::new(kind, error.reason(), "PDF signing execution failed.")
 }
 
 fn sign_preview_error(error: signet::pdf_sign::SignPreviewError) -> SemanticError {
