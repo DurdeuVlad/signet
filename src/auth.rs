@@ -70,7 +70,7 @@ pub fn persist_pin(vault: &mut Vault, token_id: &str, pin: &str) -> bool {
 /// Scrub a PIN buffer before dropping it. Best-effort: copies inside
 /// terminal line discipline or library internals are outside reach, but
 /// the owned heap buffer must not retire with plaintext intact.
-fn zeroize(pin: &mut String) {
+fn zeroize(pin: &mut str) {
     unsafe {
         std::ptr::write_bytes(pin.as_mut_ptr(), 0, pin.len());
     }
