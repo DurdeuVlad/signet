@@ -18,6 +18,7 @@ pub mod file_hash;
 pub mod identity;
 pub mod identity_ui;
 pub mod legacy_cred;
+pub mod timestamp;
 pub mod local_boundary;
 pub mod mcp;
 pub mod netfetch;
