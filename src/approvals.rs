@@ -125,6 +125,24 @@ fn random_token() -> Result<String, ApprovalError> {
 /// parameter in declaration order, each already exact (paths canonicalized
 /// textually as presented, digests lowercase hex). The ceremony never
 /// compares loosely: any byte of difference is a different operation.
+/// Canonical string form of a not-yet-existing write destination for
+/// approval binding: parent canonicalized, final component reattached,
+/// verbatim prefix stripped, separators normalized. Both the CLI mint
+/// and any consuming surface MUST use this — a path that spells the
+/// same destination differently must bind identically, and a path
+/// that resolves differently must never bind equally.
+pub fn canonical_destination_string(path: &Path) -> Option<String> {
+    let parent = path.parent()?;
+    let file_name = path.file_name()?;
+    let canonical = parent.canonicalize().ok()?;
+    let joined = canonical.join(file_name);
+    let mut text = joined.to_string_lossy().replace('\\', "/");
+    if let Some(stripped) = text.strip_prefix("//?/") {
+        text = stripped.to_string();
+    }
+    Some(text)
+}
+
 pub fn param_digest(operation: &str, parameters: &[&str]) -> String {
     let mut hasher = sha2::Sha256::new();
     hasher.update(operation.as_bytes());

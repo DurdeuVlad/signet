@@ -147,6 +147,11 @@ enum Invocation {
     CertExport {
         plan: PathBuf,
     },
+    CertExportApprove {
+        fixture: PathBuf,
+        fingerprint: String,
+        output: PathBuf,
+    },
     FormPreview {
         input: PathBuf,
         mapping: PathBuf,
@@ -235,6 +240,11 @@ fn main() -> ExitCode {
                 plan_out,
             } => cert_export_preview(fixture, fingerprint, output, plan_out, json),
             Invocation::CertExport { plan } => cert_export(plan, json),
+            Invocation::CertExportApprove {
+                fixture,
+                fingerprint,
+                output,
+            } => cert_export_approve(fixture, fingerprint, output, json),
             Invocation::FormPreview {
                 input,
                 mapping,
@@ -562,6 +572,14 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         return parse_cert_export_preview(&positional[2..])
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("cert-export-preview"));
+    }
+    if positional.len() >= 2
+        && first == Some(OsStr::new("cert"))
+        && positional[1].as_os_str() == OsStr::new("export-approve")
+    {
+        return parse_cert_export_approve(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("cert-export-approve"));
     }
     if positional.len() == 4
         && first == Some(OsStr::new("cert"))
@@ -1012,6 +1030,84 @@ fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, jso
             json,
         ),
         Err(reason) => fail(reason),
+    }
+}
+
+fn parse_cert_export_approve(args: &[OsString]) -> Option<Invocation> {
+    let mut fixture = None;
+    let mut fingerprint = None;
+    let mut output = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        if index + 1 >= args.len() {
+            return None;
+        }
+        if flag == "--fixture" && fixture.is_none() {
+            fixture = Some(PathBuf::from(args[index + 1].as_os_str()));
+        } else if flag == "--fingerprint" && fingerprint.is_none() {
+            fingerprint = Some(args[index + 1].to_str()?.to_string());
+        } else if flag == "--output" && output.is_none() {
+            output = Some(PathBuf::from(args[index + 1].as_os_str()));
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    Some(Invocation::CertExportApprove {
+        fixture: fixture?,
+        fingerprint: fingerprint?,
+        output: output?,
+    })
+}
+
+/// The interactive human side of the export ceremony: validates
+/// exactly as execution would — certificate resolution, destination
+/// absence — then mints a single-use approval binding the fixture
+/// content digest, fingerprint and destination byte-exactly. The token
+/// reaches only the human's result envelope; frames carry nothing else.
+fn cert_export_approve(fixture: PathBuf, fingerprint: String, output: PathBuf, json: bool) -> ExitCode {
+    let fail = |reason: &'static str| {
+        emit(
+            ResultEnvelope::failure(
+                "cert-export-approve",
+                SemanticError::with_code(ErrorKind::InvalidInput, reason),
+            ),
+            json,
+        )
+    };
+    let preview = match signet::token::export_preview_fixture(&fixture, &fingerprint, &output) {
+        Ok(preview) => preview,
+        Err(error) => return fail(error.reason()),
+    };
+    let Some(output_string) = signet::approvals::canonical_destination_string(&output) else {
+        return fail("cert-export-invalid-criteria");
+    };
+    let digest = signet::approvals::param_digest(
+        "cert-export-execute",
+        &[&preview.fixture_sha256, &fingerprint, &output_string],
+    );
+    let directory = match signet::identity::catalog_dir() {
+        Ok(directory) => directory,
+        Err(_) => return fail("approval-registry-unavailable"),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match signet::approvals::mint(&directory, "cert-export-execute", &digest, now) {
+        Ok(token) => emit(
+            ResultEnvelope::success(
+                "cert-export-approve",
+                ResultData::CryptoApprove {
+                    token: token.into(),
+                    expires_epoch: now + signet::approvals::APPROVAL_TTL_SECONDS,
+                },
+                &[],
+            ),
+            json,
+        ),
+        Err(_) => fail("approval-registry-unavailable"),
     }
 }
 
