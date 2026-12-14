@@ -117,18 +117,10 @@ where
     // Render the same numbered menu as rename: a blind number invites
     // enrolling a secret onto the wrong identity.
     let mut menu = String::from(
-        "Select an identity number for the private field (hidden; empty cancels):
-",
+        "Select an identity number for the private field (hidden; empty cancels):\r\n",
     );
     for (index, entry) in entries.iter().enumerate() {
-        write!(
-            menu,
-            "{}. {}
-",
-            index + 1,
-            entry.name
-        )
-        .expect("writing to a string");
+        write!(menu, "{}. {}\r\n", index + 1, entry.name).expect("writing to a string");
     }
     let choice = prompt(&menu)?;
     if choice.is_empty() {
