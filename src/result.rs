@@ -726,7 +726,6 @@ fn bounded_byte_range(field: &SignatureFieldReport) -> Option<&[u64]> {
         .filter(|range| range.len() <= MAX_BYTE_RANGE_VALUES)
 }
 
-
 fn sanitized_run(run: &DoctorRun) -> DoctorRun {
     let mut clean = run.clone();
     clean.network_mode = machine_or_redacted(clean.network_mode);
