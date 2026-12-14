@@ -22,6 +22,16 @@ pub struct PdfVerifyReport {
     pub byte_length: u64,
     pub document_integrity: &'static str,
     pub signatures: Vec<SignatureVerifyReport>,
+    pub endpoints: Vec<DiscoveredEndpoint>,
+}
+
+/// A responder URL discovered in certificate extensions during verification.
+/// Always untrusted; disclosure never implies contact.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiscoveredEndpoint {
+    pub kind: &'static str,
+    pub url: String,
+    pub policy: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,6 +54,7 @@ pub fn verify_path(
     let bytes = read_path(path)?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let (parsed, _) = parse_bytes(&bytes)?;
+    let mut endpoints = Vec::new();
     let signatures = if parsed.signature_state == "indeterminate" {
         Vec::new()
     } else {
@@ -51,14 +62,18 @@ pub fn verify_path(
             .signature_fields
             .iter()
             .filter(|field| field.filled)
-            .map(|field| verify_signature(&bytes, field, anchors, crls, ocsps))
+            .map(|field| verify_signature(&bytes, field, anchors, crls, ocsps, &mut endpoints))
             .collect()
     };
+    let mut seen = std::collections::HashSet::new();
+    endpoints.retain(|endpoint| seen.insert((endpoint.kind, endpoint.url.clone())));
+    endpoints.truncate(64);
     Ok(PdfVerifyReport {
         sha256,
         byte_length: bytes.len() as u64,
         document_integrity: aggregate(&parsed, &signatures),
         signatures,
+        endpoints,
     })
 }
 
@@ -98,6 +113,7 @@ fn verify_signature(
     anchors: &[Vec<u8>],
     crls: &[Vec<u8>],
     ocsps: &[Vec<u8>],
+    endpoints: &mut Vec<DiscoveredEndpoint>,
 ) -> SignatureVerifyReport {
     let field_name = field.name.clone();
     let Some(byte_range) = field.byte_range.as_deref() else {
@@ -124,6 +140,31 @@ fn verify_signature(
         .map(|cms| crate::certchain::evaluate_path(cms, anchors));
     let revocation = cms.as_deref().and_then(|cms| {
         crate::certchain::signer_and_certificates(cms).map(|(signer, embedded)| {
+            for certificate in std::iter::once(&signer).chain(embedded.iter()) {
+                for discovered in crate::revurls::extract_responder_urls(certificate) {
+                    let policy = match (discovered.endpoint.is_some(), discovered.rejection) {
+                        (true, _) => "valid-endpoint-untrusted",
+                        (_, Some(crate::netpolicy::PolicyRejection::UnsupportedScheme)) => {
+                            "rejected-unsupported-scheme"
+                        }
+                        (_, Some(crate::netpolicy::PolicyRejection::UserinfoPresent)) => {
+                            "rejected-userinfo"
+                        }
+                        (_, Some(crate::netpolicy::PolicyRejection::InvalidPort)) => {
+                            "rejected-invalid-port"
+                        }
+                        (_, Some(crate::netpolicy::PolicyRejection::InvalidHost)) => {
+                            "rejected-invalid-host"
+                        }
+                        (_, _) => "rejected-malformed-url",
+                    };
+                    endpoints.push(DiscoveredEndpoint {
+                        kind: discovered.kind,
+                        url: discovered.url,
+                        policy,
+                    });
+                }
+            }
             crate::revocation::evaluate_evidence(&signer, &embedded, crls, ocsps)
         })
     });

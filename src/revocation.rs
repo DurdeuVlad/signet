@@ -31,7 +31,9 @@ fn filetime_value(filetime: &FILETIME) -> u64 {
     ((filetime.dwHighDateTime as u64) << 32) | filetime.dwLowDateTime as u64
 }
 
-fn blob_bytes(blob: &windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> &[u8] {
+pub(crate) fn blob_bytes(
+    blob: &windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB,
+) -> &[u8] {
     if blob.cbData == 0 || blob.pbData.is_null() {
         return &[];
     }
@@ -238,7 +240,10 @@ const OCSP_RESPONSE_TEMPLATE: windows_sys::core::PCSTR = 67 as windows_sys::core
 const OCSP_BASIC_SIGNED_TEMPLATE: windows_sys::core::PCSTR = 68 as windows_sys::core::PCSTR;
 const OCSP_BASIC_RESPONSE_TEMPLATE: windows_sys::core::PCSTR = 69 as windows_sys::core::PCSTR;
 
-fn decode<T>(template: windows_sys::core::PCSTR, der: &[u8]) -> Option<(Vec<u64>, *mut T)> {
+pub(crate) fn decode<T>(
+    template: windows_sys::core::PCSTR,
+    der: &[u8],
+) -> Option<(Vec<u64>, *mut T)> {
     let mut size = 0u32;
     let probe = unsafe {
         CryptDecodeObject(

@@ -19,4 +19,5 @@ pub mod publish;
 pub mod result;
 pub mod revision;
 pub mod revocation;
+pub mod revurls;
 pub mod token;
