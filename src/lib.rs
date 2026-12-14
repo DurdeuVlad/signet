@@ -4,6 +4,7 @@ pub mod batch_preview;
 pub mod certchain;
 pub mod cms_sign;
 pub mod diagnostics;
+pub mod encap;
 pub mod envelopes;
 pub mod file_hash;
 pub mod identity;
