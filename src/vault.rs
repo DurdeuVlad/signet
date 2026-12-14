@@ -18,6 +18,8 @@ const MAX_VAULT_BYTES: u64 = 256 * 1024;
 const MAX_FIELDS_PER_IDENTITY: usize = 64;
 const MAX_KEY_CHARS: usize = 64;
 const MAX_VALUE_BYTES: usize = 4096;
+const MAX_IDENTITIES: usize = 256;
+const MAX_TOKENS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VaultError {
@@ -56,7 +58,7 @@ impl VaultError {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct IdentityRecord {
     /// Field key → secret value. Keys and values only ever exist inside
@@ -70,7 +72,7 @@ struct IdentityRecord {
 /// One token credential record: the single canonical store of an optional
 /// saved PIN per token and authentication role. Multiple identities share
 /// one record rather than duplicating secret copies.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct TokenRecord {
     /// Verified token selector (strict SHA-256 hex) captured at enrollment.
@@ -86,7 +88,7 @@ struct TokenRecord {
     pin: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct VaultContent {
     schema_version: String,
@@ -151,8 +153,8 @@ fn decode(bytes: &[u8]) -> Result<VaultContent, VaultError> {
     }
     let content = parsed.map_err(|_| VaultError::Corrupt)?;
     if content.schema_version != "1.0"
-        || content.identities.len() > 256
-        || content.tokens.len() > 256
+        || content.identities.len() > MAX_IDENTITIES
+        || content.tokens.len() > MAX_TOKENS
         || content
             .identities
             .values()
@@ -207,6 +209,11 @@ impl Vault {
     ) -> Result<(), VaultError> {
         if !valid_key(key) || value.len() > MAX_VALUE_BYTES {
             return Err(VaultError::InvalidField);
+        }
+        if !self.content.identities.contains_key(identity_id)
+            && self.content.identities.len() >= MAX_IDENTITIES
+        {
+            return Err(VaultError::TooLarge);
         }
         let record = self
             .content
@@ -291,7 +298,7 @@ impl Vault {
         {
             return Err(VaultError::InvalidField);
         }
-        if self.content.tokens.len() >= 256 {
+        if self.content.tokens.len() >= MAX_TOKENS {
             return Err(VaultError::TooLarge);
         }
         let id = self.fresh_token_id()?;
@@ -348,6 +355,11 @@ impl Vault {
         }
         // Identity records are created on demand exactly as in set_field;
         // the private UI validates the ID against the catalog listing.
+        if !self.content.identities.contains_key(identity_id)
+            && self.content.identities.len() >= MAX_IDENTITIES
+        {
+            return Err(VaultError::TooLarge);
+        }
         self.content
             .identities
             .entry(identity_id.to_string())
@@ -435,6 +447,48 @@ impl Vault {
             .get(token_id)
             .map(|record| record.certificates.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// All token record IDs — opaque handles for the private UI's
+    /// selection menus. Never agent-facing.
+    pub fn token_ids(&self) -> Vec<String> {
+        self.content.tokens.keys().cloned().collect()
+    }
+
+    /// Non-secret enrollment metadata for the private console only.
+    pub fn token_summary(&self, token_id: &str) -> Option<(String, String)> {
+        let record = self.content.tokens.get(token_id)?;
+        Some((record.selector.clone(), record.provider.clone()))
+    }
+
+    /// Find an enrolled token by its verified selector — re-enrolling the
+    /// same token reuses the single canonical credential record.
+    pub fn token_id_for_selector(&self, selector: &str) -> Option<String> {
+        self.content
+            .tokens
+            .iter()
+            .find(|(_, record)| record.selector == selector)
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Permit one additional certificate fingerprint on an existing token
+    /// record — explicit enrollment, never inferred.
+    pub fn permit_certificate(
+        &mut self,
+        token_id: &str,
+        fingerprint: &str,
+    ) -> Result<(), VaultError> {
+        if !sha256_hex_shape(fingerprint) {
+            return Err(VaultError::InvalidField);
+        }
+        let Some(record) = self.content.tokens.get_mut(token_id) else {
+            return Err(VaultError::TokenUnknown);
+        };
+        if !record.certificates.contains(fingerprint) && record.certificates.len() >= 8 {
+            return Err(VaultError::TooLarge);
+        }
+        record.certificates.insert(fingerprint.to_string());
+        Ok(())
     }
 
     /// Remove an identity record and its links only — shared token
