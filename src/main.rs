@@ -85,7 +85,7 @@ enum Invocation {
     },
     PdfParse(PathBuf),
     PdfInspect(PathBuf),
-    PdfVerifyIntegrity(PathBuf, Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>),
+    PdfVerifyIntegrity(PathBuf, Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>, bool),
     McpServe,
     DoctorPreview {
         checks: Vec<LocalCheck>,
@@ -116,8 +116,8 @@ fn main() -> ExitCode {
             }
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
             Invocation::PdfInspect(path) => inspect_pdf_path(path, json),
-            Invocation::PdfVerifyIntegrity(path, anchors, crls, ocsps) => {
-                verify_pdf_path(path, anchors, crls, ocsps, json)
+            Invocation::PdfVerifyIntegrity(path, anchors, crls, ocsps, online) => {
+                verify_pdf_path(path, anchors, crls, ocsps, online, json)
             }
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
@@ -159,6 +159,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let mut anchors: Vec<PathBuf> = Vec::new();
     let mut crls: Vec<PathBuf> = Vec::new();
     let mut ocsps: Vec<PathBuf> = Vec::new();
+    let mut online = false;
     let mut positional: Vec<OsString> = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -190,6 +191,15 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
                 }
                 _ => return Err(invalid("pdf-verify-integrity")),
             }
+            continue;
+        }
+        // Verify-specific bare flag: consume only in pdf verify-integrity
+        // context so other commands reject it as an invalid argument.
+        if arg == OsStr::new("--online")
+            && positional.first().map(|a| a.as_os_str()) == Some(OsStr::new("pdf"))
+            && positional.get(1).map(|a| a.as_os_str()) == Some(OsStr::new("verify-integrity"))
+        {
+            online = true;
             continue;
         }
         positional.push(arg);
@@ -264,7 +274,13 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         }
         if pdf_verify {
             return Ok((
-                Invocation::PdfVerifyIntegrity(path, anchors.clone(), crls.clone(), ocsps.clone()),
+                Invocation::PdfVerifyIntegrity(
+                    path,
+                    anchors.clone(),
+                    crls.clone(),
+                    ocsps.clone(),
+                    online,
+                ),
                 json,
             ));
         }
@@ -666,6 +682,7 @@ fn verify_pdf_path(
     anchor_paths: Vec<PathBuf>,
     crl_paths: Vec<PathBuf>,
     ocsp_paths: Vec<PathBuf>,
+    online: bool,
     json: bool,
 ) -> ExitCode {
     let anchors: Vec<Vec<u8>> = anchor_paths
@@ -683,7 +700,14 @@ fn verify_pdf_path(
         .filter_map(|path| std::fs::read(path).ok())
         .filter(|bytes| bytes.first() == Some(&0x30) && bytes.len() > 8)
         .collect();
-    let result = match verify_pdf_integrity(&path, &anchors, &crls, &ocsps) {
+    let deny_all = |_: &std::net::SocketAddr| false;
+    let limits = signet::netfetch::FetchLimits::default();
+    let fetcher = |url: &str| signet::netfetch::fetch_http(url, &deny_all, &limits);
+    let result = match if online {
+        signet::pdf_verify::verify_path_with_fetcher(&path, &anchors, &crls, &ocsps, Some(&fetcher))
+    } else {
+        verify_pdf_integrity(&path, &anchors, &crls, &ocsps)
+    } {
         Err(error) => ResultEnvelope::failure("pdf-verify-integrity", pdf_error(error)),
         Ok(report) => {
             let integrity = report.document_integrity;

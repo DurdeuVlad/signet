@@ -339,10 +339,11 @@ limit_bytes={limit_bytes}"
                 let clean = sanitized_verify(verify);
                 write!(
                     output,
-                    "\nsha256={}\nbyte_length={}\ndocument_integrity={}\nnetwork_mode=offline\nsignatures={}",
+                    "\nsha256={}\nbyte_length={}\ndocument_integrity={}\nnetwork_mode={}\nsignatures={}",
                     clean["sha256"].as_str().expect("digest"),
                     clean["byte_length"],
                     clean["document_integrity"].as_str().expect("integrity"),
+                    clean["network_mode"].as_str().expect("network mode"),
                     clean["signatures"]
                 )
                 .expect("writing to a string");
@@ -608,7 +609,11 @@ fn sanitized_verify(verify: &PdfVerifyReport) -> serde_json::Value {
                 "url": display_or_redacted(&endpoint.url, MAX_DISPLAY_CHARS),
                 "policy": machine_or_redacted(endpoint.policy),
                 "trust": "untrusted",
-                "contacted": false,
+                // Honest contact semantics: true only when evidence bytes
+                // were actually retrieved; failures and skips stay false
+                // with detail carried by the retrieval outcome field.
+                "contacted": endpoint.retrieval == Some("fetched"),
+                "retrieval": endpoint.retrieval.map(machine_or_redacted),
             })
         })
         .collect();
@@ -616,7 +621,7 @@ fn sanitized_verify(verify: &PdfVerifyReport) -> serde_json::Value {
         "sha256": digest_or_redacted(&verify.sha256),
         "byte_length": verify.byte_length,
         "document_integrity": machine_or_redacted(verify.document_integrity),
-        "network_mode": "offline",
+        "network_mode": if verify.online { "online" } else { "offline" },
         "endpoints": endpoints,
         "signatures": signatures,
     })
