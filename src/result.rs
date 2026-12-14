@@ -139,7 +139,11 @@ pub enum ResultData {
     DoctorRun(Box<DoctorRun>),
     CertInspection(Box<CertInspection>),
     CertExportPreview(Box<ExportPreview>, bool),
-
+    CertExport {
+        fingerprint: Box<str>,
+        output: Box<str>,
+        byte_length: usize,
+    },
     FormInspection(Box<FormInspection>, String),
     FormPreview(Box<FormPreview>),
     IdentityList(Vec<IdentityEntry>),
@@ -375,6 +379,20 @@ limit_bytes={limit_bytes}"
                     display_or_redacted(&preview.output, MAX_DISPLAY_CHARS),
                     preview.destination_absent,
                     plan_written,
+                )
+                .expect("writing to a string");
+            }
+            ResultData::CertExport {
+                fingerprint,
+                output: destination,
+                byte_length,
+            } => {
+                write!(
+                    output,
+                    "\nfingerprint={}\noutput={}\nbyte_length={}\npublic_only=true",
+                    machine_or_redacted(fingerprint.as_ref()),
+                    display_or_redacted(destination, MAX_DISPLAY_CHARS),
+                    byte_length,
                 )
                 .expect("writing to a string");
             }
@@ -642,6 +660,17 @@ mapping.{number}.eligibility={}",
                 })
             )
             .expect("preview serialization"),
+            ResultData::CertExport {
+                fingerprint,
+                output,
+                byte_length,
+            } => serde_json::to_string(&serde_json::json!({
+                "fingerprint": fingerprint,
+                "output": output,
+                "byte_length": byte_length,
+                "public_only": true,
+            }))
+            .expect("export serialization"),
             ResultData::CertInspection(inspection) => {
                 serde_json::to_string(inspection).expect("inspection serialization")
             }

@@ -513,6 +513,28 @@ pub fn export_preview_fixture(
     })
 }
 
+/// Revalidate an export plan against current reality and produce the
+/// public certificate bytes for writing. Every binding must still
+/// hold: fixture content unchanged, certificate resolvable exactly
+/// once, destination still absent. Any drift rejects before write.
+pub fn export_revalidate(
+    fixture_path: &Path,
+    fixture_sha256: &str,
+    fingerprint: &str,
+    output: &Path,
+) -> Result<Vec<u8>, ExportError> {
+    if output.exists() {
+        return Err(ExportError::DestinationExists);
+    }
+    let fixture_bytes = std::fs::read(fixture_path).map_err(|_| ExportError::Discovery(TokenError::ReadFailed))?;
+    if sha256_hex(&fixture_bytes) != fixture_sha256 {
+        return Err(ExportError::InvalidCriteria);
+    }
+    let discovery = discover_fixture_with_der(fixture_path).map_err(ExportError::Discovery)?;
+    let (der, _) = resolve_certificate_der(&discovery, fingerprint)?;
+    Ok(der)
+}
+
 pub fn select_fixture(
     path: &Path,
     certificate_sha256: &str,
