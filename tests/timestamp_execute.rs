@@ -23,6 +23,13 @@ fn input_file(content: &[u8]) -> std::path::PathBuf {
     path
 }
 
+
+fn digest_of(text: &str) -> String {
+    signet::plan::CanonicalPlan::validate_text(text, None)
+        .expect("test plans validate")
+        .1
+}
+
 fn plan_text(input: &std::path::Path, authorized: &[String], endpoint: &str) -> String {
     let out = std::env::temp_dir()
         .join(format!("signet-tsexec-out-{}.tsr", std::process::id()))
@@ -46,7 +53,8 @@ fn unbound_authorization_refuses_before_network() {
     // No authorization fingerprints at mint time → the plan carries
     // the unbound certificate-binding marker.
     let text = plan_text(&input, &[], "https://tsa.example.com/sign");
-    let error = execute_plan(&text, 1_000_000_000).unwrap_err();
+    let digest = digest_of(&text);
+    let error = execute_plan(&text, Some(&digest), 1_000_000_000).unwrap_err();
     assert_eq!(
         error,
         ExecuteError::AuthorizationUnbound,
@@ -62,7 +70,8 @@ fn expired_plan_refuses() {
     let fingerprint = "cc".repeat(32);
     let text = plan_text(&input, &[fingerprint], "https://tsa.example.com/sign");
     // Plan expiry is 2_000_000_000; executing after it refuses.
-    let error = execute_plan(&text, 2_000_000_001).unwrap_err();
+    let digest = digest_of(&text);
+    let error = execute_plan(&text, Some(&digest), 2_000_000_001).unwrap_err();
     assert_eq!(error, ExecuteError::PlanExpired);
     std::fs::remove_file(&input).ok();
 }
@@ -75,7 +84,8 @@ fn drifted_input_refuses_before_network() {
     // Mutate the input AFTER the plan was minted — the exact
     // substitution attack the hash binding exists to defeat.
     std::fs::write(&input, b"mutated content").unwrap();
-    let error = execute_plan(&text, 1_000_000_000).unwrap_err();
+    let digest = digest_of(&text);
+    let error = execute_plan(&text, Some(&digest), 1_000_000_000).unwrap_err();
     assert_eq!(
         error,
         ExecuteError::InputMismatch,
@@ -90,7 +100,8 @@ fn missing_input_refuses() {
     let fingerprint = "ee".repeat(32);
     let text = plan_text(&input, &[fingerprint], "https://tsa.example.com/sign");
     std::fs::remove_file(&input).unwrap();
-    let error = execute_plan(&text, 1_000_000_000).unwrap_err();
+    let digest = digest_of(&text);
+    let error = execute_plan(&text, Some(&digest), 1_000_000_000).unwrap_err();
     assert_eq!(error, ExecuteError::InputUnreadable);
 }
 
@@ -105,7 +116,7 @@ fn wrong_operation_plan_refuses() {
         "\"operation\":\"timestamp\"",
         "\"operation\":\"pdf-sign\"",
     );
-    let error = execute_plan(&wrong, 1_000_000_000).unwrap_err();
+    let error = execute_plan(&wrong, None, 1_000_000_000).unwrap_err();
     assert_eq!(error, ExecuteError::PlanInvalid);
     std::fs::remove_file(&input).ok();
 }

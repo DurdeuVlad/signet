@@ -32,6 +32,22 @@ pub enum ExecuteError {
     OutputUnwritable,
     /// Entropy generation failed — never fall back to predictable nonces.
     PlatformUnavailable,
+    /// No authorization digest supplied — the execute path never
+    /// treats the plan file itself as proof of inspection.
+    AuthorizationMissing,
+    /// Supplied digest does not match the canonical plan — the human
+    /// authorized something else, or nothing at all.
+    AuthorizationMismatch,
+    /// The human declined at the confirmation prompt — cancellation
+    /// is a first-class outcome, never an error to paper over.
+    Declined,
+    /// The approval token is forged, stale, consumed or bound to
+    /// different parameters — surfaced without distinction because
+    /// the registry deliberately reveals nothing about which failed.
+    ApprovalInvalid,
+    /// The approval registry itself is unreachable — authorization
+    /// unavailable, never a silent bypass.
+    RegistryUnavailable,
 }
 
 impl ExecuteError {
@@ -49,6 +65,11 @@ impl ExecuteError {
             Self::OutputCollision => "output-collision",
             Self::OutputUnwritable => "output-unwritable",
             Self::PlatformUnavailable => "platform-unavailable",
+            Self::AuthorizationMissing => "authorization-missing",
+            Self::AuthorizationMismatch => "authorization-mismatch",
+            Self::Declined => "declined-by-user",
+            Self::ApprovalInvalid => "approval-invalid",
+            Self::RegistryUnavailable => "authorization-unavailable",
         }
     }
 }
@@ -68,16 +89,32 @@ fn parameter<'a>(plan: &'a CanonicalPlan, name: &str) -> Option<&'a str> {
         .map(|p| p.value.as_str())
 }
 
-/// Execute a canonical timestamp plan. `now_epoch` is injected so
-/// expiry logic is testable; transport is the production WinHTTP
-/// implementation.
-pub fn execute_plan(plan_text: &str, now_epoch: i64) -> Result<TimestampReceipt, ExecuteError> {
+/// Execute a canonical timestamp plan. `authorization` is the
+/// caller-supplied plan digest proving the user inspected and
+/// authorizes exactly this plan — independent of the plan file
+/// itself, because a file cannot prove anyone read it. `now_epoch`
+/// is injected so expiry logic is testable; transport is the
+/// production WinHTTP implementation.
+pub fn execute_plan(
+    plan_text: &str,
+    authorization: Option<&str>,
+    now_epoch: i64,
+) -> Result<TimestampReceipt, ExecuteError> {
     let (canonical, plan_digest) =
         CanonicalPlan::validate_text(plan_text, None).map_err(|_| ExecuteError::PlanInvalid)?;
     let plan: CanonicalPlan =
         serde_json::from_str(&canonical).map_err(|_| ExecuteError::PlanInvalid)?;
     if plan.operation != "timestamp" {
         return Err(ExecuteError::PlanInvalid);
+    }
+    // Missing or mismatching authorization refuses before any other
+    // property of the operation — the authority question precedes
+    // expiry, binding, input and everything network-shaped. Operation
+    // validity precedes it because a plan for another operation is not
+    // a timestamp plan at all (sign-execute ordering precedent).
+    let authorization = authorization.ok_or(ExecuteError::AuthorizationMissing)?;
+    if authorization != plan_digest {
+        return Err(ExecuteError::AuthorizationMismatch);
     }
     if now_epoch >= plan.expires_at_epoch as i64 {
         return Err(ExecuteError::PlanExpired);
@@ -163,4 +200,91 @@ pub fn execute_plan(plan_text: &str, now_epoch: i64) -> Result<TimestampReceipt,
         output_identity: plan.output_identity,
         plan_sha256: plan_digest,
     })
+}
+/// The operation label binding approvals to exactly this ceremony —
+/// an approval minted for any other operation can never execute a
+/// timestamp.
+pub const DELEGATED_OPERATION: &str = "timestamp-execute";
+
+fn plan_digest_of(plan_text: &str) -> Result<(CanonicalPlan, String), ExecuteError> {
+    let (canonical, digest) =
+        CanonicalPlan::validate_text(plan_text, None).map_err(|_| ExecuteError::PlanInvalid)?;
+    let plan: CanonicalPlan =
+        serde_json::from_str(&canonical).map_err(|_| ExecuteError::PlanInvalid)?;
+    if plan.operation != "timestamp" {
+        return Err(ExecuteError::PlanInvalid);
+    }
+    Ok((plan, digest))
+}
+
+/// The human side of delegated execution: validate the plan, display
+/// exactly what the agent will do — endpoint, input binding, output,
+/// expiry — and only after exact-phrase confirmation mint a single-use
+/// approval binding this plan's digest. Nothing network-shaped happens
+/// here; minting is authorization, never execution.
+pub fn approve_delegated<F>(
+    plan_text: &str,
+    registry_directory: &std::path::Path,
+    now_epoch: i64,
+    prompt: &mut F,
+) -> Result<String, ExecuteError>
+where
+    F: FnMut(&str) -> Result<String, ExecuteError>,
+{
+    let (plan, digest) = plan_digest_of(plan_text)?;
+    if now_epoch >= plan.expires_at_epoch as i64 {
+        return Err(ExecuteError::PlanExpired);
+    }
+    let endpoint = parameter(&plan, "tsa-endpoint").unwrap_or("(none)");
+    let mut review = String::from(
+        "Signet delegated timestamp approval.
+An agent will execute this exact timestamp after you approve.
+",
+    );
+    use std::fmt::Write;
+    write!(
+        review,
+        "TSA endpoint: {}
+Input SHA-256: {}
+Output: {}
+Plan expires epoch: {}
+Plan digest: {}
+Type exactly 'timestamp' to authorize, anything else cancels: ",
+        endpoint, plan.input_sha256, plan.output_identity, plan.expires_at_epoch, digest
+    )
+    .expect("writing to a string");
+    let answer = prompt(&review)?;
+    if answer.trim() != "timestamp" {
+        return Err(ExecuteError::Declined);
+    }
+    crate::approvals::mint(
+        registry_directory,
+        DELEGATED_OPERATION,
+        &digest,
+        now_epoch,
+    )
+    .map_err(|_| ExecuteError::RegistryUnavailable)
+}
+
+/// The agent side: consume the single-use approval bound to exactly
+/// this plan's digest, then execute through the same service the CLI
+/// uses. Consumption is atomic with verification — one approval
+/// delegates exactly once; forged, stale, replayed or misbound tokens
+/// all refuse before any network object exists.
+pub fn execute_delegated(
+    plan_text: &str,
+    approval_token: &str,
+    registry_directory: &std::path::Path,
+    now_epoch: i64,
+) -> Result<TimestampReceipt, ExecuteError> {
+    let (_plan, digest) = plan_digest_of(plan_text)?;
+    crate::approvals::consume(
+        registry_directory,
+        approval_token,
+        DELEGATED_OPERATION,
+        &digest,
+        now_epoch,
+    )
+    .map_err(|_| ExecuteError::ApprovalInvalid)?;
+    execute_plan(plan_text, Some(&digest), now_epoch)
 }

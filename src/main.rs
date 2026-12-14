@@ -131,6 +131,10 @@ enum Invocation {
     },
     TimestampExecute {
         plan: PathBuf,
+        authorize: Option<String>,
+    },
+    TimestampApprove {
+        plan: PathBuf,
     },
     DocumentPreview {
         path: PathBuf,
@@ -250,7 +254,10 @@ fn main() -> ExitCode {
                 tsa_endpoint,
                 authorized_tsas,
             } => timestamp_preview(path, output, profile, tsa_endpoint, authorized_tsas, json),
-            Invocation::TimestampExecute { plan } => timestamp_execute_verb(plan, json),
+            Invocation::TimestampExecute { plan, authorize } => {
+                timestamp_execute_verb(plan, authorize, json)
+            }
+            Invocation::TimestampApprove { plan } => timestamp_approve_verb(plan, json),
             Invocation::DocumentPreview {
                 path,
                 page,
@@ -576,6 +583,11 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("timestamp-execute"));
     }
+    if first == Some(OsStr::new("timestamp")) && subcommand == Some(OsStr::new("approve")) {
+        return parse_timestamp_approve(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("timestamp-approve"));
+    }
     let token_select =
         first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("select"));
     if token_select {
@@ -864,11 +876,31 @@ fn parse_crypto_encrypt(args: &[OsString], execute: bool) -> Option<Invocation> 
 
 
 fn parse_timestamp_execute(args: &[OsString]) -> Option<Invocation> {
-    // Exactly one input: the canonical plan file. There is no
-    // authorization flag — the plan itself IS the authorization,
-    // bound at mint time; nothing may be added at execution.
+    // The plan file plus the independent authorization digest — the
+    // human copies the digest the preview displayed into this
+    // invocation, proving inspection; the plan file alone can never
+    // prove anyone read it.
+    if args.len() == 4
+        && args[0].as_os_str() == OsStr::new("--plan")
+        && args[2].as_os_str() == OsStr::new("--authorize")
+    {
+        return Some(Invocation::TimestampExecute {
+            plan: PathBuf::from(&args[1]),
+            authorize: Some(args[3].to_string_lossy().into_owned()),
+        });
+    }
     if args.len() == 2 && args[0].as_os_str() == OsStr::new("--plan") {
         return Some(Invocation::TimestampExecute {
+            plan: PathBuf::from(&args[1]),
+            authorize: None,
+        });
+    }
+    None
+}
+
+fn parse_timestamp_approve(args: &[OsString]) -> Option<Invocation> {
+    if args.len() == 2 && args[0].as_os_str() == OsStr::new("--plan") {
+        return Some(Invocation::TimestampApprove {
             plan: PathBuf::from(&args[1]),
         });
     }
@@ -2186,7 +2218,7 @@ fn pdf_sign_preview(
     emit(result, json)
 }
 
-fn timestamp_execute_verb(plan: PathBuf, json: bool) -> ExitCode {
+fn timestamp_execute_verb(plan: PathBuf, authorize: Option<String>, json: bool) -> ExitCode {
     use signet::timestamp_execute::{ExecuteError, execute_plan};
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2197,7 +2229,7 @@ fn timestamp_execute_verb(plan: PathBuf, json: bool) -> ExitCode {
             "timestamp-execute",
             SemanticError::with_code(ErrorKind::InvalidInput, "plan-unreadable"),
         ),
-        Ok(text) => match execute_plan(&text, now) {
+        Ok(text) => match execute_plan(&text, authorize.as_deref(), now) {
             Ok(receipt) => ResultEnvelope::success(
                 "timestamp-execute",
                 ResultData::TimestampExecute(Box::new(receipt)),
@@ -2208,7 +2240,11 @@ fn timestamp_execute_verb(plan: PathBuf, json: bool) -> ExitCode {
                     ExecuteError::PlanUnreadable
                     | ExecuteError::PlanInvalid
                     | ExecuteError::PlanIncomplete => ErrorKind::InvalidInput,
-                    ExecuteError::AuthorizationUnbound => ErrorKind::MissingToken,
+                    ExecuteError::AuthorizationUnbound
+                    | ExecuteError::AuthorizationMissing
+                    | ExecuteError::AuthorizationMismatch
+                    | ExecuteError::ApprovalInvalid
+                    | ExecuteError::RegistryUnavailable => ErrorKind::MissingToken,
                     _ => ErrorKind::OperationBlocked,
                 };
                 ResultEnvelope::failure(
@@ -2219,6 +2255,59 @@ fn timestamp_execute_verb(plan: PathBuf, json: bool) -> ExitCode {
         },
     };
     emit(result, json)
+}
+
+fn timestamp_approve_verb(plan: PathBuf, json: bool) -> ExitCode {
+    use signet::timestamp_execute::approve_delegated;
+    use std::io::IsTerminal;
+    let fail = |reason: &'static str| {
+        emit(
+            ResultEnvelope::failure(
+                "timestamp-approve",
+                SemanticError::with_code(ErrorKind::OperationalFailure, reason),
+            ),
+            json,
+        )
+    };
+    // Minting is a human act: piped invocation — how an agent would
+    // call it — is authorization-unavailable before reading anything.
+    if !std::io::stdin().is_terminal() {
+        return fail("authorization-unavailable");
+    }
+    let plan_text = match std::fs::read_to_string(&plan) {
+        Ok(text) => text,
+        Err(_) => return fail("plan-unreadable"),
+    };
+    let registry = match signet::identity::catalog_dir() {
+        Ok(directory) => directory,
+        Err(_) => return fail("authorization-unavailable"),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let mut prompt = |text: &str| -> Result<String, signet::timestamp_execute::ExecuteError> {
+        eprintln!("{text}");
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|_| signet::timestamp_execute::ExecuteError::RegistryUnavailable)?;
+        Ok(answer.trim_end().to_string())
+    };
+    match approve_delegated(&plan_text, &registry, now, &mut prompt) {
+        Ok(token) => emit(
+            ResultEnvelope::success(
+                "timestamp-approve",
+                ResultData::CryptoApprove {
+                    token: token.into(),
+                    expires_epoch: now + signet::approvals::APPROVAL_TTL_SECONDS,
+                },
+                &[],
+            ),
+            json,
+        ),
+        Err(error) => fail(error.reason()),
+    }
 }
 
 fn timestamp_preview(
