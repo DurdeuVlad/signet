@@ -314,6 +314,35 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
         },
         {
+            "name": "crypto_encrypt_preview",
+            "title": "Preview encryption for recipient certificates",
+            "description": "Analyze an input file and recipient certificate DER files offline: per-recipient encryption capability, validity and duplicate detection plus the honest algorithm proposal. Performs nothing: no writes, no network, no token or key access. Arguments: path (absolute input path), recipients (array of absolute certificate DER paths, 1-16). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "recipients"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "recipients": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "maxLength": 1024}}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "crypto_decrypt_preview",
+            "title": "Inspect an encrypted envelope structure",
+            "description": "Inspect a CMS envelope offline: recipient count and structural shape. Plaintext is never obtained and key availability is never probed — preview performs no token, key, network or write access. Arguments: path (absolute envelope path). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
             "name": "identity_list",
             "title": "List identity catalog hints",
             "description": "Return the local identity catalog entries — names and identifiers exactly as the CLI identity-list envelope reports them, with the same permanent caveat: catalog entries are HINTS, never authorization or possession evidence. Offline, read-only, no token access. Entries carry no secret material by design.",
@@ -379,10 +408,83 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     if matches!(name, "identity_list" | "identity_token_preview") {
         return call_identity_tool(name, params, id);
     }
+    if matches!(name, "crypto_encrypt_preview" | "crypto_decrypt_preview") {
+        return call_crypto_preview_tool(name, params, id);
+    }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Crypto preview tools: same service machinery as the CLI verbs —
+/// preview performs nothing: no writes, no network, no key or token
+/// access. Every path passes scope enforcement before any filesystem
+/// touch; inputs are size-bounded exactly as the CLI bounds them.
+fn call_crypto_preview_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(path)) if !path.is_empty() && path.len() <= 1024 => path.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+    };
+    let input = match std::fs::read(&path) {
+        Ok(bytes) if bytes.len() <= 64 * 1024 * 1024 => bytes,
+        _ => return fail("input-read-failed"),
+    };
+    if name == "crypto_decrypt_preview" {
+        if arguments.keys().any(|k| k != "path") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        return match crate::encrypt_preview::preview_envelope(&input) {
+            Ok(preview) => {
+                let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+                success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+            }
+            Err(error) => fail(error.reason()),
+        };
+    }
+    // crypto_encrypt_preview: strict recipients array, every element an
+    // in-scope absolute path, each certificate size-bounded.
+    let recipients = match arguments.get("recipients") {
+        Some(Value::Array(items)) if !items.is_empty() && items.len() <= 16 => items,
+        _ => return invalid_params(id, "missing-or-invalid-recipients"),
+    };
+    if arguments.keys().any(|k| k != "path" && k != "recipients") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let mut ders = Vec::new();
+    for item in recipients {
+        let Some(cert_path) = item.as_str().filter(|s| !s.is_empty() && s.len() <= 1024) else {
+            return invalid_params(id, "missing-or-invalid-recipient-path");
+        };
+        if !scope_permits(std::path::Path::new(cert_path)) {
+            return invalid_params(id, "path-out-of-scope");
+        }
+        match std::fs::read(cert_path) {
+            Ok(der) if !der.is_empty() && der.len() <= 16 * 1024 => ders.push(der),
+            _ => return fail("recipient-read-failed"),
+        }
+    }
+    let captured = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match crate::encrypt_preview::preview_encrypt(&input, &ders, captured) {
+        Ok(preview) => {
+            let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+            success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+        }
+        Err(error) => fail(error.reason()),
+    }
 }
 
 /// Identity tools: same semantics as the CLI envelope — catalog entries
