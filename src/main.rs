@@ -11,16 +11,16 @@ use signet::{
         BatchPreviewError, MAX_BATCH_MANIFEST_BYTES, preview_manifest as preview_batch_manifest,
     },
     diagnostics::{self, DEFAULT_CHECKS, LocalCheck, MAX_NETWORK_TARGETS, NetworkTarget},
+    envelopes::{PDF_PARSE_WARNINGS, boundary_error, pdf_error},
     file_hash::{HashError, MAX_INPUT_BYTES, hash_path as hash_file_path},
     identity::{self, CatalogError},
     identity_ui,
-    local_boundary::{BoundaryError, ErrorClass, open_read_only},
-    pdf_parse::{PdfParseError, inspect_path as inspect_pdf_file, parse_path as parse_pdf_file},
+    local_boundary::open_read_only,
+    pdf_parse::parse_path as parse_pdf_file,
     pdf_preview::{DocumentPreviewError, preview_document},
     pdf_sign::{PdfSignPreviewError, parse_page, preview_plan as preview_pdf_sign_plan},
-    pdf_verify::verify_path as verify_pdf_integrity,
     plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
-    result::{ErrorKind, PdfInspectData, ResultData, ResultEnvelope, SemanticError, Status},
+    result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
     token::{self, TokenError},
 };
 
@@ -54,18 +54,12 @@ const DOCTOR_WARNINGS: &[&str] = &[
     "output-writability-test-requires-explicit-request",
     "diagnostic-preview-not-signing-or-trust-evidence",
 ];
-const PDF_PARSE_WARNINGS: &[&str] = &[
-    "physical-locality-and-os-network-unverified",
-    "pdf-structure-only-not-validation",
-    "signature-validation-and-trust-not-performed",
-];
 const DOCUMENT_PREVIEW_WARNINGS: &[&str] = &[
     "physical-locality-and-os-network-unverified",
     "pdf-structure-only-not-validation",
     "signature-validation-and-trust-not-performed",
     "preview-not-a-signature-or-authorization",
 ];
-const PDF_VERIFY_WARNINGS: &[&str] = &["integrity-not-authorization-or-legal-validity"];
 
 enum Invocation {
     Help,
@@ -634,47 +628,7 @@ fn parse_pdf_path(path: PathBuf, json: bool) -> ExitCode {
 }
 
 fn inspect_pdf_path(path: PathBuf, json: bool) -> ExitCode {
-    let result = match inspect_pdf_file(&path) {
-        Err(error) => ResultEnvelope::failure("pdf-inspect", pdf_error(error)),
-        Ok(inspection) => {
-            let (pdf_state, signature_state, signature_fields, error) = match inspection.parse {
-                Ok(report) => (
-                    "parseable",
-                    report.signature_state,
-                    Some(report.signature_fields),
-                    None,
-                ),
-                Err(error) => (
-                    match &error {
-                        PdfParseError::Encrypted => "encrypted",
-                        PdfParseError::Malformed => "malformed",
-                        _ => "unsupported",
-                    },
-                    "not-established",
-                    None,
-                    Some(pdf_error(error)),
-                ),
-            };
-            let data = ResultData::PdfInspect(Box::new(PdfInspectData {
-                sha256: inspection.sha256,
-                byte_length: inspection.byte_length,
-                limit_bytes: MAX_INPUT_BYTES,
-                pdf_state,
-                signature_state,
-                signature_fields,
-            }));
-            match error {
-                Some(error) => ResultEnvelope::failure_with_data(
-                    "pdf-inspect",
-                    data,
-                    PDF_PARSE_WARNINGS,
-                    error,
-                ),
-                None => ResultEnvelope::success("pdf-inspect", data, PDF_PARSE_WARNINGS),
-            }
-        }
-    };
-    emit(result, json)
+    emit(signet::envelopes::pdf_inspect_envelope(&path), json)
 }
 
 fn verify_pdf_path(
@@ -700,57 +654,10 @@ fn verify_pdf_path(
         .filter_map(|path| std::fs::read(path).ok())
         .filter(|bytes| bytes.first() == Some(&0x30) && bytes.len() > 8)
         .collect();
-    let deny_all = |_: &std::net::SocketAddr| false;
-    let limits = signet::netfetch::FetchLimits::default();
-    let fetcher = |url: &str| signet::netfetch::fetch_http(url, &deny_all, &limits);
-    let result = match if online {
-        signet::pdf_verify::verify_path_with_fetcher(&path, &anchors, &crls, &ocsps, Some(&fetcher))
-    } else {
-        verify_pdf_integrity(&path, &anchors, &crls, &ocsps)
-    } {
-        Err(error) => ResultEnvelope::failure("pdf-verify-integrity", pdf_error(error)),
-        Ok(report) => {
-            let integrity = report.document_integrity;
-            let data = ResultData::PdfVerify(Box::new(report));
-            if integrity == "valid" {
-                ResultEnvelope::success("pdf-verify-integrity", data, PDF_VERIFY_WARNINGS)
-            } else {
-                let error = if integrity == "indeterminate" {
-                    SemanticError::new(
-                        ErrorKind::IndeterminateTrust,
-                        "pdf-integrity-indeterminate",
-                        "PDF signature integrity is indeterminate.",
-                    )
-                } else {
-                    SemanticError::canonical(ErrorKind::InvalidSignature)
-                };
-                ResultEnvelope::failure_with_data(
-                    "pdf-verify-integrity",
-                    data,
-                    PDF_VERIFY_WARNINGS,
-                    error,
-                )
-            }
-        }
-    };
-    emit(result, json)
-}
-
-fn pdf_error(error: PdfParseError) -> SemanticError {
-    use PdfParseError::*;
-    let (kind, message) = match error {
-        Open(error) => return boundary_error(error),
-        Encrypted => (
-            ErrorKind::OperationBlocked,
-            "Encrypted PDFs are unsupported; no document content is returned.",
-        ),
-        InputTooLarge | DecodeLimitExceeded | ParserLimitExceeded | Unsupported | Malformed => (
-            ErrorKind::InvalidInput,
-            "PDF input is invalid or unsupported.",
-        ),
-        _ => (ErrorKind::IoFailure, "PDF input reading failed."),
-    };
-    SemanticError::new(kind, error.reason(), message)
+    emit(
+        signet::envelopes::pdf_verify_envelope(&path, &anchors, &crls, &ocsps, online),
+        json,
+    )
 }
 
 fn hash_error(error: HashError) -> SemanticError {
@@ -809,15 +716,6 @@ fn catalog_error(error: CatalogError) -> SemanticError {
         ),
     };
     SemanticError::new(kind, error.code(), message)
-}
-
-fn boundary_error(error: BoundaryError) -> SemanticError {
-    let (kind, message) = match error.class {
-        ErrorClass::Invalid => (ErrorKind::InvalidInput, "Invalid input path."),
-        ErrorClass::Blocked => (ErrorKind::OperationBlocked, "Path blocked."),
-        ErrorClass::Unsupported => (ErrorKind::OperationalFailure, "Inspection unsupported."),
-    };
-    SemanticError::new(kind, error.reason, message)
 }
 
 fn emit(result: ResultEnvelope, json: bool) -> ExitCode {

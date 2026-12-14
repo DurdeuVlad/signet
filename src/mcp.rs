@@ -221,7 +221,7 @@ fn dispatch(method: &str, params: &Map<String, Value>, id: &Value) -> Value {
     }
     match method {
         "server/discover" => success_response(id, discover_result(), true),
-        "tools/list" => success_response(id, json!({"tools": [tool_definition()]}), true),
+        "tools/list" => success_response(id, json!({"tools": tool_definitions()}), true),
         "resources/list" => success_response(id, resource_list(), true),
         "resources/read" => read_resource(params, id),
         "tools/call" => call_tool(params, id),
@@ -237,14 +237,48 @@ fn discover_result() -> Value {
     })
 }
 
-fn tool_definition() -> Value {
-    json!({
-        "name": TOOL_NAME,
-        "title": "Describe Signet contracts",
-        "description": "Return static compiled-in discovery metadata. Strictly accepts an empty object; output is a plain-text summary of implemented methods, CLI-only operations, side effects, and limitations. The call is offline, read-only, within the 1 MiB transport message limit, and performs no token, network, credential, document-content, or filesystem access.",
-        "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false},
-        "annotations": {"readOnlyHint": true, "openWorldHint": false}
-    })
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": TOOL_NAME,
+            "title": "Describe Signet contracts",
+            "description": "Return static compiled-in discovery metadata. Strictly accepts an empty object; output is a plain-text summary of implemented methods, CLI-only operations, side effects, and limitations. The call is offline, read-only, within the 1 MiB transport message limit, and performs no token, network, credential, document-content, or filesystem access.",
+            "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "pdf_verify_inspect",
+            "title": "Inspect a PDF without cryptographic validation",
+            "description": "Read one byte snapshot of a local PDF and report unauthenticated metadata: SHA-256, byte length, parse state, signature-field names, filled state, declared subfilter and signing-time metadata. No certificate-chain or revocation conclusion; no network, token or write access. Arguments: path (string, absolute local path) — no other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "pdf_verify_run",
+            "title": "Verify PDF signatures offline or with opt-in online retrieval",
+            "description": "Verify every filled PDF signature under the signet-pdf-current-v1 policy and return the same envelope as the CLI: per-signature integrity, coverage, later modifications, certificate path and revocation verdicts plus discovered endpoint disclosures. Offline by default with zero network activity; online:true opt-ins to bounded CRL retrieval that never uploads the document. Arguments: path (string, absolute local path); optional online (boolean), trust_anchors, crls, ocsps (arrays of absolute local evidence file paths). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "online": {"type": "boolean"},
+                    "trust_anchors": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 1024}},
+                    "crls": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 1024}},
+                    "ocsps": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 1024}}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        }
+    ])
 }
 
 fn resource_list() -> Value {
@@ -275,20 +309,112 @@ fn read_resource(params: &Map<String, Value>, id: &Value) -> Value {
 }
 
 fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
-    if params.get("name").and_then(Value::as_str) != Some(TOOL_NAME) {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
         return invalid_params(id, "unknown-or-invalid-tool");
-    }
-    let valid_arguments = match params.get("arguments") {
-        None => true,
-        Some(Value::Object(arguments)) => arguments.is_empty(),
-        _ => false,
     };
-    if !valid_arguments {
-        return invalid_params(id, "invalid-tool-arguments");
+    if name == TOOL_NAME {
+        let valid_arguments = match params.get("arguments") {
+            None => true,
+            Some(Value::Object(arguments)) => arguments.is_empty(),
+            _ => false,
+        };
+        if !valid_arguments {
+            return invalid_params(id, "invalid-tool-arguments");
+        }
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": SUMMARY}], "isError": false}),
+            false,
+        );
     }
+    if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
+        return call_verify_tool(name, params, id);
+    }
+    invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Execute pdf_verify_inspect/pdf_verify_run through the same envelope
+/// builders the CLI uses, so semantic results match exactly. Argument shapes
+/// are strict: additional properties, non-string paths, oversized inputs and
+/// out-of-scope values are rejected before any filesystem access.
+fn call_verify_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(path)) if !path.is_empty() && path.len() <= 1024 => path,
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    let envelope = if name == "pdf_verify_inspect" {
+        if arguments.keys().any(|key| key != "path") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        crate::envelopes::pdf_inspect_envelope(std::path::Path::new(path))
+    } else {
+        let mut online = false;
+        let mut anchors = Vec::new();
+        let mut crls = Vec::new();
+        let mut ocsps = Vec::new();
+        for (key, value) in arguments {
+            match key.as_str() {
+                "path" => {}
+                "online" => match value {
+                    Value::Bool(flag) => online = *flag,
+                    _ => return invalid_params(id, "invalid-online-flag"),
+                },
+                "trust_anchors" | "crls" | "ocsps" => {
+                    let Some(paths) = value.as_array() else {
+                        return invalid_params(id, "invalid-evidence-array");
+                    };
+                    if paths.len() > 32 {
+                        return invalid_params(id, "evidence-array-too-large");
+                    }
+                    for entry in paths {
+                        let Some(text) = entry
+                            .as_str()
+                            .filter(|text| !text.is_empty() && text.len() <= 1024)
+                        else {
+                            return invalid_params(id, "invalid-evidence-path");
+                        };
+                        let bytes = match std::fs::read(text) {
+                            Ok(bytes) => bytes,
+                            Err(_) => return invalid_params(id, "evidence-unreadable"),
+                        };
+                        if key == "trust_anchors" {
+                            let Some(decoded) = crate::certchain::decode_anchor(&bytes) else {
+                                return invalid_params(id, "evidence-anchor-undecodable");
+                            };
+                            anchors.push(decoded);
+                        } else if bytes.first() == Some(&0x30) && bytes.len() > 8 {
+                            if key == "crls" {
+                                crls.push(bytes)
+                            } else {
+                                ocsps.push(bytes)
+                            }
+                        } else {
+                            return invalid_params(id, "evidence-malformed");
+                        }
+                    }
+                }
+                _ => return invalid_params(id, "unexpected-argument"),
+            }
+        }
+        crate::envelopes::pdf_verify_envelope(
+            std::path::Path::new(path),
+            &anchors,
+            &crls,
+            &ocsps,
+            online,
+        )
+    };
+    // The envelope JSON is the exact CLI semantic result; operational
+    // outcomes including invalid/indeterminate are results, not tool errors.
     success_response(
         id,
-        json!({"content": [{"type": "text", "text": SUMMARY}], "isError": false}),
+        json!({
+            "content": [{"type": "text", "text": envelope.render_json()}],
+            "isError": false,
+        }),
         false,
     )
 }
