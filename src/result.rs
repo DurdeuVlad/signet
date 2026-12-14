@@ -162,6 +162,7 @@ pub enum ResultData {
     DocumentSignPreview(Box<DocumentSignPreview>),
     DocumentPreview(Box<DocumentPreview>),
     TimestampPreview(Box<TimestampPreview>),
+    TimestampExecute(Box<crate::timestamp_execute::TimestampReceipt>),
     PdfParse {
         byte_length: u64,
         limit_bytes: u64,
@@ -354,6 +355,15 @@ digest={}",
 data={}",
                 serde_json::to_string(&sanitized_timestamp_preview(preview))
                     .expect("timestamp preview serialization")
+            )
+            .expect("writing to a string"),
+            ResultData::TimestampExecute(receipt) => write!(
+                output,
+                "
+token_sha256={}
+signer_sha256={}
+plan_sha256={}",
+                receipt.token_sha256, receipt.signer_sha256, receipt.plan_sha256
             )
             .expect("writing to a string"),
             ResultData::DocumentPreview(preview) => write_document_preview(&mut output, preview),
@@ -721,6 +731,8 @@ mapping.{number}.eligibility={}",
                 serde_json::to_string(&sanitized_timestamp_preview(preview))
                     .expect("timestamp preview serialization")
             }
+            ResultData::TimestampExecute(receipt) => serde_json::to_string(&**receipt)
+                .expect("timestamp receipt serialization"),
             ResultData::DocumentPreview(preview) => {
                 serde_json::to_string(&sanitized_document_preview(preview))
                     .expect("document preview serialization")
