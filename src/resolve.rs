@@ -9,6 +9,16 @@
 //! identity-bound request can never silently become a standalone one —
 //! the standalone shape does not exist in this surface at all.
 
+// Accepted platform limits, documented honestly:
+// - Indistinguishable clones within a single reader cannot be detected.
+// - Revision comparison detects mutation through this software but not
+//   byte-level vault-file replay (restoring a backup preserves the
+//   revision counter). Filesystem protection of the vault directory is
+//   the boundary for that attack, not this module.
+// - The safe composition is `resolve_under_guard`: bare `resolve` against
+//   a vault loaded outside the critical section has a mutation window
+//   between load and guard acquisition and exists only for testing.
+
 use crate::vault::{self, Vault};
 use std::path::Path;
 
@@ -129,6 +139,26 @@ pub fn resolve(
         }
         _ => Err(ResolveFailure::AmbiguousSelector),
     }
+}
+
+/// The one safe composition — acquire the guard, load the vault inside
+/// the critical section, then resolve. Resolution against a vault loaded
+/// before guard acquisition has a mutation window between the read and
+/// the lock; this helper closes that window structurally by construction.
+/// The returned guard must live across the token invocation itself.
+pub fn resolve_under_guard(
+    directory: &Path,
+    binding: &ApprovedBinding,
+    observable: &[ObservedToken],
+) -> Result<(Resolution, TokenCallGuard), ResolveFailure> {
+    let guard = TokenCallGuard::acquire(directory).map_err(|_| {
+        // A writer holds the lock: mutation may be in flight, so no
+        // resolution against possibly-mid-write state is permitted.
+        ResolveFailure::VaultMutatedSinceApproval
+    })?;
+    let vault = vault::load(directory).map_err(|_| ResolveFailure::VaultMutatedSinceApproval)?;
+    let resolution = resolve(&vault, binding, observable)?;
+    Ok((resolution, guard))
 }
 
 /// Cross-process mutation guard for the token call itself (ID19): the

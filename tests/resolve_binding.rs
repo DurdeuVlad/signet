@@ -131,6 +131,28 @@ fn id19_mutation_invalidates_and_guard_blocks_writers() {
     // in the resolution API at all: resolution is a pure one-shot decision.
 }
 
+/// The structural composition: guard acquisition, vault load and
+/// resolution happen inside one critical section, so no mutation window
+/// exists between validation and the token call the guard protects.
+#[test]
+fn id19_resolve_under_guard_closes_the_mutation_window() {
+    use signet::resolve::resolve_under_guard;
+    let dir = directory("id19-guard");
+    let (vault, binding) = approved_fixture(&dir);
+    drop(vault);
+
+    let (resolution, guard) = resolve_under_guard(&dir, &binding, &present())
+        .expect("approved binding resolves under the guard");
+    assert_eq!(resolution.token_id, binding.token_id);
+    // While the guard lives, no writer can mutate — the resolution and the
+    // upcoming token call observe one consistent vault state.
+    assert!(
+        TokenCallGuard::acquire(&dir).is_err(),
+        "the composition's guard excludes writers"
+    );
+    drop(guard);
+}
+
 /// ID20 — duplicated observable selectors reject closed; identity-bound
 /// requests cannot become standalone because no standalone shape exists.
 #[test]
