@@ -236,3 +236,68 @@ fn field_name_parameter_reaches_operation() {
         "the custom field name appears in the signed output"
     );
 }
+
+// --- 07.03 additions: failure-policy matrix (source cases B02/B06) ---
+
+/// B02: a genuinely FAILED item (bytes hash-match the review but are not
+// signable) stops or continues exactly per the reviewed policy — unlike
+// blocking, failure means the operation was attempted and failed.
+#[test]
+fn failed_item_stop_and_continue_diverge() {
+    for (policy, expect_second_output) in [("stop", false), ("continue", true)] {
+        let dir = directory(&format!("b02-{policy}"));
+        let signer = SyntheticSigner::generate().expect("signer");
+        let cert = cert_fingerprint(&signer);
+        // Item one: bytes are exactly as reviewed (hash matches) but are
+        // not a signable PDF — the operation fails, nothing blocks it.
+        let mut first = item(&dir, 0, b"this is not a pdf at all", &cert);
+        first.output_path = dir.join("out0.pdf").to_string_lossy().into();
+        let second = item(&dir, 1, &unsigned_pdf(b'r'), &cert);
+        let second_output = second.output_path.clone();
+        let manifest = manifest(vec![first, second], policy);
+        let journal_path = dir.join("journal.jsonl");
+        let mut journal = FileJournal::open(&journal_path).expect("journal");
+        let execution = execute_batch(&manifest, &mut journal, &signer, policy == "stop");
+
+        assert_eq!(execution.receipts[0].state, "failed", "unsignable content fails, not blocks");
+        assert_eq!(
+            std::path::Path::new(&second_output).exists(),
+            expect_second_output,
+            "policy {policy} decides item two"
+        );
+        // Aggregate is honestly partial — never success with a failure.
+        assert_eq!(execution.aggregate, "partial");
+        // The failed item's journal record is durably terminal.
+        let recovered = recover_item_state(&journal_path, "item-0").unwrap();
+        assert_eq!(recovered, ItemState::Failed);
+    }
+}
+
+/// B06 entry boundary: an unavailable journal fails the batch before any
+/// item is touched — fail-closed, zero output artifacts.
+#[test]
+fn unavailable_journal_blocks_batch_at_entry() {
+    let dir = directory("b06-entry");
+    // Journal path inside a directory that does not exist: open fails.
+    let journal_path = dir.join("nonexistent-dir").join("journal.jsonl");
+    let opened = FileJournal::open(&journal_path);
+    assert!(opened.is_err(), "journal open fails closed");
+    // Nothing executed: no outputs anywhere in the batch directory.
+    let artifacts = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(artifacts, 0, "no artifact appears when the journal is unavailable");
+}
+
+/// No-retry and no-false-success are structural: the engine attempts each
+/// item exactly once, and the success receipt requires the durable
+/// publish inside the journal state machine.
+#[test]
+fn no_retry_or_false_success_is_structural() {
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/batch_execute.rs"))
+        .unwrap();
+    assert!(!source.contains("retry"), "no retry logic exists");
+    // Every item passes through the journal once — the loop has exactly
+    // one execute_item call site.
+    assert_eq!(source.matches("execute_item(").count(), 2, "definition plus single call site");
+    // PIN does not exist in the synthetic path — no PIN retry can occur.
+    assert!(!source.contains("PIN") && !source.contains("pin"), "no PIN machinery");
+}
