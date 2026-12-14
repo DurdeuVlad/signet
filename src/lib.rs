@@ -15,6 +15,7 @@ pub mod output_safety;
 pub mod pdf_parse;
 pub mod pdf_preview;
 pub mod pdf_sign;
+pub mod pdf_signwrite;
 pub mod pdf_verify;
 pub mod plan;
 pub mod publish;
