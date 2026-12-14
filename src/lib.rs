@@ -1,3 +1,4 @@
+pub mod audit_log;
 pub mod audit_config;
 pub mod auth;
 pub mod batch_journal;
