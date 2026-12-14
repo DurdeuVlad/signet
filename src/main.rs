@@ -54,6 +54,12 @@ const DOCTOR_WARNINGS: &[&str] = &[
     "output-writability-test-requires-explicit-request",
     "diagnostic-preview-not-signing-or-trust-evidence",
 ];
+const TIMESTAMP_PREVIEW_WARNINGS: &[&str] = &[
+    "preview-not-a-signature-or-authorization",
+    "offline-no-tsa-or-token-contacted",
+    "profile-conformance-not-independently-verified",
+    "entitlement-pricing-and-qualification-unknown",
+];
 const DOCUMENT_PREVIEW_WARNINGS: &[&str] = &[
     "physical-locality-and-os-network-unverified",
     "pdf-structure-only-not-validation",
@@ -88,6 +94,12 @@ enum Invocation {
         plan: PathBuf,
         authorize: Option<String>,
         fixture: Option<PathBuf>,
+    },
+    TimestampPreview {
+        path: PathBuf,
+        output: Option<String>,
+        profile: String,
+        tsa_endpoint: String,
     },
     DocumentPreview {
         path: PathBuf,
@@ -140,6 +152,12 @@ fn main() -> ExitCode {
                 authorize,
                 fixture,
             } => pdf_sign_execute(plan, authorize, fixture, json),
+            Invocation::TimestampPreview {
+                path,
+                output,
+                profile,
+                tsa_endpoint,
+            } => timestamp_preview(path, output, profile, tsa_endpoint, json),
             Invocation::DocumentPreview {
                 path,
                 page,
@@ -335,6 +353,11 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("pdf-sign-execute"));
     }
+    if first == Some(OsStr::new("timestamp")) && subcommand == Some(OsStr::new("preview")) {
+        return parse_timestamp_preview(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("timestamp-preview"));
+    }
     let token_select =
         first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("select"));
     if token_select {
@@ -454,6 +477,45 @@ fn parse_pdf_sign_execute(args: &[OsString]) -> Option<Invocation> {
         plan: PathBuf::from(plan?),
         authorize,
         fixture,
+    })
+}
+
+fn parse_timestamp_preview(args: &[OsString]) -> Option<Invocation> {
+    // INPUT --profile P --tsa URL [--output O] — flag pairs in any order,
+    // each at most once; profile and tsa are mandatory.
+    if args.is_empty() || args.len() % 2 == 0 {
+        return None;
+    }
+    let input = args.first()?;
+    if input.to_string_lossy().starts_with('-') {
+        return None;
+    }
+    let mut output = None;
+    let mut profile = None;
+    let mut tsa = None;
+    let mut index = 1;
+    while index < args.len() {
+        if index + 1 >= args.len() {
+            return None;
+        }
+        let flag = args[index].to_str()?;
+        let value = args[index + 1].to_str()?;
+        if value.starts_with('-') {
+            return None;
+        }
+        match flag {
+            "--output" if output.is_none() => output = Some(value.to_string()),
+            "--profile" if profile.is_none() => profile = Some(value.to_string()),
+            "--tsa" if tsa.is_none() => tsa = Some(value.to_string()),
+            _ => return None,
+        }
+        index += 2;
+    }
+    Some(Invocation::TimestampPreview {
+        path: PathBuf::from(input.as_os_str()),
+        output,
+        profile: profile?,
+        tsa_endpoint: tsa?,
     })
 }
 
@@ -848,6 +910,37 @@ fn pdf_sign_preview(
             PDF_SIGN_PREVIEW_WARNINGS,
         ),
         Err(error) => ResultEnvelope::failure("pdf-sign-preview", sign_preview_error(error)),
+    };
+    emit(result, json)
+}
+
+fn timestamp_preview(
+    path: PathBuf,
+    output: Option<String>,
+    profile: String,
+    tsa_endpoint: String,
+    json: bool,
+) -> ExitCode {
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as u32 + 900)
+        .unwrap_or(0);
+    let result = match signet::timestamp_preview::preview_timestamp(
+        &path,
+        output.as_deref(),
+        &profile,
+        &tsa_endpoint,
+        expires,
+    ) {
+        Ok((preview, _plan)) => ResultEnvelope::success(
+            "timestamp-preview",
+            ResultData::TimestampPreview(Box::new(preview)),
+            TIMESTAMP_PREVIEW_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure(
+            "timestamp-preview",
+            SemanticError::new(ErrorKind::InvalidInput, error.reason(), "Timestamp preview input is invalid."),
+        )
     };
     emit(result, json)
 }
