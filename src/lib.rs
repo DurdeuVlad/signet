@@ -1,3 +1,4 @@
+pub mod diag_report;
 pub mod provider_diag;
 pub mod auth;
 pub mod batch_journal;
