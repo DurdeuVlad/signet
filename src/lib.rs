@@ -1,3 +1,4 @@
+pub mod net_diag;
 pub mod diag_report;
 pub mod provider_diag;
 pub mod auth;
