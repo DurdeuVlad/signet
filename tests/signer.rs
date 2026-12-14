@@ -4,7 +4,9 @@
 //! terminal outcomes with no retry, and no private-material export
 //! surface (K02/K06).
 
-use signet::signer::{FakeSignerPort, Mechanism, RealSignerPort, SignOutcome, SignerPort, sign_challenge};
+use signet::signer::{
+    FakeSignerPort, Mechanism, RealSignerPort, SignOutcome, SignerPort, sign_challenge,
+};
 
 fn digest(seed: u8) -> [u8; 32] {
     [seed; 32]
@@ -48,12 +50,16 @@ fn digestinfo_wrapping_applied_exactly_once() {
     );
     assert!(matches!(outcome, SignOutcome::Success(_)));
     let input = &port.inputs[0];
-    // 19-byte DigestInfo prefix + 32-byte digest, exactly once.
+    // The full RFC 8017 SHA-256 DigestInfo prefix — every byte asserted,
+    // including the OID — followed by the digest, exactly once.
+    const PREFIX: [u8; 19] = [
+        0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+        0x05, 0x00, 0x04, 0x20,
+    ];
+    let mut expected = PREFIX.to_vec();
+    expected.extend_from_slice(&digest(3));
+    assert_eq!(input, &expected, "exact input bytes, no deviation");
     assert_eq!(input.len(), 51);
-    assert_eq!(&input[..2], &[0x30, 0x31]);
-    assert_eq!(&input[19..], &digest(3));
-    // The prefix appears exactly once — no double wrapping.
-    assert_eq!(input.iter().filter(|&&b| b == 0x31).count(), 1);
 }
 
 /// A mechanism outside the token's reported capabilities never reaches

@@ -9,7 +9,6 @@
 //! hardware evidence. The engine is parameterized over a SignerPort so
 //! the discipline is testable against synthetic fakes.
 
-use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 /// Exact allowed mechanisms — the closed set a token may be asked to
@@ -89,42 +88,24 @@ pub trait SignerPort {
     fn signed_key_id(&self) -> Option<String>;
 }
 
-fn token_locks() -> &'static Mutex<BTreeMap<String, usize>> {
-    static LOCKS: OnceLock<Mutex<BTreeMap<String, usize>>> = OnceLock::new();
-    LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()))
+fn signing_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// RAII serialization guard: signing operations for one token are
-/// strictly serialized process-wide. Concurrent use blocks rather than
-/// interleaving; handles never persist beyond the operation.
+/// RAII serialization guard: signing operations are strictly serialized
+/// process-wide. A global mutex rather than per-token locks — the CLI
+/// performs one operation per process invocation, so per-token
+/// parallelism is a non-goal and global serialization is the simplest
+/// correct form of the required discipline.
 struct TokenUseGuard {
-    token_key: String,
+    _held: std::sync::MutexGuard<'static, ()>,
 }
 
 impl TokenUseGuard {
-    fn acquire(token_key: &str) -> Self {
-        // The lock table itself is mutex-guarded; the per-token slot is
-        // marked held for the operation's lifetime. This is a cooperative
-        // in-process discipline, matching the single-process CLI model.
-        let mut table = token_locks().lock().expect("token lock table poisoned");
-        let count = table.entry(token_key.to_string()).or_insert(0);
-        *count += 1;
-        Self {
-            token_key: token_key.to_string(),
-        }
-    }
-}
-
-impl Drop for TokenUseGuard {
-    fn drop(&mut self) {
-        if let Ok(mut table) = token_locks().lock()
-            && let Some(count) = table.get_mut(&self.token_key)
-        {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                table.remove(&self.token_key);
-            }
-        }
+    fn acquire(_token_key: &str) -> Self {
+        let _held = signing_lock().lock().expect("signing lock poisoned");
+        Self { _held }
     }
 }
 
