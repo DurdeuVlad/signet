@@ -119,6 +119,8 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "signet_describe_contracts",
             "pdf_verify_inspect",
             "pdf_verify_run",
+            "form_inspect",
+            "form_preview",
             "doctor_preview",
             "doctor_run",
             "document_preview",
