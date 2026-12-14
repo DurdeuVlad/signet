@@ -10,7 +10,7 @@
 
 use std::ptr;
 use windows_sys::Win32::Security::Cryptography::{
-    CMSG_CERT_COUNT_PARAM, CMSG_CERT_PARAM, CMSG_CONTENT_PARAM, CMSG_SIGNER_COUNT_PARAM,
+    CMSG_CERT_COUNT_PARAM, CMSG_CONTENT_PARAM, CMSG_SIGNER_COUNT_PARAM,
     CMSG_TYPE_PARAM, CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate,
     PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
 };
