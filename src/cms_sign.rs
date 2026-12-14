@@ -232,17 +232,6 @@ impl SyntheticSigner {
         })
     }
 
-    /// DER bytes of the signer's certificate — batch certificate
-    /// binding compares exactly these bytes' digest against the manifest.
-    pub fn certificate_der(&self) -> Vec<u8> {
-        use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
-        let context = self.certificate.0 as *const CERT_CONTEXT;
-        let info = unsafe { &*context };
-        unsafe {
-            std::slice::from_raw_parts(info.pbCertEncoded, info.cbCertEncoded as usize).to_vec()
-        }
-    }
-
     /// Produce a detached PKCS#7/CMS SignedData over the given content
     /// buffers with SHA-256. The content is never embedded — exactly the
     /// adbe.pkcs7.detached form PDF signing requires and the verifier's
