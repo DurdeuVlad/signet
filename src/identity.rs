@@ -234,12 +234,6 @@ fn publish_file(file: &File, target: &Path) -> Result<(), CatalogError> {
     Ok(())
 }
 
-fn prepare_directory(directory: &Path) -> Result<(), CatalogError> {
-    validate_catalog_path(directory)?;
-    std::fs::create_dir_all(directory).map_err(|_| CatalogError::Io)?;
-    validate_catalog_path(directory)
-}
-
 fn validate_catalog_path(directory: &Path) -> Result<(), CatalogError> {
     match open_read_only(&catalog_file(directory)) {
         Ok(_) => Ok(()),
@@ -249,8 +243,14 @@ fn validate_catalog_path(directory: &Path) -> Result<(), CatalogError> {
 }
 
 fn lock_for_write(directory: &Path) -> Result<File, CatalogError> {
-    prepare_directory(directory)?;
-    open_lock(directory, true)?.ok_or(CatalogError::OperationFailed)
+    // Directory creation is idempotent and safe before locking; catalog
+    // path validation is NOT — it must happen inside the critical
+    // section, otherwise it can collide with another writer's in-flight
+    // publish and surface a spurious sharing-violation as Unavailable.
+    std::fs::create_dir_all(directory).map_err(|_| CatalogError::Io)?;
+    let lock = open_lock(directory, true)?.ok_or(CatalogError::OperationFailed)?;
+    validate_catalog_path(directory)?;
+    Ok(lock)
 }
 
 fn open_lock(directory: &Path, create: bool) -> Result<Option<File>, CatalogError> {
