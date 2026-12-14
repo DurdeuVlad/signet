@@ -54,6 +54,22 @@ pub fn execute_batch(
     on_error_stop: bool,
 ) -> BatchExecution {
     let signer_cert_sha256 = sha256_hex(&signer.certificate_der());
+    execute_batch_binding(manifest, journal, signer, on_error_stop, &signer_cert_sha256)
+}
+
+/// Execute with an explicit certificate-binding digest — the fixture-
+/// backed execution path: the manifest binding is checked against the
+/// SELECTED certificate's stable digest while the signer performs only
+/// the mechanics (sign-execute house pattern). Passing the signer's
+/// own digest reproduces [`execute_batch`] exactly.
+pub fn execute_batch_binding(
+    manifest: &BatchManifest,
+    journal: &mut FileJournal,
+    signer: &SyntheticSigner,
+    on_error_stop: bool,
+    expected_certificate_sha256: &str,
+) -> BatchExecution {
+    let signer_cert_sha256 = expected_certificate_sha256.to_string();
     let mut receipts = Vec::new();
     let mut halted = false;
     for item in &manifest.items {
@@ -197,4 +213,121 @@ fn summarize(receipts: Vec<ItemReceipt>) -> BatchExecution {
         "partial".into()
     };
     execution
+}
+
+// ===== Execute-path ceremony (issue #59 slice 1) =====
+// Same authorization discipline as every execute surface: the human
+// supplies the manifest digest independently because a file cannot
+// prove anyone read it. Validation, authorization and live revalidation
+// all precede item one; per-item drift blocking does the rest.
+
+use crate::batch_preview::preview_manifest;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BatchExecuteError {
+    PlanUnreadable,
+    ManifestInvalid,
+    /// No authorization digest supplied — the manifest file itself
+    /// is never proof of inspection.
+    AuthorizationMissing,
+    /// Supplied digest is not the canonical manifest digest — the
+    /// human authorized something else, or nothing at all.
+    AuthorizationMismatch,
+    /// Live re-validation at execute time disagrees with the review-
+    /// time state — drifted inputs, colliding outputs, schema problems
+    /// surface here undifferentiated because the engine's per-item
+    /// blocking is the granular layer.
+    LiveValidationFailed,
+    /// The journal's durable path cannot be opened — crash-safety is
+    /// mandatory, never best-effort.
+    JournalUnavailable,
+    /// The synthetic signer cannot be constructed in this environment.
+    SigningUnavailable,
+    /// The manifest's certificate binding does not resolve unambiguously
+    /// in the fixture — or the manifest binds multiple certificates,
+    /// which this execution surface honestly does not support.
+    CertificateUnresolved,
+}
+
+impl BatchExecuteError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::PlanUnreadable => "plan-unreadable",
+            Self::ManifestInvalid => "batch-manifest-invalid",
+            Self::AuthorizationMissing => "authorization-missing",
+            Self::AuthorizationMismatch => "authorization-mismatch",
+            Self::LiveValidationFailed => "batch-live-validation-failed",
+            Self::JournalUnavailable => "batch-journal-unavailable",
+            Self::SigningUnavailable => "batch-signing-unavailable",
+            Self::CertificateUnresolved => "certificate-unresolved",
+        }
+    }
+}
+
+/// The manifest digest the human copies out of `batch preview` output
+/// — canonical serialization, exactly the preview's own computation,
+/// so the digest means the same thing on both sides of the ceremony.
+pub fn manifest_digest(text: &str) -> Result<String, BatchExecuteError> {
+    let manifest: BatchManifest =
+        serde_json::from_str(text).map_err(|_| BatchExecuteError::ManifestInvalid)?;
+    let canonical = serde_json::to_string(&manifest).map_err(|_| BatchExecuteError::ManifestInvalid)?;
+    Ok(format!("{:x}", sha2::Sha256::digest(canonical.as_bytes())))
+}
+
+/// Execute a reviewed manifest. `authorization` is the caller-supplied
+/// digest proving inspection. `fixture` is mandatory for exactly the
+/// sign-execute reason: synthetic execution is fixture-backed or it
+/// does not happen — ephemeral signing is the mechanism, never the
+/// identity, so the certificate binding resolves through the fixture.
+pub fn execute_manifest_plan(
+    manifest_text: &str,
+    authorization: Option<&str>,
+    journal_path: &Path,
+    fixture: &Path,
+) -> Result<BatchExecution, BatchExecuteError> {
+    let digest = manifest_digest(manifest_text)?;
+    let authorization = authorization.ok_or(BatchExecuteError::AuthorizationMissing)?;
+    if authorization != digest {
+        return Err(BatchExecuteError::AuthorizationMismatch);
+    }
+    // Re-validate against LIVE state — execute-time truth, not review-time.
+    let preview = preview_manifest(manifest_text).map_err(|_| BatchExecuteError::LiveValidationFailed)?;
+    let _ = &preview;
+    let manifest: BatchManifest =
+        serde_json::from_str(manifest_text).map_err(|_| BatchExecuteError::ManifestInvalid)?;
+    // Single-certificate manifests only: multi-certificate execution
+    // needs per-item signer resolution the engine does not carry —
+    // honestly refused, never approximated.
+    let mut distinct = std::collections::HashSet::new();
+    for item in &manifest.items {
+        distinct.insert(item.certificate_sha256.clone());
+    }
+    if distinct.len() != 1 {
+        return Err(BatchExecuteError::CertificateUnresolved);
+    }
+    let certificate = distinct.into_iter().next().expect("one distinct");
+    // The certificate the manifest binds must resolve unambiguously in
+    // the fixture — this IS the drift check in fixture-backed mode: a
+    // substituted fixture fails resolution before any signing.
+    crate::token::select_fixture(fixture, &certificate, None)
+        .map_err(|_| BatchExecuteError::CertificateUnresolved)?;
+    let mut journal = FileJournal::open(journal_path).map_err(|_| BatchExecuteError::JournalUnavailable)?;
+    let signer = SyntheticSigner::generate().map_err(|_| BatchExecuteError::SigningUnavailable)?;
+    let on_error_stop = manifest.on_error == "stop";
+    Ok(execute_batch_binding(
+        &manifest,
+        &mut journal,
+        &signer,
+        on_error_stop,
+        &certificate,
+    ))
+}
+
+/// The journal path convention: beside the plan file, deterministic,
+/// so crash recovery knows exactly where to look without invention.
+pub fn journal_path_for(plan_path: &std::path::Path) -> PathBuf {
+    let mut journal = plan_path.as_os_str().to_owned();
+    journal.push(".journal");
+    PathBuf::from(journal)
 }

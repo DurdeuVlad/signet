@@ -109,7 +109,12 @@ enum Invocation {
         store_pfx: Option<PathBuf>,
         pfx_password: Option<String>,
     },
-    BatchPreview,
+    BatchPreview,    BatchExecute {
+        plan: PathBuf,
+        authorize: Option<String>,
+        fixture: Option<PathBuf>,
+    },
+
     PdfSignPreview {
         path: PathBuf,
         output: String,
@@ -212,6 +217,11 @@ fn main() -> ExitCode {
             } => token_select(fixture, certificate, token, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
+            Invocation::BatchExecute {
+                plan,
+                authorize,
+                fixture,
+            } => batch_execute_verb(plan, authorize, fixture, json),
             Invocation::CryptoEncryptPreview { input, recipients } => {
                 crypto_encrypt_preview(input, recipients, json)
             }
@@ -492,6 +502,11 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     }
     if positional.len() == 2 && batch_preview_command {
         return Ok((Invocation::BatchPreview, json));
+    }
+    if batch && subcommand == Some(OsStr::new("execute")) {
+        return parse_batch_execute(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("batch-execute"));
     }
     if crypto_encrypt_preview || crypto_encrypt_execute || crypto_encrypt_approve {
         let operation = if crypto_encrypt_execute {
@@ -874,6 +889,43 @@ fn parse_crypto_encrypt(args: &[OsString], execute: bool) -> Option<Invocation> 
     }
 }
 
+
+fn parse_batch_execute(args: &[OsString]) -> Option<Invocation> {
+    // The manifest file plus the independent authorization digest —
+    // the human copies the digest batch preview displayed, proving
+    // inspection. No digest, no execution: a file cannot prove anyone
+    // read it.
+    // Flag pairs in any order: --plan required, --authorize and
+    // --fixture each at most once. The fixture is mandatory at the
+    // service layer — synthetic execution is fixture-backed or it does
+    // not happen, exactly the sign-execute discipline.
+    if args.is_empty() || args.len() % 2 != 0 {
+        return None;
+    }
+    let mut plan = None;
+    let mut authorize = None;
+    let mut fixture = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].to_str()?;
+        let value = args[index + 1].to_str()?;
+        if value.starts_with('-') {
+            return None;
+        }
+        match flag {
+            "--plan" if plan.is_none() => plan = Some(PathBuf::from(value)),
+            "--authorize" if authorize.is_none() => authorize = Some(value.to_string()),
+            "--fixture" if fixture.is_none() => fixture = Some(PathBuf::from(value)),
+            _ => return None,
+        }
+        index += 2;
+    }
+    Some(Invocation::BatchExecute {
+        plan: plan?,
+        authorize,
+        fixture,
+    })
+}
 
 fn parse_timestamp_execute(args: &[OsString]) -> Option<Invocation> {
     // The plan file plus the independent authorization digest — the
@@ -2041,6 +2093,57 @@ fn validate_plan(expected: Option<String>, json: bool) -> ExitCode {
             ),
             Err(error) => ResultEnvelope::failure("plan-validate", plan_error(error)),
         },
+    };
+    emit(result, json)
+}
+
+fn batch_execute_verb(
+    plan: PathBuf,
+    authorize: Option<String>,
+    fixture: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
+    use signet::batch_execute::{BatchExecuteError, execute_manifest_plan, journal_path_for};
+    // Exactly the sign-execute discipline: without a fixture there is
+    // no certificate resolution path and execution fails closed.
+    let Some(fixture) = fixture else {
+        return emit(
+            ResultEnvelope::failure(
+                "batch-execute",
+                SemanticError::with_code(ErrorKind::MissingToken, "certificate-unresolved"),
+            ),
+            json,
+        );
+    };
+    let result = match std::fs::read_to_string(&plan) {
+        Err(_) => ResultEnvelope::failure(
+            "batch-execute",
+            SemanticError::with_code(ErrorKind::InvalidInput, "plan-unreadable"),
+        ),
+        Ok(text) => {
+            let journal = journal_path_for(&plan);
+            match execute_manifest_plan(&text, authorize.as_deref(), &journal, &fixture) {
+                Ok(execution) => ResultEnvelope::success(
+                    "batch-execute",
+                    ResultData::BatchExecute(Box::new(execution)),
+                    &[],
+                ),
+                Err(error) => {
+                    let kind = match error {
+                        BatchExecuteError::PlanUnreadable
+                        | BatchExecuteError::ManifestInvalid => ErrorKind::InvalidInput,
+                        BatchExecuteError::AuthorizationMissing
+                        | BatchExecuteError::AuthorizationMismatch
+                        | BatchExecuteError::CertificateUnresolved => ErrorKind::MissingToken,
+                        _ => ErrorKind::OperationBlocked,
+                    };
+                    ResultEnvelope::failure(
+                        "batch-execute",
+                        SemanticError::new(kind, error.reason(), "Batch execution failed."),
+                    )
+                }
+            }
+        }
     };
     emit(result, json)
 }

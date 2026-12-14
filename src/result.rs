@@ -158,6 +158,7 @@ pub enum ResultData {
         digest: Box<str>,
     },
     BatchPreview(Box<BatchPreview>),
+    BatchExecute(Box<crate::batch_execute::BatchExecution>),
     PdfSignPreview(Box<PdfSignPreview>),
     DocumentSignPreview(Box<DocumentSignPreview>),
     DocumentPreview(Box<DocumentPreview>),
@@ -364,6 +365,21 @@ token_sha256={}
 signer_sha256={}
 plan_sha256={}",
                 receipt.token_sha256, receipt.signer_sha256, receipt.plan_sha256
+            )
+            .expect("writing to a string"),
+            ResultData::BatchExecute(execution) => write!(
+                output,
+                "
+aggregate={}
+succeeded={}
+blocked={}
+failed={}
+unknown={}",
+                execution.aggregate,
+                execution.succeeded,
+                execution.blocked,
+                execution.failed,
+                execution.unknown
             )
             .expect("writing to a string"),
             ResultData::DocumentPreview(preview) => write_document_preview(&mut output, preview),
@@ -733,6 +749,8 @@ mapping.{number}.eligibility={}",
             }
             ResultData::TimestampExecute(receipt) => serde_json::to_string(&**receipt)
                 .expect("timestamp receipt serialization"),
+            ResultData::BatchExecute(execution) => serde_json::to_string(&**execution)
+                .expect("batch execution serialization"),
             ResultData::DocumentPreview(preview) => {
                 serde_json::to_string(&sanitized_document_preview(preview))
                     .expect("document preview serialization")
