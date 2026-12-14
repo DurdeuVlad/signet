@@ -83,6 +83,10 @@ pub fn verify_path_with_fetcher(
     // skipped; parse-rejected endpoints are never attempted.
     let mut outcomes: Vec<(String, &'static str)> = Vec::new();
     let mut fetched: Vec<Vec<u8>> = Vec::new();
+    // Fetch budget: attacker-controlled certificates can embed many unique
+    // URLs; cap attempts so verification stays time- and traffic-bounded.
+    let mut attempts = 0u32;
+    const MAX_FETCH_ATTEMPTS: u32 = 8;
     if let Some(fetch) = fetcher {
         let mut seen_urls = std::collections::HashSet::new();
         for field in parsed.signature_fields.iter().filter(|field| field.filled) {
@@ -113,7 +117,10 @@ pub fn verify_path_with_fetcher(
                         "skipped-url-rejected"
                     } else if discovered.endpoint.as_ref().is_some_and(|e| e.tls) {
                         "skipped-https-unsupported"
+                    } else if attempts >= MAX_FETCH_ATTEMPTS {
+                        "skipped-fetch-budget-exhausted"
                     } else {
+                        attempts += 1;
                         match fetch(&discovered.url) {
                             Ok(bytes) => {
                                 fetched.push(bytes);

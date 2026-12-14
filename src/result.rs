@@ -609,7 +609,10 @@ fn sanitized_verify(verify: &PdfVerifyReport) -> serde_json::Value {
                 "url": display_or_redacted(&endpoint.url, MAX_DISPLAY_CHARS),
                 "policy": machine_or_redacted(endpoint.policy),
                 "trust": "untrusted",
-                "contacted": endpoint.retrieval.is_some(),
+                // Honest contact semantics: true only when evidence bytes
+                // were actually retrieved; failures and skips stay false
+                // with detail carried by the retrieval outcome field.
+                "contacted": endpoint.retrieval == Some("fetched"),
                 "retrieval": endpoint.retrieval.map(machine_or_redacted),
             })
         })

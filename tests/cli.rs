@@ -1910,6 +1910,7 @@ fn pdf_verify_online_retrieval_fetches_crl_evidence_end_to_end() {
         .find(|e| e.url == "http://crl.example.com/ca.crl")
         .unwrap();
     assert_eq!(crl_endpoint.retrieval, Some("fetched"));
+    assert!(report.online);
     // The https-less ldap endpoint is never attempted; OCSP endpoints are
     // disclosure-only in this slice.
     let ldap = report
