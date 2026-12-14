@@ -145,8 +145,9 @@ pub fn validate_and_load(
     }
     // Encrypted, malformed or structurally unsupported input fails closed.
     let (_, document) = crate::pdf_parse::parse_bytes(&bytes).map_err(ExecuteError::Pdf)?;
-    // Certification (DocMDP) permissions prohibiting change fail closed.
-    if signing_prohibited(&document) {
+    // Certification (DocMDP) permissions or signature field locks
+    // prohibiting change fail closed.
+    if signing_prohibited(&document) || field_locks_prohibit(&document) {
         return Err(ExecuteError::DocumentLocked);
     }
     recheck_geometry(&plan, &document, input_digest.clone())?;
@@ -178,6 +179,76 @@ pub fn validate_and_load(
         },
         bytes,
     ))
+}
+
+/// Signature field locks (PDF 32000-1 §12.7.5.5): a `/Lock` dictionary in any
+/// signature field is analyzed against the one thing this build ever does —
+/// ADDING a new, previously nonexistent invisible signature field.
+///
+/// `/Action /All` locks every field, so addition is prohibited. `/Include`
+/// and `/Exclude` lock existing listed (or unlisted) fields; adding a new
+/// field modifies none of them, so those locks do not prohibit the operation.
+/// Anything present but unparseable is indeterminate and fails closed.
+fn field_locks_prohibit(document: &lopdf::Document) -> bool {
+    let dereferenced = |object: &lopdf::Object| {
+        document
+            .dereference(object)
+            .ok()
+            .map(|(_, inner)| inner.clone())
+    };
+    let Some(catalog) = document
+        .trailer
+        .get(b"Root")
+        .ok()
+        .and_then(&dereferenced)
+        .and_then(|object| object.as_dict().ok().cloned())
+    else {
+        return false;
+    };
+    let Some(acroform) = catalog
+        .get(b"AcroForm")
+        .ok()
+        .and_then(&dereferenced)
+        .and_then(|object| object.as_dict().ok().cloned())
+    else {
+        return false;
+    };
+    let Ok(fields) = acroform.get(b"Fields") else {
+        return false;
+    };
+    let Some(fields) = dereferenced(fields).and_then(|object| object.as_array().ok().cloned())
+    else {
+        return false;
+    };
+    for field in fields {
+        let Some(field) = dereferenced(&field).and_then(|object| object.as_dict().ok().cloned())
+        else {
+            continue;
+        };
+        let Ok(lock) = field.get(b"Lock") else {
+            continue;
+        };
+        // A lock dictionary is present: its action must be explicit and
+        // parseable — anything else is indeterminate and fails closed.
+        let prohibited = match dereferenced(lock).and_then(|object| object.as_dict().ok().cloned())
+        {
+            Some(lock) => match lock
+                .get(b"Action")
+                .ok()
+                .and_then(&dereferenced)
+                .and_then(|object| object.as_name().ok().map(|name| name.to_vec()))
+            {
+                Some(action) if action == b"All" => true,
+                Some(action) if action == b"Include" || action == b"Exclude" => false,
+                _ => true,
+            },
+            None => true,
+        };
+        if prohibited {
+            return true;
+        }
+    }
+    false
 }
 
 /// The plan's parameter shape must be exactly one a preview could emit —
