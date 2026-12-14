@@ -225,11 +225,16 @@ pub fn prepare_revision(
             &fresh_id,
         );
         let total = built.bytes.len() as u64;
+        // PDF byte-range convention: the unsigned gap is exactly the
+        // /Contents value including its angle brackets. hole_start is the
+        // first hex digit and hole_end the closing bracket position, so
+        // the ranges stop before the opening bracket and resume after
+        // the closing one.
         let final_range = [
             0u64,
-            built.hole_start as u64,
-            built.hole_end as u64,
-            total - built.hole_end as u64,
+            built.hole_start as u64 - 1,
+            built.hole_end as u64 + 1,
+            total - (built.hole_end as u64 + 1),
         ];
         if final_range == byte_range {
             return Ok(PreparedRevision {
