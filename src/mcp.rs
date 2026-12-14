@@ -314,6 +314,34 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
         },
         {
+            "name": "doctor_preview",
+            "title": "List proposed offline diagnostics without running them",
+            "description": "Exact CLI doctor-preview semantics: proposed checks with descriptions, data disclosure and side effects — nothing executes, no network, no token, no writes. Arguments: optional checks (comma-separated ids). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "checks": {"type": "string", "maxLength": 256}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "doctor_run",
+            "title": "Execute selected read-only offline diagnostic checks",
+            "description": "Exact CLI doctor-run semantics: executes only the selected read-only local checks with one UTC evaluation time, per-check status/reason/elapsed/next-step. Offline by construction — network opt-in is unimplemented and rejects as an unexpected argument; no token login, no writes, no repair. Arguments: optional checks (comma-separated ids). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "checks": {"type": "string", "maxLength": 256}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
             "name": "document_preview",
             "title": "Preview a PDF document page with optional raster artifact",
             "description": "Read-only metadata preview of one PDF page: digest, geometry, placement validation and honesty flags — the exact CLI document-preview semantics. When preview_out is supplied, additionally rasterizes the page with the unsigned-preview overlay and publishes atomically without overwrite (persistent_write reported true). No network, no token access, document content grants no authority. Arguments: path, page (1-based); optional rect, preview_out. No other properties accepted.",
@@ -400,10 +428,72 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     if name == "document_preview" {
         return call_document_preview_tool(params, id);
     }
+    if name == "doctor_preview" {
+        return call_doctor_preview_tool(params, id);
+    }
+    if name == "doctor_run" {
+        return call_doctor_run_tool(params, id);
+    }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Diagnostic tools: exact CLI semantics. Both are read-only — no
+/// approval ceremony applies because neither signing, writing, token
+/// use nor network access can occur: offline is structural in the run
+/// machinery, and preview executes nothing at all. There is no fix or
+/// repair tool and none may be invented.
+fn call_doctor_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let checks = match parse_doctor_checks(arguments, id) {
+        Ok(checks) => checks,
+        Err(response) => return response,
+    };
+    if arguments.keys().any(|k| k != "checks") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let preview = crate::diagnostics::preview(&checks, Vec::new());
+    let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+    success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+}
+
+fn call_doctor_run_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let checks = match parse_doctor_checks(arguments, id) {
+        Ok(checks) => checks,
+        Err(response) => return response,
+    };
+    if arguments.keys().any(|k| k != "checks") {
+        // Strictness matters most for "online": the network opt-in has
+        // no implementation, so it must reject as an unexpected
+        // argument rather than be silently ignored.
+        return invalid_params(id, "unexpected-argument");
+    }
+    let run = crate::diagnostics::run(&checks);
+    let text = serde_json::to_string(&run).unwrap_or_else(|_| "{}".into());
+    success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+}
+
+fn parse_doctor_checks(
+    arguments: &Map<String, Value>,
+    id: &Value,
+) -> Result<Vec<crate::diagnostics::LocalCheck>, Value> {
+    match arguments.get("checks") {
+        None => Ok(crate::diagnostics::DEFAULT_CHECKS.to_vec()),
+        Some(Value::String(list)) if !list.is_empty() && list.len() <= 256 => {
+            match crate::diagnostics::LocalCheck::parse_list(list) {
+                Some(checks) => Ok(checks),
+                None => Err(invalid_params(id, "unknown-check-name")),
+            }
+        }
+        Some(_) => Err(invalid_params(id, "missing-or-invalid-checks")),
+    }
 }
 
 /// Document preview through MCP: the exact CLI contract — metadata
