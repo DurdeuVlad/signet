@@ -110,7 +110,11 @@ pub fn verify_path_with_fetcher(
                     if discovered.kind != "crl" {
                         // OCSP network retrieval needs request construction
                         // (RFC 6960); disclosed but not attempted this slice.
-                        outcomes.push((discovered.kind, discovered.url, "skipped-ocsp-unsupported"));
+                        outcomes.push((
+                            discovered.kind,
+                            discovered.url,
+                            "skipped-ocsp-unsupported",
+                        ));
                         continue;
                     }
                     let outcome = if discovered.endpoint.is_none() {
