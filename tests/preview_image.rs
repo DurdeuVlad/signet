@@ -353,4 +353,138 @@ stream
     let rendered = signet::pdf_preview_image::render_preview_page(&bytes, 1, None, 1024)
         .expect("nonzero-origin page renders");
     assert_eq!(&rendered.png[..4], &[0x89, 0x50, 0x4e, 0x47]);
+    // The banner hugging the real top edge means content-bearing output:
+    // differential against the banner-only baseline at matching geometry.
+    let blank_rendered =
+        signet::pdf_preview_image::render_preview_page(&blank_romanian_pdf(), 1, None, 1024)
+            .expect("blank baseline renders");
+    assert!(
+        rendered.png.len() > blank_rendered.png.len() + 400,
+        "content must survive compositing on nonzero-origin pages: {} vs {}",
+        rendered.png.len(),
+        blank_rendered.png.len()
+    );
+}
+
+/// PVR05 completion: encrypted input is rejected before rasterization —
+/// enforced explicitly through IsPasswordProtected, evidenced here with a
+/// fixture whose /Encrypt dictionary marks the document encrypted.
+#[test]
+fn encrypted_input_fails_closed() {
+    let material = "36451bd39d753b7c1d10922c28e6665aa4f3353fb0348b536893e3b1db5c579bf73b4c4b93c1a967065460b1a6ccaaaa28bf4e5e4e758a4164004e56fffa0108";
+    let (owner, user) = material.split_at(64);
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_vec(),
+    ];
+    objects.push(
+        format!(
+            "<< /V 2 /R 3 /Length 128 /P 4294967292 /Filter /Standard /O <{owner}> /U <{user}> >>"
+        )
+        .into_bytes(),
+    );
+    let mut pdf = b"%PDF-1.3
+"
+    .to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj", index + 1).unwrap();
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(
+            b"
+endobj
+",
+        );
+    }
+    let xref = pdf.len();
+    write!(
+        pdf,
+        "xref
+0 {}
+0000000000 65535 f 
+",
+        objects.len() + 1
+    )
+    .unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer
+<< /Size {} /Root 1 0 R /Encrypt 4 0 R /ID [<6466636166353432373930333230366464313134343164306235626139363162><6466636166353432373930333230366464313134343164306235626139363162>] >>
+startxref
+{xref}
+%%EOF
+",
+        objects.len() + 1
+    )
+    .unwrap();
+    // Encrypted input must never reach rasterization — whichever layer
+    // rejects it, the outcome is a bounded failure with no image.
+    assert!(
+        signet::pdf_preview_image::render_preview_page(&pdf, 1, None, 512).is_err(),
+        "encrypted input must fail closed"
+    );
+}
+
+/// CLI-level end-to-end: the wiring itself — argument parsing, placement
+/// conversion, artifact reporting, no-overwrite publication — exercised
+/// through the real binary.
+#[test]
+fn cli_preview_out_end_to_end() {
+    let dir = directory("cli");
+    let input = dir.join("input.pdf");
+    std::fs::write(&input, romanian_pdf()).unwrap();
+    let artifact = dir.join("preview.png");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args([
+            "document",
+            "preview",
+            "--json",
+            input.to_str().unwrap(),
+            "--page",
+            "1",
+            "--preview-out",
+            artifact.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["status"], "success", "cli failed: {envelope}");
+    assert_eq!(
+        envelope["data"]["rendering"],
+        "rasterized-with-unsigned-overlay"
+    );
+    assert_eq!(envelope["data"]["persistent_write"], true);
+    assert!(artifact.exists(), "the artifact exists");
+    let png = std::fs::read(&artifact).unwrap();
+    assert_eq!(
+        &png[..4],
+        &[0x89, 0x50, 0x4e, 0x47],
+        "valid PNG at destination"
+    );
+    // Second invocation against the same destination is refused without
+    // overwrite — the CLI-level PVR07.
+    let second = std::process::Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args([
+            "document",
+            "preview",
+            "--json",
+            input.to_str().unwrap(),
+            "--page",
+            "1",
+            "--preview-out",
+            artifact.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(
+        envelope["status"], "blocked",
+        "collision must block: {envelope}"
+    );
+    assert_eq!(std::fs::read(&artifact).unwrap(), png, "never overwritten");
 }
