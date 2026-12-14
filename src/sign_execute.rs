@@ -158,13 +158,11 @@ pub fn validate_and_load(
         .iter()
         .find(|parameter| parameter.name == "field_name")
         .map(|parameter| parameter.value.as_str())
-    {
-        if existing_field_names(&document)
+        && existing_field_names(&document)
             .iter()
             .any(|existing| existing == name)
-        {
-            return Err(ExecuteError::DocumentLocked);
-        }
+    {
+        return Err(ExecuteError::DocumentLocked);
     }
     recheck_geometry(&plan, &document, input_digest.clone())?;
     // No overwrite: the destination must still be absent and boundary-valid.
