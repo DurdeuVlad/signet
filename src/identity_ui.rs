@@ -754,7 +754,11 @@ mod tests {
             .linked_tokens(&entry.id)[0]
             .clone();
         // Lowercase yes must not store a PIN.
-        run_script(&directory, &["", "p", "1", "yes", "", "q"]).unwrap();
+        // A non-empty PIN follows the lowercase yes: if the YES gate were
+        // removed or weakened, the flow would reach the PIN prompt and store
+        // it — failing the assertion below. An empty answer here could not
+        // distinguish rejection from an empty-PIN cancel.
+        run_script(&directory, &["", "p", "1", "yes", "1234", "q"]).unwrap();
         assert!(
             crate::vault::load(&directory)
                 .unwrap()

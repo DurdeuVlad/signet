@@ -46,6 +46,8 @@ fn two_identities_share_one_token_record() {
     assert_eq!(reloaded.linked_tokens("identity-a"), vec![token.clone()]);
     assert_eq!(reloaded.linked_tokens("identity-b"), vec![token.clone()]);
     assert_eq!(reloaded.token_users(&token).len(), 2);
+    // Exactly one record exists — sharing is proven, not coincidence.
+    assert_eq!(reloaded.token_ids().len(), 1);
     // One canonical record: replacing the PIN is visible for both users.
     assert_eq!(reloaded.pin_value(&token).as_deref(), Some("0000"));
 }
@@ -139,8 +141,13 @@ fn linked_token_deletion_requires_unlinking_first() {
     assert!(!vault.token_exists(&token));
 }
 
-/// ID16: one wrong PIN attempt at most — the port locks, no retry is
-/// possible, and the stored credential is byte-identical afterwards.
+/// ID16 fake-port discipline: one wrong PIN attempt at most, then
+/// permanent lockout; correct-first succeeds; real authentication is
+/// honestly unavailable. The port API itself is the structural protection:
+/// `login_once` receives only a PIN string and holds no vault reference,
+/// so no login outcome can mutate a stored credential through it. The
+/// wired login flow that enforces this discipline end-to-end is 08.04's
+/// deliverable and is evidenced there.
 #[test]
 fn wrong_pin_locks_after_one_attempt_without_credential_mutation() {
     let dir = dir_for("onentry");
@@ -157,7 +164,10 @@ fn wrong_pin_locks_after_one_attempt_without_credential_mutation() {
     // Even the correct PIN is now refused: locked means locked.
     assert_eq!(port.login_once("9999"), AuthOutcome::Locked);
     assert_eq!(port.attempts(), 1);
-    // The vault credential is exactly as before — failure never deletes.
+    // Structural separation: the port cannot reach the vault at all, so
+    // the credential is trivially unchanged. The end-to-end flow property
+    // (failure never deletes) is proven at the wired enforcement point in
+    // the 08.04 slice, not here.
     assert_eq!(vault::load(&dir).unwrap().pin_value(&token), before);
     // Correct first attempt succeeds.
     let mut fresh = FakeAuthPort::new("9999");
@@ -171,10 +181,13 @@ fn wrong_pin_locks_after_one_attempt_without_credential_mutation() {
 #[test]
 fn public_listing_discloses_no_token_or_pin_information() {
     let dir = dir_for("opaque");
+    // A genuinely listed identity with vault records attached — the
+    // listing must show only its name and opaque id.
+    let entry = signet::identity::create(&dir, "Personal").unwrap();
     let mut vault = vault::load(&dir).unwrap();
     let token = enroll_token(&mut vault, 1);
-    vault.link("identity-a", &token).unwrap();
-    vault.set_pin(&token, "0000").unwrap();
+    vault.link(&entry.id, &token).unwrap();
+    vault.set_pin(&token, "99999999").unwrap();
     vault.save().unwrap();
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_signet"))
@@ -182,11 +195,28 @@ fn public_listing_discloses_no_token_or_pin_information() {
         .env("SIGNET_TEST_CATALOG_DIR", &dir)
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
-    for forbidden in ["pin", "PIN", "token", "link", &token, "vault"] {
+    let both = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lowered = both.to_lowercase();
+    for forbidden in ["pin", "token", "link", "vault"] {
         assert!(
-            !text.contains(forbidden),
-            "public listing leaks {forbidden}: {text}"
+            !lowered.contains(forbidden),
+            "public output leaks {forbidden}-ish key: {both}"
+        );
+    }
+    // The actual secret values must not appear under any benign key name.
+    let selector = vault::load(&dir)
+        .unwrap()
+        .token_summary(&token)
+        .map(|(selector, _)| selector)
+        .unwrap();
+    for secret in ["99999999", &selector, &fp(1), &token] {
+        assert!(
+            !both.contains(secret),
+            "public output leaks secret value: {both}"
         );
     }
 }
