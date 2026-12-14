@@ -1,3 +1,4 @@
+pub mod cred_migrate;
 pub mod install_recovery;
 pub mod launcher;
 pub mod staging;
