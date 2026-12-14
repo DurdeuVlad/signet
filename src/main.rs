@@ -127,6 +127,7 @@ enum Invocation {
         output: Option<String>,
         profile: String,
         tsa_endpoint: String,
+        authorized_tsas: Vec<String>,
     },
     DocumentPreview {
         path: PathBuf,
@@ -244,7 +245,8 @@ fn main() -> ExitCode {
                 output,
                 profile,
                 tsa_endpoint,
-            } => timestamp_preview(path, output, profile, tsa_endpoint, json),
+                authorized_tsas,
+            } => timestamp_preview(path, output, profile, tsa_endpoint, authorized_tsas, json),
             Invocation::DocumentPreview {
                 path,
                 page,
@@ -865,6 +867,7 @@ fn parse_timestamp_preview(args: &[OsString]) -> Option<Invocation> {
     let mut output = None;
     let mut profile = None;
     let mut tsa = None;
+    let mut authorized_tsas = Vec::new();
     let mut index = 1;
     while index < args.len() {
         if index + 1 >= args.len() {
@@ -879,6 +882,9 @@ fn parse_timestamp_preview(args: &[OsString]) -> Option<Invocation> {
             "--output" if output.is_none() => output = Some(value.to_string()),
             "--profile" if profile.is_none() => profile = Some(value.to_string()),
             "--tsa" if tsa.is_none() => tsa = Some(value.to_string()),
+            // Repeatable by design: the authorization SET is the
+            // parameter, not a single value.
+            "--authorize-tsa" => authorized_tsas.push(value.to_string()),
             _ => return None,
         }
         index += 2;
@@ -888,6 +894,7 @@ fn parse_timestamp_preview(args: &[OsString]) -> Option<Invocation> {
         output,
         profile: profile?,
         tsa_endpoint: tsa?,
+        authorized_tsas,
     })
 }
 
@@ -2163,18 +2170,20 @@ fn timestamp_preview(
     output: Option<String>,
     profile: String,
     tsa_endpoint: String,
+    authorized_tsas: Vec<String>,
     json: bool,
 ) -> ExitCode {
     let expires = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as u32 + 900)
         .unwrap_or(0);
-    let result = match signet::timestamp_preview::preview_timestamp(
+    let result = match signet::timestamp_preview::preview_timestamp_with_authorization(
         &path,
         output.as_deref(),
         &profile,
         &tsa_endpoint,
         expires,
+        &authorized_tsas,
     ) {
         Ok((preview, _plan)) => ResultEnvelope::success(
             "timestamp-preview",

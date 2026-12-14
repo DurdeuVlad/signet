@@ -125,6 +125,23 @@ pub fn preview_timestamp(
     tsa_endpoint: &str,
     expires_at_epoch: u32,
 ) -> Result<(TimestampPreview, Option<CanonicalPlan>), TimestampPreviewError> {
+    preview_timestamp_with_authorization(input, output, profile, tsa_endpoint, expires_at_epoch, &[])
+}
+
+/// Preview with explicit TSA authorization binding. The fingerprints
+/// ride inside the plan: execution may only validate against exactly
+/// the authorized set the reviewer saw. Empty authorization is carried
+/// as the explicit `unbound` marker — never omitted, because an
+/// absence-proof beats an ambiguity. Execute refuses unbound plans
+/// rather than silently trusting whatever answers.
+pub fn preview_timestamp_with_authorization(
+    input: &Path,
+    output: Option<&str>,
+    profile: &str,
+    tsa_endpoint: &str,
+    expires_at_epoch: u32,
+    authorized_tsas: &[String],
+) -> Result<(TimestampPreview, Option<CanonicalPlan>), TimestampPreviewError> {
     let profile = TimestampProfile::parse(profile).ok_or(TimestampPreviewError::UnknownProfile)?;
     let (host, loopback) = parse_endpoint(tsa_endpoint)?;
     let hash = hash_path(input).map_err(|_| TimestampPreviewError::InputUnreadable)?;
@@ -164,11 +181,35 @@ pub fn preview_timestamp(
         input_sha256: hash.sha256,
         operation: "timestamp".into(),
         output_identity: destination.into(),
-        parameters: vec![
-            Parameter { name: "certificate-binding".into(), value: "unbound-offline-preview".into() },
-            Parameter { name: "profile".into(), value: profile.as_str().into() },
-            Parameter { name: "tsa-endpoint-host".into(), value: host },
-        ],
+        parameters: {
+            // Canonical plans demand strictly-sorted unique parameter
+            // names — so the authorization set is ONE space-separated
+            // parameter (fingerprints are hex, space-free) and ordering
+            // here is contractual, not cosmetic: authorized-tsas <
+            // certificate-binding < profile < tsa-endpoint <
+            // tsa-endpoint-host.
+            let mut parameters = Vec::new();
+            if authorized_tsas.is_empty() {
+                parameters.push(Parameter {
+                    name: "certificate-binding".into(),
+                    value: "unbound-offline-preview".into(),
+                });
+            } else {
+                parameters.push(Parameter {
+                    name: "authorized-tsas".into(),
+                    value: authorized_tsas.join(" ").into(),
+                });
+            }
+            parameters.push(Parameter { name: "profile".into(), value: profile.as_str().into() });
+            // The full endpoint rides in the plan — the host-only
+            // form could never reject a changed path or port, and
+            // changed-endpoint rejection is an acceptance behavior.
+            // Credentials are already impossible: parse_endpoint
+            // rejects them before this point.
+            parameters.push(Parameter { name: "tsa-endpoint".into(), value: tsa_endpoint.into() });
+            parameters.push(Parameter { name: "tsa-endpoint-host".into(), value: host });
+            parameters
+        },
         policy_network: "online".into(),
         policy_trust: "required".into(),
         schema_version: PLAN_SCHEMA_VERSION.into(),
