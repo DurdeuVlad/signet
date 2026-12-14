@@ -71,14 +71,44 @@ fn romanian_fixture_renders_legibly_with_unsigned_overlay() {
         "overlay injection must not alter input bytes"
     );
     assert_eq!(&rendered.png[..4], &[0x89, 0x50, 0x4e, 0x47], "PNG magic");
-    // A blank page of this size renders to a fraction of these bytes —
-    // text strokes plus the opaque banner compress far worse than emptiness.
+    // Non-vacuous legibility evidence: the banner alone renders to roughly
+    // 13k bytes at this geometry, so an absolute threshold proves nothing.
+    // The differential against the identical document drawing nothing is
+    // what pins the text's presence — strokes compress measurably worse.
+    let blank_rendered =
+        signet::pdf_preview_image::render_preview_page(&blank_romanian_pdf(), 1, None, 1024)
+            .expect("blank baseline renders");
     assert!(
-        rendered.png.len() > 4_000,
-        "content-bearing render should be substantial: {}",
-        rendered.png.len()
+        rendered.png.len() > blank_rendered.png.len() + 400,
+        "text-bearing render ({}) must materially exceed banner-only baseline ({}):          a banner-only render passing here would mean the text never rasterized",
+        rendered.png.len(),
+        blank_rendered.png.len()
     );
     assert!(rendered.width <= 1024 && rendered.height <= 1024);
+}
+
+/// The romanian fixture's shape with a content stream that draws nothing —
+/// the differential baseline isolating text presence from banner presence.
+fn blank_romanian_pdf() -> Vec<u8> {
+    let content = b"BT ET
+"
+    .to_vec();
+    let mut stream = format!(
+        "<< /Length {} >>
+stream
+",
+        content.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&content);
+    stream.extend_from_slice(b"endstream");
+    build_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+    ])
 }
 
 /// The placement rectangle marking does not break rasterization and the
@@ -252,10 +282,16 @@ stream
     ]);
     let rendered = signet::pdf_preview_image::render_preview_page(&bytes, 1, None, 1024)
         .expect("indirect-font page renders");
+    // Differential against the banner-only baseline at the same geometry —
+    // the indirect dictionary surviving means measurable text strokes.
+    let blank_rendered =
+        signet::pdf_preview_image::render_preview_page(&blank_romanian_pdf(), 1, None, 1024)
+            .expect("blank baseline renders");
     assert!(
-        rendered.png.len() > 4_000,
-        "indirect fonts must survive: {}",
-        rendered.png.len()
+        rendered.png.len() > blank_rendered.png.len() + 400,
+        "indirect fonts must survive: {} vs baseline {}",
+        rendered.png.len(),
+        blank_rendered.png.len()
     );
 }
 
