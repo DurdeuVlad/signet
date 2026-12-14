@@ -55,6 +55,11 @@ pub struct DssValidation {
     pub crls: EvidenceClassReport,
     pub ocsps: EvidenceClassReport,
     pub certificate_verdicts: Vec<CertificateVerdict>,
+    /// Embedded CRLs that parse as X.509 CRL structures through the
+    /// platform decoder — count of parse-valid blobs, never a claim
+    /// about their signatures (CRL signature verification requires
+    /// CRL-issuance fixtures that do not yet exist; recorded honestly).
+    pub crls_parse_valid: usize,
 }
 
 fn extract_streams(
@@ -110,6 +115,20 @@ fn cert_is_self_signed(der: &[u8]) -> bool {
         CertFreeCertificateContext(context);
     }
     same
+}
+
+fn crl_parses(der: &[u8]) -> bool {
+    use windows_sys::Win32::Security::Cryptography::{
+        CertCreateCRLContext, CertFreeCRLContext, X509_ASN_ENCODING,
+    };
+    let context = unsafe { CertCreateCRLContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32) };
+    if context.is_null() {
+        return false;
+    }
+    unsafe {
+        CertFreeCRLContext(context);
+    }
+    true
 }
 
 unsafe fn slice(blob: &windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> Vec<u8> {
@@ -240,6 +259,7 @@ pub fn validate_dss(
             crls: EvidenceClassReport { present: false, count: 0 },
             ocsps: EvidenceClassReport { present: false, count: 0 },
             certificate_verdicts: Vec::new(),
+            crls_parse_valid: 0,
         });
     };
     let dss = document
@@ -273,5 +293,6 @@ pub fn validate_dss(
             count: ocsps.len(),
         },
         certificate_verdicts,
+        crls_parse_valid: crls.iter().filter(|der| crl_parses(der)).count(),
     })
 }
