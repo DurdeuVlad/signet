@@ -44,6 +44,12 @@ pub struct EmbeddedFont {
     cmap: Vec<(u32, u16)>,
     /// Glyph ID → advance width in font units.
     widths: Vec<u16>,
+    /// Ascent in font units (hhea).
+    pub ascent: i16,
+    /// Descent in font units (hhea, typically negative).
+    pub descent: i16,
+    /// Font bounding box in font units (head: xMin, yMin, xMax, yMax).
+    pub bbox: (i16, i16, i16, i16),
 }
 
 fn u16be(data: &[u8], at: usize) -> Result<u16, FontError> {
@@ -166,8 +172,16 @@ impl EmbeddedFont {
         }
         let (head, _) = table(&data, b"head")?;
         let units_per_em = u16be(&data, head + 18)?;
+        let bbox = (
+            u16be(&data, head + 36)? as i16,
+            u16be(&data, head + 38)? as i16,
+            u16be(&data, head + 40)? as i16,
+            u16be(&data, head + 42)? as i16,
+        );
         let (hhea, _) = table(&data, b"hhea")?;
         let metric_count = u16be(&data, hhea + 34)? as usize;
+        let ascent = u16be(&data, hhea + 4)? as i16;
+        let descent = u16be(&data, hhea + 6)? as i16;
         let (maxp, _) = table(&data, b"maxp")?;
         let glyph_count = u16be(&data, maxp + 4)? as usize;
         let (hmtx, hmtx_len) = table(&data, b"hmtx")?;
@@ -213,6 +227,9 @@ impl EmbeddedFont {
             units_per_em,
             cmap,
             widths,
+            ascent,
+            descent,
+            bbox,
         })
     }
 
