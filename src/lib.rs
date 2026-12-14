@@ -24,6 +24,7 @@ pub mod pdf_verify;
 pub mod plan;
 pub mod publish;
 pub mod result;
+pub mod renewal_preview;
 pub mod revision;
 pub mod revocation;
 pub mod revurls;

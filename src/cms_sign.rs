@@ -84,6 +84,17 @@ impl SyntheticSigner {
     /// Generate the ephemeral identity. Subject is fixed and visibly
     /// synthetic — no real identity value may ever be used here.
     pub fn generate() -> Result<Self, CmsError> {
+        Self::generate_inner(None)
+    }
+
+    /// Generate an identity whose certificate expires at the given UTC
+    /// instant — test evidence for expiry-window logic needs certificates
+    /// before, within and beyond policy windows.
+    pub fn generate_expiring_at(end: windows_sys::Win32::Foundation::SYSTEMTIME) -> Result<Self, CmsError> {
+        Self::generate_inner(Some(end))
+    }
+
+    fn generate_inner(end: Option<windows_sys::Win32::Foundation::SYSTEMTIME>) -> Result<Self, CmsError> {
         // Legacy CAPI with a random transient key container: the only
         // path where CertCreateSelfSignCertificate + CryptSignMessage
         // compose without documented hangs (memory-only CNG keys hang
@@ -208,6 +219,12 @@ impl SyntheticSigner {
                 pszObjId: szOID_RSA_SHA256RSA as *mut u8,
                 ..Default::default()
             };
+        let mut end_storage = end.unwrap_or_default();
+        let end_ptr = if end.is_some() {
+            &raw mut end_storage
+        } else {
+            ptr::null_mut()
+        };
         let certificate = unsafe {
             CertCreateSelfSignCertificate(
                 provider.handle,
@@ -216,7 +233,7 @@ impl SyntheticSigner {
                 &raw const key_prov_info,
                 &raw mut cert_algorithm,
                 ptr::null_mut(),
-                ptr::null_mut(),
+                end_ptr,
                 ptr::null_mut(),
             )
         };
