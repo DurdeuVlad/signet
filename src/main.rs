@@ -93,6 +93,7 @@ enum Invocation {
         path: PathBuf,
         page: u32,
         rect: Option<String>,
+        preview_out: Option<PathBuf>,
     },
     PdfParse(PathBuf),
     PdfInspect(PathBuf),
@@ -139,9 +140,12 @@ fn main() -> ExitCode {
                 authorize,
                 fixture,
             } => pdf_sign_execute(plan, authorize, fixture, json),
-            Invocation::DocumentPreview { path, page, rect } => {
-                document_preview(path, page, rect, json)
-            }
+            Invocation::DocumentPreview {
+                path,
+                page,
+                rect,
+                preview_out,
+            } => document_preview(path, page, rect, preview_out, json),
             Invocation::PdfParse(path) => parse_pdf_path(path, json),
             Invocation::PdfInspect(path) => inspect_pdf_path(path, json),
             Invocation::PdfVerifyIntegrity(path, anchors, crls, ocsps, online) => {
@@ -496,24 +500,45 @@ fn parse_pdf_sign_preview(args: &[OsString]) -> Option<Invocation> {
 }
 
 fn parse_document_preview(args: &[OsString]) -> Option<Invocation> {
-    if args.len() != 3 && args.len() != 5 || args[1] != "--page" {
-        return None;
-    }
-    if args.len() == 5 && args[3] != "--rect" {
+    // input --page N [--rect X,Y,W,H] [--preview-out PATH] — flag pairs in
+    // any order after the mandatory page, each at most once.
+    if args.len() < 3 || args.len().is_multiple_of(2) || args[1] != "--page" {
         return None;
     }
     let input = args.first()?;
     if input.to_string_lossy().starts_with('-') {
         return None;
     }
+    let page = parse_page(args[2].to_str()?)?;
+    let mut rect = None;
+    let mut preview_out = None;
+    let mut index = 3;
+    while index + 1 < args.len() + 1 && index < args.len() {
+        if index + 1 >= args.len() {
+            return None;
+        }
+        let flag = args[index].to_str()?;
+        let value = args[index + 1].to_str()?;
+        if value.starts_with('-') {
+            return None;
+        }
+        match flag {
+            "--rect" if rect.is_none() => rect = Some(value.to_string()),
+            "--preview-out" if preview_out.is_none() => {
+                preview_out = Some(PathBuf::from(value));
+            }
+            _ => return None,
+        }
+        index += 2;
+    }
+    if index != args.len() {
+        return None;
+    }
     Some(Invocation::DocumentPreview {
         path: PathBuf::from(input),
-        page: parse_page(args[2].to_str()?)?,
-        rect: if args.len() == 5 {
-            Some(args[4].to_str()?.to_string())
-        } else {
-            None
-        },
+        page,
+        rect,
+        preview_out,
     })
 }
 
@@ -700,16 +725,94 @@ fn batch_preview_error(error: BatchPreviewError) -> SemanticError {
     }
 }
 
-fn document_preview(path: PathBuf, page: u32, rect: Option<String>, json: bool) -> ExitCode {
-    let result = match preview_document(&path, page, rect.as_deref()) {
-        Ok(preview) => ResultEnvelope::success(
-            "document-preview",
-            ResultData::DocumentPreview(Box::new(preview)),
-            DOCUMENT_PREVIEW_WARNINGS,
-        ),
-        Err(error) => ResultEnvelope::failure("document-preview", document_preview_error(error)),
-    };
+fn document_preview(
+    path: PathBuf,
+    page: u32,
+    rect: Option<String>,
+    preview_out: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
+    if preview_out.is_none() {
+        let result = match preview_document(&path, page, rect.as_deref()) {
+            Ok(preview) => ResultEnvelope::success(
+                "document-preview",
+                ResultData::DocumentPreview(Box::new(preview)),
+                DOCUMENT_PREVIEW_WARNINGS,
+            ),
+            Err(error) => {
+                ResultEnvelope::failure("document-preview", document_preview_error(error))
+            }
+        };
+        return emit(result, json);
+    }
+    let result = document_preview_with_image(&path, page, rect.as_deref(), preview_out.as_deref());
     emit(result, json)
+}
+
+/// Image-requesting preview: read the input once through the boundary and
+/// drive both the metadata verdict and the rasterization from those same
+/// bytes. The artifact publishes atomically without overwrite.
+fn document_preview_with_image(
+    path: &std::path::Path,
+    page: u32,
+    rect: Option<&str>,
+    preview_out: Option<&std::path::Path>,
+) -> ResultEnvelope {
+    use signet::pdf_preview_image::{PublishPreviewError, publish_preview_png};
+    let bytes = match signet::pdf_parse::read_path(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return ResultEnvelope::failure("document-preview", pdf_error(error));
+        }
+    };
+    let (_, document) = match signet::pdf_parse::parse_bytes(&bytes) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return ResultEnvelope::failure("document-preview", pdf_error(error));
+        }
+    };
+    let sha256 = {
+        use sha2::Digest as _;
+        format!("{:x}", sha2::Sha256::digest(&bytes))
+    };
+    let mut preview = match signet::pdf_preview::preview_loaded(&document, sha256, page, rect) {
+        Ok(preview) => preview,
+        Err(error) => {
+            return ResultEnvelope::failure("document-preview", document_preview_error(error));
+        }
+    };
+    let placement_units = preview
+        .placement_rect_millionths
+        .map(|rect| rect.map(|value| value as f64 / 1_000_000.0));
+    let destination = preview_out.expect("caller guarantees the destination");
+    match publish_preview_png(&bytes, page, placement_units, 1024, destination) {
+        Ok(_) => {
+            preview.rendering = "rasterized-with-unsigned-overlay";
+            preview.persistent_write = true;
+            preview.artifact_path = Some(destination.to_string_lossy().to_string());
+            ResultEnvelope::success(
+                "document-preview",
+                ResultData::DocumentPreview(Box::new(preview)),
+                DOCUMENT_PREVIEW_WARNINGS,
+            )
+        }
+        Err(error) => {
+            let kind = match error {
+                PublishPreviewError::DestinationUnavailable => ErrorKind::OperationBlocked,
+                _ => ErrorKind::InvalidInput,
+            };
+            let reason = match error {
+                PublishPreviewError::InputUnsupported => "pdf-preview-input-unsupported",
+                PublishPreviewError::InvalidPage => "invalid-preview-page",
+                PublishPreviewError::RendererFailed => "pdf-preview-renderer-unavailable",
+                PublishPreviewError::DestinationUnavailable => "destination-exists",
+            };
+            ResultEnvelope::failure(
+                "document-preview",
+                SemanticError::new(kind, reason, "Preview image not created."),
+            )
+        }
+    }
 }
 
 fn document_preview_error(error: DocumentPreviewError) -> SemanticError {

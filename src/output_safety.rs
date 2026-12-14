@@ -92,6 +92,8 @@ const REASONS: &[&str] = &[
     "invalid-name",
     "invalid-plan",
     "invalid-preview-page",
+    "pdf-preview-input-unsupported",
+    "pdf-preview-renderer-unavailable",
     "invalid-signature",
     "invalid-signature-placement",
     "io-failure",
