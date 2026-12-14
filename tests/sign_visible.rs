@@ -305,3 +305,75 @@ stream
         "translated exact rectangle in output: crop origin applied"
     );
 }
+
+/// Regression: an indirect Annots array shared between pages must not
+/// leak the widget onto the other page — copy-on-write allocates a fresh
+/// array rather than rewriting the shared object.
+#[test]
+fn shared_annots_array_does_not_leak_widget() {
+    // Two pages sharing one indirect Annots array (object 6).
+    let content = b"BT ET
+"
+    .to_vec();
+    let mut stream = format!(
+        "<< /Length {} >>
+stream
+",
+        content.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&content);
+    stream.extend_from_slice(b"endstream");
+    let input = build_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 5 0 R /Annots 6 0 R >>"
+            .to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 5 0 R /Annots 6 0 R >>"
+            .to_vec(),
+        stream,
+        b"[]".to_vec(),
+    ]);
+    let fixture = Fixture {
+        font: EmbeddedFont::load_windows("arial.ttf").unwrap(),
+    };
+    let text = compose("Shared", None, None, "2024-01-15 10:30");
+    let placement = validate(36.0, 36.0, 200.0, 60.0, (0.0, 0.0, 400.0, 300.0)).unwrap();
+    let laid = layout(&fixture.font, &text, &placement).unwrap();
+    let appearance = AppearanceSpec {
+        font: &fixture.font,
+        layout: &laid,
+        placement,
+        page: 1,
+    };
+    let prepared = prepare_visible_revision(
+        &input,
+        "SignetSignature-1",
+        "D:20240115103000Z",
+        &appearance,
+    )
+    .expect("shared-annots preparation succeeds");
+    let signed = sign_prepared(prepared);
+    let parsed = lopdf::Document::load_mem(&signed).unwrap();
+
+    // The original array object (6 0) must remain empty — the widget
+    // lives only in a fresh array referenced by page one.
+    let original_array = parsed.get_object((6, 0)).unwrap();
+    if let lopdf::Object::Array(items) = original_array {
+        assert!(
+            items.is_empty(),
+            "shared array object must be untouched — copy-on-write"
+        );
+    } else {
+        panic!("object 6 is no longer an array");
+    }
+    // And exactly one annotation exists across the whole document.
+    let widget_count = parsed
+        .objects
+        .values()
+        .filter(|object| {
+            matches!(object, lopdf::Object::Dictionary(d) if format!("{d:?}").contains("Widget"))
+        })
+        .count();
+    assert_eq!(widget_count, 1, "exactly one widget, on the signing page");
+}
