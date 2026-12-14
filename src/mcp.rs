@@ -384,7 +384,12 @@ fn call_verify_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Valu
                         else {
                             return invalid_params(id, "invalid-evidence-path");
                         };
-                        target.push(std::path::PathBuf::from(text));
+                        // Out-of-scope evidence is silently skipped, never
+                        // read: consistent with evidence skip semantics and
+                        // indistinguishable from an unreadable file.
+                        if scope_permits(std::path::Path::new(text)) {
+                            target.push(std::path::PathBuf::from(text));
+                        }
                     }
                 }
                 _ => return invalid_params(id, "unexpected-argument"),
