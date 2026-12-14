@@ -1,4 +1,3 @@
-pub mod install_preview;
 pub mod auth;
 pub mod batch_journal;
 pub mod batch_preview;
@@ -9,6 +8,7 @@ pub mod envelopes;
 pub mod file_hash;
 pub mod identity;
 pub mod identity_ui;
+pub mod install_preview;
 pub mod local_boundary;
 pub mod mcp;
 pub mod netfetch;

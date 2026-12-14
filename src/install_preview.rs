@@ -71,7 +71,10 @@ pub struct InstallPreview {
 /// never fabricated.
 fn pe_version_hint(bytes: &[u8]) -> String {
     // UTF-16LE "FileVersion" marker scan — best-effort informational.
-    let marker: Vec<u8> = "FileVersion".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let marker: Vec<u8> = "FileVersion"
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
     if let Some(pos) = bytes.windows(marker.len()).position(|w| w == marker) {
         // Version string typically follows within the next 100 bytes as
         // UTF-16 digits and dots.
@@ -109,10 +112,10 @@ pub fn preview_install(
         return Err(InstallPreviewError::CandidateUnreadable);
     }
     let hash = format!("{:x}", sha2::Sha256::digest(&bytes));
-    if let Some(expected) = expected_sha256 {
-        if expected != hash {
-            return Err(InstallPreviewError::CandidateHashMismatch);
-        }
+    if let Some(expected) = expected_sha256
+        && expected != hash
+    {
+        return Err(InstallPreviewError::CandidateHashMismatch);
     }
     let mut reports = Vec::new();
     let mut blocking = Vec::new();

@@ -35,11 +35,21 @@ fn preview_reports_facts_without_side_effects() {
     let preview = preview_install(&candidate, None, &[target], &dir).expect("previews");
     use sha2::Digest as _;
     let bytes = std::fs::read(&candidate).unwrap();
-    assert_eq!(preview.candidate_sha256, format!("{:x}", sha2::Sha256::digest(&bytes)));
+    assert_eq!(
+        preview.candidate_sha256,
+        format!("{:x}", sha2::Sha256::digest(&bytes))
+    );
     assert_eq!(preview.candidate_len, bytes.len() as u64);
     assert!(!preview.preview_persistent_write);
-    assert!(!preview.preview_executed_candidate, "preview never runs the candidate");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before, "zero writes");
+    assert!(
+        !preview.preview_executed_candidate,
+        "preview never runs the candidate"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        before,
+        "zero writes"
+    );
     // Non-real-PE honestly reports unknown version — never fabricated.
     assert_eq!(preview.candidate_version, "unknown");
 }
@@ -111,7 +121,14 @@ fn path_analysis_and_structure() {
     let candidate = fake_binary(&dir);
     let preview = preview_install(&candidate, None, &[], &dir).expect("previews");
     assert!(preview.path_entries_scanned > 0, "real PATH scanned");
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/install_preview.rs")).unwrap();
-    assert!(!source.contains("fs::write") && !source.contains("fs::create"), "no write machinery");
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/install_preview.rs"
+    ))
+    .unwrap();
+    assert!(
+        !source.contains("fs::write") && !source.contains("fs::create"),
+        "no write machinery"
+    );
     assert!(!source.contains("Command"), "no execution machinery");
 }
