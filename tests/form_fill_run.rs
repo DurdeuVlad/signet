@@ -328,3 +328,49 @@ fn declined_delegation_mints_nothing() {
     .expect_err("no delegation exists");
     assert_eq!(error, FillRunError::AuthorizationUnavailable);
 }
+
+
+// ---- issue #116 acceptance evidence: the approval ceremony contract ----
+
+#[test]
+fn private_confirmation_displays_source_mappings_and_destination() {
+    let dir = workspace("review-display");
+    let vault_dir = dir.join("vault");
+    std::fs::create_dir_all(&vault_dir).unwrap();
+    enroll(&vault_dir, "person.fullname", "Sintetic Secretvalue");
+    let input = valid_form_pdf();
+    let plan = plan_for(&input, &[("full_name", "person.fullname")]);
+    let output = dir.join("review-target.pdf");
+    use sha2::Digest;
+    let expected_sha = format!("{:x}", sha2::Sha256::digest(&input));
+    let mut captured = String::new();
+    let mut capture_prompt = |text: &str| -> Result<String, FillRunError> {
+        captured = text.to_string();
+        Ok("no".to_string())
+    };
+    let _ = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut capture_prompt);
+    // Criterion 1: source, mappings and private destination all display.
+    assert!(
+        captured.contains(&expected_sha),
+        "the source document digest displays for recognition"
+    );
+    assert!(
+        captured.contains("person.fullname") && captured.contains("full_name"),
+        "every reference-to-target mapping displays"
+    );
+    assert!(
+        captured.contains(&output.display().to_string()),
+        "the exact private destination displays"
+    );
+    // Criterion 3 (plan arm): the agent-visible plan carries references
+    // only — scanning the exact plan bytes for the enrolled secret.
+    let plan_text = String::from_utf8_lossy(&plan);
+    assert!(
+        !plan_text.contains("Sintetic Secretvalue"),
+        "no identity value appears in the agent plan"
+    );
+    assert!(
+        !captured.contains("Sintetic Secretvalue"),
+        "and none in the human review either — references only"
+    );
+}

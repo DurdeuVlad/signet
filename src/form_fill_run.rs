@@ -173,7 +173,8 @@ where
     use std::fmt::Write;
     write!(
         review_text,
-        "Identity: {}\r\nDestination: {}\r\nFields:\r\n",
+        "Source document SHA-256: {}\r\nIdentity: {}\r\nDestination: {}\r\nFields:\r\n",
+        plan.input_sha256,
         plan.identity_ref,
         output_path.display()
     )
@@ -255,24 +256,19 @@ where
     }
     let revision = vault.revision();
     let mut review_text = String::from(
-        "Signet delegated form fill approval.
-An agent will execute this exact fill after you approve.
-",
+        "Signet delegated form fill approval.\r\nAn agent will execute this exact fill after you approve.\r\n",
     );
     use std::fmt::Write;
     write!(
         review_text,
-        "Identity: {}
-Destination: {}
-Fields:
-",
+        "Source document SHA-256: {}\r\nIdentity: {}\r\nDestination: {}\r\nFields:\r\n",
+        plan.input_sha256,
         plan.identity_ref,
         output_path.display()
     )
     .expect("writing to a string");
     for (target, value_ref) in &plan.mappings {
-        write!(review_text, "  {value_ref} -> {target}
-").expect("writing to a string");
+        write!(review_text, "  {value_ref} -> {target}\r\n").expect("writing to a string");
     }
     write!(
         review_text,
