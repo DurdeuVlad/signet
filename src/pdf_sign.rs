@@ -218,9 +218,9 @@ pub struct DocumentSignPreview {
     pub preview_persistent_write: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum SignPreviewError {
-    Pdf(&'static str),
+    Pdf(PdfParseError),
     InvalidCertificate,
     InvalidPlacement,
     InvalidPage,
@@ -230,9 +230,9 @@ pub enum SignPreviewError {
 }
 
 impl SignPreviewError {
-    pub fn reason(self) -> &'static str {
+    pub fn reason(&self) -> &'static str {
         match self {
-            Self::Pdf(reason) => reason,
+            Self::Pdf(error) => error.reason(),
             Self::InvalidCertificate => "invalid-certificate-fingerprint",
             Self::InvalidPlacement => "invalid-signature-placement",
             Self::InvalidPage => "invalid-preview-page",
@@ -243,8 +243,8 @@ impl SignPreviewError {
     }
 }
 
-fn pdf_kind(error: &PdfParseError) -> SignPreviewError {
-    SignPreviewError::Pdf(error.reason())
+fn pdf_kind(error: PdfParseError) -> SignPreviewError {
+    SignPreviewError::Pdf(error)
 }
 
 /// Inspect the actual input document and produce the canonical unsigned
@@ -269,10 +269,10 @@ pub fn preview_signing(
             SignPreviewError::UnexpectedPlacement
         });
     }
-    let inspection = inspect_path(input).map_err(|error| pdf_kind(&error))?;
+    let inspection = inspect_path(input).map_err(pdf_kind)?;
     // Fail closed: encrypted, malformed or structurally unsupported input
     // never produces a plan.
-    let report = inspection.parse.map_err(|error| pdf_kind(&error))?;
+    let report = inspection.parse.map_err(pdf_kind)?;
     let names: Vec<String> = report
         .signature_fields
         .iter()
@@ -288,12 +288,23 @@ pub fn preview_signing(
         let page = page.unwrap();
         let rect = rect.unwrap();
         let preview = preview_document(input, page, Some(rect)).map_err(|error| match error {
-            DocumentPreviewError::Pdf(error) => pdf_kind(&error),
+            DocumentPreviewError::Pdf(error) => pdf_kind(error),
             DocumentPreviewError::InvalidPage => SignPreviewError::InvalidPage,
             DocumentPreviewError::GeometryUnsupported => SignPreviewError::GeometryUnsupported,
             DocumentPreviewError::InvalidPlacement => SignPreviewError::InvalidPlacement,
         })?;
         let rect_units = preview.placement_rect_millionths.unwrap();
+        // Emitted geometry must satisfy the plan parameter domain: crop
+        // spans beyond MAX_USER_SPACE_UNITS or page counts beyond
+        // MAX_PREVIEW_PAGES would produce a plan its own schema rejects.
+        let width = preview.crop_box_millionths[2] - preview.crop_box_millionths[0];
+        let height = preview.crop_box_millionths[3] - preview.crop_box_millionths[1];
+        if width > (MAX_USER_SPACE_UNITS * UNIT_SCALE) as i64
+            || height > (MAX_USER_SPACE_UNITS * UNIT_SCALE) as i64
+            || preview.page_count > MAX_PREVIEW_PAGES
+        {
+            return Err(SignPreviewError::GeometryUnsupported);
+        }
         parameters.push(param("page", &page.to_string()));
         parameters.push(param("page_count", &preview.page_count.to_string()));
         parameters.push(param(

@@ -386,9 +386,6 @@ fn parse_pdf_sign_preview(args: &[OsString]) -> Option<Invocation> {
         *target = Some(text.to_string());
         index += 2;
     }
-    if index != args.len() + 1 && args.len() > 1 {
-        // trailing unparsed flag without value
-    }
     Some(Invocation::PdfSignPreview {
         path: PathBuf::from(input),
         output: output?,
@@ -654,11 +651,10 @@ fn pdf_sign_preview(
 
 fn sign_preview_error(error: signet::pdf_sign::SignPreviewError) -> SemanticError {
     use signet::pdf_sign::SignPreviewError::*;
+    if let Pdf(error) = error {
+        return pdf_error(error);
+    }
     let (kind, message) = match error {
-        Pdf(_) => (
-            ErrorKind::InvalidInput,
-            "PDF input is invalid or unsupported.",
-        ),
         InvalidCertificate => (
             ErrorKind::InvalidInput,
             "Certificate fingerprint is invalid.",
@@ -668,6 +664,7 @@ fn sign_preview_error(error: signet::pdf_sign::SignPreviewError) -> SemanticErro
             ErrorKind::InvalidInput,
             "Signature placement is invalid or unsupported.",
         ),
+        Pdf(_) => unreachable!(),
     };
     SemanticError::new(kind, error.reason(), message)
 }
