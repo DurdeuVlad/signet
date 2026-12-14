@@ -113,14 +113,27 @@ pub fn prepare_visible_revision(
     let crop = inherited_box(&document, page_id, b"CropBox")
         .or_else(|| inherited_box(&document, page_id, b"MediaBox"))
         .ok_or(WriteError::Unsupported)?;
+    // The contract rectangle is crop-relative: origin at the lower-left
+    // of the unrotated crop box. Validation happens in that relative
+    // space; the embedded annotation rectangle is translated into the
+    // page's user space by the crop origin — matching the preview path's
+    // coordinate discipline exactly.
+    let crop_width = crop[2] - crop[0];
+    let crop_height = crop[3] - crop[1];
     pdf_appearance::validate(
         appearance.placement.x,
         appearance.placement.y,
         appearance.placement.width,
         appearance.placement.height,
-        (crop[0], crop[1], crop[2], crop[3]),
+        (0.0, 0.0, crop_width, crop_height),
     )
     .map_err(|_| WriteError::Unsupported)?;
+    let absolute = pdf_appearance::Placement {
+        x: appearance.placement.x + crop[0],
+        y: appearance.placement.y + crop[1],
+        width: appearance.placement.width,
+        height: appearance.placement.height,
+    };
 
     let reference = |key: &[u8]| -> Result<(u32, u16), WriteError> {
         document
@@ -228,7 +241,7 @@ pub fn prepare_visible_revision(
 
     // The appearance XObject: BBox matches the rectangle, the content is
     // the laid-out Identity-H glyph runs.
-    let placement = &appearance.placement;
+    let placement = &absolute;
     let content = pdf_appearance::content_stream(appearance.layout, "F1");
     let ap_body = stream_object(
         &format!(
