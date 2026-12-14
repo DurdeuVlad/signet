@@ -129,32 +129,91 @@ fn execute_writes_envelope_decryptable_by_openssl() {
     );
     assert_eq!(envelope["data"]["recipient_count"].as_u64().unwrap(), 2);
     assert!(output_path.exists(), "envelope written");
-    let probe = std::path::Path::new("C:/Users/User/AppData/Local/Temp/encprobe");
-    if probe.join("enckey.pem").exists() {
-        let plain = dir.join("decrypted.bin");
-        let status = Command::new("openssl")
-            .args(["cms", "-decrypt", "-binary", "-in"])
-            .arg(&output_path)
-            .args(["-inform", "DER", "-inkey"])
-            .arg(probe.join("enckey.pem"))
-            .args(["-out"])
-            .arg(&plain)
-            .output()
-            .expect("openssl runs");
-        assert!(
-            status.status.success(),
-            "openssl decrypts: {}",
-            String::from_utf8_lossy(&status.stderr)
+    // Cross-tool proof with a self-generated throwaway recipient: the
+    // keypair is created per-test in the temp dir — never machine-local
+    // state — so the proof runs wherever openssl exists. Honest skip
+    // when openssl is absent, consistent with the TSA fixture pattern.
+    if !openssl_available() {
+        eprintln!(
+            "skipping cross-tool proof: openssl unavailable — environment limitation recorded"
         );
-        let original: Vec<u8> = (0u32..3000).map(|i| (i * 17 + 3) as u8).collect();
-        assert_eq!(
-            std::fs::read(&plain).unwrap(),
-            original,
-            "byte-exact cross-tool recovery"
-        );
-    } else {
-        panic!("openssl fixture keys absent — cross-tool proof cannot be skipped silently");
+        return;
     }
+    let key_pem = dir.join("enckey.pem");
+    let cert_pem = dir.join("enccert.pem");
+    let cert_der = dir.join("enccert.der");
+    let generated = Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "rsa:2048", "-keyout"])
+        .arg(&key_pem)
+        .args(["-out"])
+        .arg(&cert_pem)
+        .args([
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=signet-synthetic-recipient",
+        ])
+        .output()
+        .expect("openssl runs");
+    assert!(
+        generated.status.success(),
+        "keypair generation: {}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let converted = Command::new("openssl")
+        .args(["x509", "-in"])
+        .arg(&cert_pem)
+        .args(["-outform", "DER", "-out"])
+        .arg(&cert_der)
+        .output()
+        .expect("openssl runs");
+    assert!(converted.status.success(), "DER conversion");
+    // Encrypt for exactly the generated recipient.
+    let output2 = dir.join("out-generated.p7m");
+    let envelope2 = run_json(&[
+        "crypto",
+        "encrypt-execute",
+        input.to_str().unwrap(),
+        "--recipient",
+        cert_der.to_str().unwrap(),
+        "--output",
+        output2.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        envelope2["status"].as_str().unwrap(),
+        "success",
+        "envelope for generated recipient: {envelope2}"
+    );
+    let plain = dir.join("decrypted.bin");
+    let status = Command::new("openssl")
+        .args(["cms", "-decrypt", "-binary", "-in"])
+        .arg(&output2)
+        .args(["-inform", "DER", "-inkey"])
+        .arg(&key_pem)
+        .args(["-out"])
+        .arg(&plain)
+        .output()
+        .expect("openssl runs");
+    assert!(
+        status.status.success(),
+        "openssl decrypts: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let original: Vec<u8> = (0u32..3000).map(|i| (i * 17 + 3) as u8).collect();
+    assert_eq!(
+        std::fs::read(&plain).unwrap(),
+        original,
+        "byte-exact cross-tool recovery"
+    );
+}
+
+fn openssl_available() -> bool {
+    Command::new("openssl")
+        .arg("version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
 }
 
 /// Execute never overwrites an existing destination and refuses
