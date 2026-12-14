@@ -668,4 +668,142 @@ mod tests {
         assert_eq!(entries[0].id, original.id);
         assert_eq!(entries[0].name, "Business");
     }
+
+    fn token_fixture(directory: &Path, label: &str, serial: &str, seed: u8) -> (PathBuf, String) {
+        use sha2::{Digest, Sha256};
+        let der = format!("3082{:02x}{:02x}0500", seed, seed.wrapping_add(1));
+        let der_bytes: Vec<u8> = (0..der.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&der[index..index + 2], 16).unwrap())
+            .collect();
+        let fingerprint = format!("{:x}", Sha256::digest(&der_bytes));
+        let fixture = serde_json::json!({
+            "schema_version": "1.0",
+            "tokens": [{
+                "label": label,
+                "manufacturer": "Synthetic Manufacturer",
+                "model": "Synthetic Model",
+                "serial": serial,
+                "certificate_access": "public",
+                "certificates": [{
+                    "type": "x509-signing",
+                    "der_hex": der,
+                    "issuer": "Synthetic CA",
+                    "not_before": "2026-01-01T00:00:00Z",
+                    "not_after": "2027-01-01T00:00:00Z",
+                    "key_usage": ["digital-signature"],
+                    "extended_usage": [],
+                    "key_id": "key-1",
+                }],
+                "key_ids": ["key-1"],
+            }],
+        });
+        let path = directory.join(format!("tokens-{label}.json"));
+        std::fs::write(&path, fixture.to_string()).unwrap();
+        (path, fingerprint)
+    }
+
+    #[test]
+    fn scripted_link_then_unlink_preserves_pin_and_records() {
+        let directory = fixture("linkflow");
+        run_script(&directory, &["", "n", "Personal", "", "q"]).unwrap();
+        let (fixture_path, fingerprint) = token_fixture(&directory, "TokenA", "001", 7);
+        let fixture_text = fixture_path.to_string_lossy().to_string();
+        // Link: identity 1, fixture path, fingerprint, no selector.
+        run_script(
+            &directory,
+            &["", "l", "1", &fixture_text, &fingerprint, "", "", "q"],
+        )
+        .unwrap();
+        let entry = identity::list(&directory).unwrap().remove(0);
+        let vault = crate::vault::load(&directory).unwrap();
+        let links = vault.linked_tokens(&entry.id);
+        assert_eq!(links.len(), 1);
+        let token = links[0].clone();
+        // Save a PIN with correct opt-in.
+        run_script(&directory, &["", "p", "1", "YES", "0000", "", "q"]).unwrap();
+        assert_eq!(
+            crate::vault::load(&directory)
+                .unwrap()
+                .pin_value(&token)
+                .as_deref(),
+            Some("0000")
+        );
+        // Unlink with typed confirmation: only the association goes away.
+        run_script(&directory, &["", "u", "1", "1", "YES", "", "q"]).unwrap();
+        let vault = crate::vault::load(&directory).unwrap();
+        assert!(vault.linked_tokens(&entry.id).is_empty());
+        assert!(vault.token_exists(&token));
+        assert_eq!(vault.pin_value(&token).as_deref(), Some("0000"));
+    }
+
+    #[test]
+    fn yes_gates_reject_lowercase_and_empty_confirmations() {
+        let directory = fixture("gates");
+        run_script(&directory, &["", "n", "Personal", "", "q"]).unwrap();
+        let (fixture_path, fingerprint) = token_fixture(&directory, "TokenB", "002", 9);
+        let fixture_text = fixture_path.to_string_lossy().to_string();
+        run_script(
+            &directory,
+            &["", "l", "1", &fixture_text, &fingerprint, "", "", "q"],
+        )
+        .unwrap();
+        let entry = identity::list(&directory).unwrap().remove(0);
+        let token = crate::vault::load(&directory)
+            .unwrap()
+            .linked_tokens(&entry.id)[0]
+            .clone();
+        // Lowercase yes must not store a PIN.
+        // A non-empty PIN follows the lowercase yes: if the YES gate were
+        // removed or weakened, the flow would reach the PIN prompt and store
+        // it — failing the assertion below. An empty answer here could not
+        // distinguish rejection from an empty-PIN cancel.
+        run_script(&directory, &["", "p", "1", "yes", "1234", "q"]).unwrap();
+        assert!(
+            crate::vault::load(&directory)
+                .unwrap()
+                .pin_value(&token)
+                .is_none()
+        );
+        // Correct opt-in, then lowercase-gated unlink must keep the link.
+        run_script(&directory, &["", "p", "1", "YES", "0000", "", "q"]).unwrap();
+        run_script(&directory, &["", "u", "1", "1", "yes", "", "q"]).unwrap();
+        assert_eq!(
+            crate::vault::load(&directory)
+                .unwrap()
+                .linked_tokens(&entry.id)
+                .len(),
+            1
+        );
+        // Delete with empty confirmation must keep everything.
+        run_script(&directory, &["", "d", "1", "", "", "q"]).unwrap();
+        assert_eq!(identity::list(&directory).unwrap().len(), 1);
+        // Confirmed delete: identity gone, token record and PIN survive.
+        run_script(&directory, &["", "d", "1", "YES", "", "q"]).unwrap();
+        assert!(identity::list(&directory).unwrap().is_empty());
+        let vault = crate::vault::load(&directory).unwrap();
+        assert!(vault.token_exists(&token));
+        assert_eq!(vault.pin_value(&token).as_deref(), Some("0000"));
+        assert!(vault.linked_tokens(&entry.id).is_empty());
+    }
+
+    #[test]
+    fn failed_selection_creates_no_token_record() {
+        let directory = fixture("badsel");
+        run_script(&directory, &["", "n", "Personal", "", "q"]).unwrap();
+        let (fixture_path, _) = token_fixture(&directory, "TokenC", "003", 11);
+        let fixture_text = fixture_path.to_string_lossy().to_string();
+        let wrong_fp = "0".repeat(64);
+        run_script(
+            &directory,
+            &["", "l", "1", &fixture_text, &wrong_fp, "", "", "q"],
+        )
+        .unwrap();
+        assert!(
+            crate::vault::load(&directory)
+                .unwrap()
+                .token_ids()
+                .is_empty()
+        );
+    }
 }
