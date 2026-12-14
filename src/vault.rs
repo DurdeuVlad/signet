@@ -178,6 +178,10 @@ impl Vault {
     /// exclusive lock discipline applies before mutation; a crash can leave
     /// the temporary file but never a half-written vault.
     pub fn save(&mut self) -> Result<(), VaultError> {
+        // Locking is structural, not caller discipline: the exclusive lock
+        // is held for the whole mutate-replace sequence so a concurrent
+        // same-user process can never interleave a write.
+        let _lock = lock_file(&self.directory)?;
         self.content.revision = self.content.revision.saturating_add(1);
         let mut plaintext = serde_json::to_vec(&self.content).map_err(|_| VaultError::TooLarge)?;
         // The write cap must match the read cap with room for DPAPI
