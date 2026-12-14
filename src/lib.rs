@@ -23,3 +23,4 @@ pub mod revocation;
 pub mod revurls;
 pub mod sign_execute;
 pub mod token;
+pub mod vault;
