@@ -114,7 +114,23 @@ where
     if entries.is_empty() {
         return note(prompt, "No identities exist yet. Create one first.");
     }
-    let choice = prompt("Identity number (empty cancels): ")?;
+    // Render the same numbered menu as rename: a blind number invites
+    // enrolling a secret onto the wrong identity.
+    let mut menu = String::from(
+        "Select an identity number for the private field (hidden; empty cancels):
+",
+    );
+    for (index, entry) in entries.iter().enumerate() {
+        write!(
+            menu,
+            "{}. {}
+",
+            index + 1,
+            entry.name
+        )
+        .expect("writing to a string");
+    }
+    let choice = prompt(&menu)?;
     if choice.is_empty() {
         return Ok(());
     }

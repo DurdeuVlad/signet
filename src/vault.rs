@@ -68,9 +68,13 @@ fn vault_path(directory: &Path) -> PathBuf {
 /// first write can proceed; corrupted content is a hard error.
 pub fn load(directory: &Path) -> Result<Vault, VaultError> {
     let path = vault_path(directory);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    // The read side follows the same boundary discipline as the write
+    // side: a planted junction must not redirect the blob source, and the
+    // validated handle is read directly rather than reopening the path.
+    use std::io::Read as _;
+    let file = match crate::local_boundary::open_read_only(&path) {
+        Ok(file) => file,
+        Err(error) if error.reason == "path-not-found" => {
             return Ok(Vault {
                 directory: directory.to_path_buf(),
                 content: VaultContent {
@@ -83,6 +87,10 @@ pub fn load(directory: &Path) -> Result<Vault, VaultError> {
         }
         Err(_) => return Err(VaultError::Io),
     };
+    let mut bytes = Vec::new();
+    file.take(MAX_VAULT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| VaultError::Io)?;
     if bytes.len() > MAX_VAULT_BYTES as usize {
         return Err(VaultError::Corrupt);
     }
