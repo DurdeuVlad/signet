@@ -115,6 +115,19 @@ pub fn create(directory: &Path, name: &str) -> Result<IdentityEntry, CatalogErro
     Ok(entry)
 }
 
+/// Remove one catalog identity by opaque ID. Vault links and token
+/// credentials are a separate store and are never touched here — the
+/// private UI coordinates both removals explicitly.
+pub fn remove(directory: &Path, id: &str) -> Result<(), CatalogError> {
+    let _lock = lock_for_write(directory)?;
+    let mut entries = load_catalog(directory)?;
+    let Some(index) = entries.iter().position(|entry| entry.id == id) else {
+        return Err(CatalogError::IdentityNotFound);
+    };
+    entries.remove(index);
+    write_catalog(directory, &entries)
+}
+
 pub fn rename(directory: &Path, id: &str, new_name: &str) -> Result<IdentityEntry, CatalogError> {
     if !valid_name(new_name) {
         return Err(CatalogError::InvalidName);
@@ -288,7 +301,7 @@ fn new_entry(entries: &[IdentityEntry]) -> Result<IdentityEntry, CatalogError> {
     Err(CatalogError::OperationFailed)
 }
 
-fn random_id() -> Result<String, CatalogError> {
+pub(crate) fn random_id() -> Result<String, CatalogError> {
     let mut bytes = [0u8; 16];
     let status = unsafe {
         BCryptGenRandom(

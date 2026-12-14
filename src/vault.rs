@@ -33,6 +33,10 @@ pub enum VaultError {
     IdentityUnknown,
     InvalidField,
     TooLarge,
+    /// Referenced token record does not exist.
+    TokenUnknown,
+    /// Token record is still linked — deletion requires unlinking first.
+    TokenLinked,
 }
 
 impl VaultError {
@@ -46,8 +50,40 @@ impl VaultError {
             Self::IdentityUnknown => "identity-not-found",
             Self::InvalidField => "invalid-vault-field",
             Self::TooLarge => "vault-too-large",
+            Self::TokenUnknown => "token-not-found",
+            Self::TokenLinked => "token-still-linked",
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct IdentityRecord {
+    /// Field key → secret value. Keys and values only ever exist inside
+    /// the encryption envelope or process memory.
+    fields: std::collections::BTreeMap<String, String>,
+    /// Linked token record IDs — references only, never credentials. A
+    /// link is a private local association, not evidence of authority.
+    links: std::collections::BTreeSet<String>,
+}
+
+/// One token credential record: the single canonical store of an optional
+/// saved PIN per token and authentication role. Multiple identities share
+/// one record rather than duplicating secret copies.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct TokenRecord {
+    /// Verified token selector (strict SHA-256 hex) captured at enrollment.
+    selector: String,
+    /// Provider identity string as declared by the fixture at enrollment.
+    provider: String,
+    /// Permitted certificate SHA-256 fingerprints — explicit, never inferred.
+    certificates: std::collections::BTreeSet<String>,
+    /// Authentication role label, e.g. "user".
+    role: String,
+    /// Optional saved PIN — inside the encryption envelope only. Never an
+    /// identity field, never a public catalog value, never agent-readable.
+    pin: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
@@ -55,9 +91,10 @@ impl VaultError {
 struct VaultContent {
     schema_version: String,
     revision: u64,
-    /// Identity opaque ID → field key → secret value. Keys and values only
-    /// ever exist inside the encryption envelope or process memory.
-    identities: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// Identity opaque ID → record.
+    identities: std::collections::BTreeMap<String, IdentityRecord>,
+    /// Token opaque ID → record.
+    tokens: std::collections::BTreeMap<String, TokenRecord>,
 }
 
 fn vault_path(directory: &Path) -> PathBuf {
@@ -81,6 +118,7 @@ pub fn load(directory: &Path) -> Result<Vault, VaultError> {
                     schema_version: "1.0".into(),
                     revision: 0,
                     identities: Default::default(),
+                    tokens: Default::default(),
                 },
                 absent: true,
             });
@@ -114,11 +152,26 @@ fn decode(bytes: &[u8]) -> Result<VaultContent, VaultError> {
     let content = parsed.map_err(|_| VaultError::Corrupt)?;
     if content.schema_version != "1.0"
         || content.identities.len() > 256
+        || content.tokens.len() > 256
         || content
             .identities
             .values()
-            .any(|fields| fields.len() > MAX_FIELDS_PER_IDENTITY)
+            .any(|record| record.fields.len() > MAX_FIELDS_PER_IDENTITY)
+        || content
+            .tokens
+            .values()
+            .any(|record| record.certificates.is_empty() || record.certificates.len() > 8)
     {
+        return Err(VaultError::Corrupt);
+    }
+    // Referential integrity: a link referencing a missing token record is
+    // corruption — associations fail closed, never silently dropped.
+    let dangling = content
+        .identities
+        .values()
+        .flat_map(|record| record.links.iter())
+        .any(|token| !content.tokens.contains_key(token));
+    if dangling {
         return Err(VaultError::Corrupt);
     }
     Ok(content)
@@ -141,7 +194,7 @@ impl Vault {
         self.content
             .identities
             .get(identity_id)
-            .is_some_and(|fields| !fields.is_empty())
+            .is_some_and(|record| !record.fields.is_empty())
     }
 
     /// Store or replace one field value. Values are exact strings — no
@@ -155,29 +208,34 @@ impl Vault {
         if !valid_key(key) || value.len() > MAX_VALUE_BYTES {
             return Err(VaultError::InvalidField);
         }
-        let fields = self
+        let record = self
             .content
             .identities
             .entry(identity_id.to_string())
             .or_default();
-        if !fields.contains_key(key) && fields.len() >= MAX_FIELDS_PER_IDENTITY {
+        if !record.fields.contains_key(key) && record.fields.len() >= MAX_FIELDS_PER_IDENTITY {
             return Err(VaultError::TooLarge);
         }
-        fields.insert(key.to_string(), value.to_string());
+        record.fields.insert(key.to_string(), value.to_string());
         Ok(())
     }
 
     /// Copy of a field value for the private UI's explicit review action.
     /// Never exposed through result envelopes, argv, logs or MCP.
     pub fn field_value(&self, identity_id: &str, key: &str) -> Option<String> {
-        self.content.identities.get(identity_id)?.get(key).cloned()
+        self.content
+            .identities
+            .get(identity_id)?
+            .fields
+            .get(key)
+            .cloned()
     }
 
     pub fn field_keys(&self, identity_id: &str) -> Vec<String> {
         self.content
             .identities
             .get(identity_id)
-            .map(|fields| fields.keys().cloned().collect())
+            .map(|record| record.fields.keys().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -214,6 +272,177 @@ impl Vault {
         Ok(())
     }
 
+    /// Enroll a token record, returning its new opaque ID. The selector
+    /// and fingerprints must already be verified shapes — enrollment-time
+    /// uniqueness proof happens in the caller against a live fixture.
+    pub fn add_token(
+        &mut self,
+        selector: &str,
+        provider: &str,
+        certificates: &[String],
+        role: &str,
+    ) -> Result<String, VaultError> {
+        if !sha256_hex_shape(selector)
+            || certificates.is_empty()
+            || certificates.len() > 8
+            || !certificates.iter().all(|cert| sha256_hex_shape(cert))
+            || !bounded_label(provider)
+            || !bounded_label(role)
+        {
+            return Err(VaultError::InvalidField);
+        }
+        if self.content.tokens.len() >= 256 {
+            return Err(VaultError::TooLarge);
+        }
+        let id = self.fresh_token_id()?;
+        let unique: std::collections::BTreeSet<String> = certificates.iter().cloned().collect();
+        if unique.len() != certificates.len() {
+            return Err(VaultError::InvalidField);
+        }
+        self.content.tokens.insert(
+            id.clone(),
+            TokenRecord {
+                selector: selector.to_string(),
+                provider: provider.to_string(),
+                certificates: unique,
+                role: role.to_string(),
+                pin: None,
+            },
+        );
+        Ok(id)
+    }
+
+    fn fresh_token_id(&self) -> Result<String, VaultError> {
+        for _ in 0..8 {
+            let id = crate::identity::random_id().map_err(|_| VaultError::Io)?;
+            if !self.content.tokens.contains_key(&id) {
+                return Ok(id);
+            }
+        }
+        Err(VaultError::Io)
+    }
+
+    /// Delete a token record. Requires prior unlinking — a linked record
+    /// is never cascade-deleted, so shared credentials survive.
+    pub fn remove_token(&mut self, token_id: &str) -> Result<(), VaultError> {
+        if !self.content.tokens.contains_key(token_id) {
+            return Err(VaultError::TokenUnknown);
+        }
+        let linked = self
+            .content
+            .identities
+            .values()
+            .any(|record| record.links.contains(token_id));
+        if linked {
+            return Err(VaultError::TokenLinked);
+        }
+        self.content.tokens.remove(token_id);
+        Ok(())
+    }
+
+    /// Link one identity to one token record. Explicit associations only —
+    /// nothing is inferred from names, subjects or slots.
+    pub fn link(&mut self, identity_id: &str, token_id: &str) -> Result<(), VaultError> {
+        if !self.content.tokens.contains_key(token_id) {
+            return Err(VaultError::TokenUnknown);
+        }
+        // Identity records are created on demand exactly as in set_field;
+        // the private UI validates the ID against the catalog listing.
+        self.content
+            .identities
+            .entry(identity_id.to_string())
+            .or_default()
+            .links
+            .insert(token_id.to_string());
+        Ok(())
+    }
+
+    /// Unlink removes only that one relationship — never the token record,
+    /// the PIN, other identities or other links.
+    pub fn unlink(&mut self, identity_id: &str, token_id: &str) -> Result<(), VaultError> {
+        if !self.content.tokens.contains_key(token_id) {
+            return Err(VaultError::TokenUnknown);
+        }
+        if let Some(record) = self.content.identities.get_mut(identity_id) {
+            record.links.remove(token_id);
+        }
+        Ok(())
+    }
+
+    pub fn linked_tokens(&self, identity_id: &str) -> Vec<String> {
+        self.content
+            .identities
+            .get(identity_id)
+            .map(|record| record.links.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Identities linked to one token — used to warn about affected
+    /// identities before explicit PIN removal.
+    pub fn token_users(&self, token_id: &str) -> Vec<String> {
+        self.content
+            .identities
+            .iter()
+            .filter(|(_, record)| record.links.contains(token_id))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn token_exists(&self, token_id: &str) -> bool {
+        self.content.tokens.contains_key(token_id)
+    }
+
+    /// Store or replace the optional PIN for one token record. Replacing
+    /// affects only this single record; a failed login never clears it.
+    pub fn set_pin(&mut self, token_id: &str, pin: &str) -> Result<(), VaultError> {
+        if pin.is_empty() || pin.len() > 64 || pin.bytes().any(|byte| byte < 0x20) {
+            return Err(VaultError::InvalidField);
+        }
+        let Some(record) = self.content.tokens.get_mut(token_id) else {
+            return Err(VaultError::TokenUnknown);
+        };
+        record.pin = Some(pin.to_string());
+        Ok(())
+    }
+
+    /// Explicit PIN removal — never a consequence of failed authentication.
+    pub fn clear_pin(&mut self, token_id: &str) -> Result<(), VaultError> {
+        let Some(record) = self.content.tokens.get_mut(token_id) else {
+            return Err(VaultError::TokenUnknown);
+        };
+        record.pin = None;
+        Ok(())
+    }
+
+    pub fn has_pin(&self, token_id: &str) -> bool {
+        self.content
+            .tokens
+            .get(token_id)
+            .is_some_and(|record| record.pin.is_some())
+    }
+
+    /// Copy of the stored PIN for the private authentication flow only.
+    /// Never exposed through result envelopes, argv, logs or MCP.
+    pub fn pin_value(&self, token_id: &str) -> Option<String> {
+        self.content.tokens.get(token_id)?.pin.clone()
+    }
+
+    /// Certificate fingerprints permitted for one token record — explicit
+    /// enrollment-time bindings, never inferred authority.
+    pub fn token_certificates(&self, token_id: &str) -> Vec<String> {
+        self.content
+            .tokens
+            .get(token_id)
+            .map(|record| record.certificates.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Remove an identity record and its links only — shared token
+    /// records and their credentials are preserved untouched.
+    pub fn remove_identity(&mut self, identity_id: &str) {
+        self.content.identities.remove(identity_id);
+    }
+
     pub fn is_absent(&self) -> bool {
         self.absent
     }
@@ -232,6 +461,21 @@ fn valid_key(key: &str) -> bool {
 /// semantics, so use ReplaceFile-style MoveFileExW behavior through the
 /// same verified primitive the catalog writer uses — here replacement is
 /// intended, unlike publish's no-overwrite contract.
+fn sha256_hex_shape(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn bounded_label(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.'))
+}
+
 fn write_atomic(directory: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
