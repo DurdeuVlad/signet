@@ -209,3 +209,122 @@ fn malformed_and_oversized_plans_reject_distinctly() {
         .expect_err("wrong schema refuses");
     assert_eq!(error, FillRunError::PlanMalformed);
 }
+
+
+// ---- issue #126 evidence: the delegated approval ceremony ----
+
+use signet::form_fill_run::{approve_fill_delegated, execute_fill_delegated};
+
+fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>, Vec<u8>, std::path::PathBuf) {
+    let dir = workspace(tag);
+    let vault_dir = dir.join("vault");
+    enroll(&vault_dir, "person.fullname", "Sintetic Delegated");
+    let input = valid_form_pdf();
+    let plan = plan_for(&input, &[("full_name", "person.fullname")]);
+    let output = dir.join("delegated.pdf");
+    (vault_dir, output, input, plan, dir)
+}
+
+fn approving(answer: &'static str) -> impl FnMut(&str) -> Result<String, FillRunError> {
+    move |_| Ok(answer.to_string())
+}
+
+#[test]
+fn minted_approval_executes_byte_exactly_and_replay_refuses() {
+    let (vault_dir, output, input, plan, _) = setup("happy");
+    let token = approve_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, 1000, &mut approving("approve"),
+    )
+    .expect("human approval mints");
+    let receipt = execute_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, &token, 1001,
+    )
+    .expect("minted approval executes");
+    assert_eq!(receipt.fields_filled, 1);
+    assert!(output.exists(), "the delegated fill wrote the output");
+    // Replay: the same token is single-use — a second execute refuses.
+    let output2 = output.with_file_name("replay.pdf");
+    // Same destination required for digest equality; use the same path
+    // after removing the output so only the replay protection fires.
+    std::fs::remove_file(&output).unwrap();
+    let error = execute_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, &token, 1002,
+    )
+    .expect_err("replayed token refuses");
+    assert_eq!(error, FillRunError::AuthorizationUnavailable, "single-use consumption");
+    assert!(!output.exists(), "replay writes nothing");
+    let _ = output2;
+}
+
+#[test]
+fn forged_and_substituted_approvals_refuse_before_any_write() {
+    let (vault_dir, output, input, plan, _) = setup("forgery");
+    let token = approve_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, 1000, &mut approving("approve"),
+    )
+    .unwrap();
+    // Forged token.
+    let error = execute_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, "forged-token", 1001,
+    )
+    .expect_err("forgery refuses");
+    assert_eq!(error, FillRunError::AuthorizationUnavailable);
+    assert!(!output.exists());
+    // Substituted destination: same token, different output path —
+    // the digest binding catches it.
+    let other = output.with_file_name("other.pdf");
+    let error = execute_fill_delegated(
+        &plan, &input, &other, &vault_dir, &vault_dir, &token, 1001,
+    )
+    .expect_err("destination substitution refuses");
+    assert_eq!(error, FillRunError::AuthorizationUnavailable);
+    assert!(!other.exists());
+    // Substituted plan bytes: different plan content altogether.
+    let mut wrong_plan = plan.clone();
+    wrong_plan[10] ^= 1;
+    let error = execute_fill_delegated(
+        &wrong_plan, &input, &output, &vault_dir, &vault_dir, &token, 1001,
+    )
+    .expect_err("plan substitution refuses");
+    // Either malformed-parse or binding mismatch — never execution.
+    assert!(
+        matches!(error, FillRunError::PlanMalformed | FillRunError::AuthorizationUnavailable | FillRunError::InputDrift),
+        "substitution refuses distinctly: {error:?}"
+    );
+}
+
+#[test]
+fn vault_mutation_between_approval_and_execution_voids_the_delegation() {
+    let (vault_dir, output, input, plan, _) = setup("vaultdrift");
+    let token = approve_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, 1000, &mut approving("approve"),
+    )
+    .unwrap();
+    // The vault mutates AFTER approval — the exact substitution the
+    // revision binding exists to defeat.
+    let mut vault = vault::load(&vault_dir).unwrap();
+    vault.set_field(IDENTITY, "person.fullname", "Substituted Value").unwrap();
+    vault.save().unwrap();
+    let error = execute_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, &token, 1001,
+    )
+    .expect_err("vault drift voids the delegation");
+    assert_eq!(error, FillRunError::AuthorizationUnavailable, "revision binding exact");
+    assert!(!output.exists(), "a voided delegation never writes");
+}
+
+#[test]
+fn declined_delegation_mints_nothing() {
+    let (vault_dir, output, input, plan, _) = setup("decline");
+    let error = approve_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, 1000, &mut approving("no"),
+    )
+    .expect_err("decline refuses");
+    assert_eq!(error, FillRunError::Declined);
+    // No token exists to execute with — a random string fails.
+    let error = execute_fill_delegated(
+        &plan, &input, &output, &vault_dir, &vault_dir, "anything", 1001,
+    )
+    .expect_err("no delegation exists");
+    assert_eq!(error, FillRunError::AuthorizationUnavailable);
+}
