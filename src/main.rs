@@ -111,6 +111,13 @@ enum Invocation {
         fixture: Option<PathBuf>,
         fingerprint: Option<String>,
     },
+    CertExportPreview {
+        fixture: PathBuf,
+        fingerprint: String,
+        output: PathBuf,
+        plan_out: Option<PathBuf>,
+    },
+
     FormPreview {
         input: PathBuf,
         mapping: PathBuf,
@@ -169,6 +176,12 @@ fn main() -> ExitCode {
                 fixture,
                 fingerprint,
             } => cert_inspect(fixture, fingerprint, json),
+            Invocation::CertExportPreview {
+                fixture,
+                fingerprint,
+                output,
+                plan_out,
+            } => cert_export_preview(fixture, fingerprint, output, plan_out, json),
             Invocation::FormPreview {
                 input,
                 mapping,
@@ -404,6 +417,14 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         return parse_doctor_run(&positional[2..])
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("doctor-run"));
+    }
+    if positional.len() >= 2
+        && first == Some(OsStr::new("cert"))
+        && positional[1].as_os_str() == OsStr::new("export-preview")
+    {
+        return parse_cert_export_preview(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("cert-export-preview"));
     }
     if positional.len() >= 2
         && first == Some(OsStr::new("cert"))
@@ -757,6 +778,92 @@ fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, jso
         ),
         Err(reason) => fail(reason),
     }
+}
+
+fn parse_cert_export_preview(args: &[OsString]) -> Option<Invocation> {
+    let mut fixture = None;
+    let mut fingerprint = None;
+    let mut output = None;
+    let mut plan_out = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        if index + 1 >= args.len() {
+            return None;
+        }
+        if flag == "--fixture" && fixture.is_none() {
+            fixture = Some(PathBuf::from(args[index + 1].as_os_str()));
+        } else if flag == "--fingerprint" && fingerprint.is_none() {
+            fingerprint = Some(args[index + 1].to_str()?.to_string());
+        } else if flag == "--output" && output.is_none() {
+            output = Some(PathBuf::from(args[index + 1].as_os_str()));
+        } else if flag == "--plan-out" && plan_out.is_none() {
+            plan_out = Some(PathBuf::from(args[index + 1].as_os_str()));
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    Some(Invocation::CertExportPreview {
+        fixture: fixture?,
+        fingerprint: fingerprint?,
+        output: output?,
+        plan_out,
+    })
+}
+
+fn export_plan_json(preview: &signet::token::ExportPreview, fixture: &std::path::Path) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "signet.cert.export.plan.v1",
+        "fixture": fixture.to_string_lossy(),
+        "fixture_sha256": preview.fixture_sha256,
+        "fingerprint": preview.fingerprint,
+        "output": preview.output,
+    })
+}
+
+/// Export preview validates the certificate resolution and destination
+/// without writing the certificate — the optional plan file is the
+/// only persistent artifact, published atomically without overwrite.
+fn cert_export_preview(
+    fixture: PathBuf,
+    fingerprint: String,
+    output: PathBuf,
+    plan_out: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
+    let preview = match signet::token::export_preview_fixture(&fixture, &fingerprint, &output) {
+        Ok(preview) => preview,
+        Err(error) => {
+            return emit(
+                ResultEnvelope::failure(
+                    "cert-export-preview",
+                    SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
+                ),
+                json,
+            )
+        }
+    };
+    if let Some(destination) = &plan_out {
+        let plan = export_plan_json(&preview, &fixture);
+        if signet::publish::publish_new_file(destination, plan.to_string().as_bytes()).is_err() {
+            return emit(
+                ResultEnvelope::failure(
+                    "cert-export-preview",
+                    SemanticError::with_code(ErrorKind::InvalidInput, "cert-export-plan-out-publish-failed"),
+                ),
+                json,
+            );
+        }
+    }
+    emit(
+        ResultEnvelope::success(
+            "cert-export-preview",
+            ResultData::CertExportPreview(Box::new(preview), plan_out.is_some()),
+            &[],
+        ),
+        json,
+    )
 }
 
 fn parse_cert_inspect(args: &[OsString]) -> Option<Invocation> {

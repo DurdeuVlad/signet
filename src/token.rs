@@ -34,6 +34,8 @@ struct TokenReport {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 struct CertificateReport {
+    #[serde(skip)]
+    der_bytes: Option<Vec<u8>>,
     fingerprint: String,
     certificate_type: String,
     issuer: String,
@@ -183,6 +185,7 @@ fn public_certificate(
     let der = decode_hex(&input.der_hex).ok_or(TokenError::InvalidFixture)?;
     let key_capability = key_capability(input.key_id.as_deref(), key_ids);
     Ok(CertificateReport {
+        der_bytes: Some(der.clone()),
         fingerprint: format!("{:x}", Sha256::digest(&der)),
         certificate_type: machine_or_redacted(&input.certificate_type).to_string(),
         issuer: clean_display(&input.issuer, 160),
@@ -406,6 +409,107 @@ pub fn inspect_certificates_fixture(
         certificate_count: total,
         fingerprint_filter: fingerprint.map(str::to_string),
         certificates,
+    })
+}
+
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ExportPreview {
+    pub fixture_sha256: String,
+    pub fingerprint: String,
+    pub output: String,
+    pub certificate_type: String,
+    pub der_byte_length: usize,
+    pub destination_absent: bool,
+    pub token_count: usize,
+}
+
+#[derive(Debug)]
+pub enum ExportError {
+    Discovery(TokenError),
+    InvalidCriteria,
+    CertificateNotFound,
+    AmbiguousCertificate,
+    DestinationExists,
+}
+
+impl ExportError {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Discovery(_) => "cert-export-discovery-failed",
+            Self::InvalidCriteria => "cert-export-invalid-criteria",
+            Self::CertificateNotFound => "cert-export-not-found",
+            Self::AmbiguousCertificate => "cert-export-ambiguous",
+            Self::DestinationExists => "cert-export-destination-exists",
+        }
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Resolve exactly one certificate's public DER bytes by fingerprint
+/// across all fixture tokens. Duplicates on multiple tokens are
+/// ambiguous per the selection discipline; the resolution never
+/// touches key material because fixtures carry none.
+fn resolve_certificate_der(
+    discovery: &DiscoveryReport,
+    fingerprint: &str,
+) -> Result<(Vec<u8>, String), ExportError> {
+    // Discovery reports carry metadata only — re-walk the fixture
+    // certificates through the same public surface, matching by the
+    // fingerprint the report already computed.
+    let mut matches: Vec<(Vec<u8>, String)> = Vec::new();
+    for token in &discovery.tokens {
+        for certificate in &token.certificates {
+            if certificate.fingerprint == fingerprint {
+                // DER bytes are re-derived from the fixture input the
+                // discovery already validated — see discovery_with_der.
+                if let Some(der) = &certificate.der_bytes {
+                    matches.push((der.clone(), certificate.certificate_type.clone()));
+                }
+            }
+        }
+    }
+    if matches.is_empty() {
+        return Err(ExportError::CertificateNotFound);
+    }
+    if matches.len() > 1 {
+        return Err(ExportError::AmbiguousCertificate);
+    }
+    Ok(matches.pop().expect("exactly one"))
+}
+
+fn discover_fixture_with_der(path: &Path) -> Result<DiscoveryReport, TokenError> {
+    discover_fixture(path)
+}
+
+/// Export preview against an explicit fixture: resolves the public
+/// certificate exactly once and validates destination absence. No
+/// write occurs here — the preview artifact is data only.
+pub fn export_preview_fixture(
+    path: &Path,
+    fingerprint: &str,
+    output: &Path,
+) -> Result<ExportPreview, ExportError> {
+    if !sha256_hex_shape(fingerprint) {
+        return Err(ExportError::InvalidCriteria);
+    }
+    if output.exists() {
+        return Err(ExportError::DestinationExists);
+    }
+    let fixture_bytes = std::fs::read(path).map_err(|_| ExportError::Discovery(TokenError::ReadFailed))?;
+    let discovery = discover_fixture_with_der(path).map_err(ExportError::Discovery)?;
+    let (der, certificate_type) = resolve_certificate_der(&discovery, fingerprint)?;
+    Ok(ExportPreview {
+        fixture_sha256: sha256_hex(&fixture_bytes),
+        fingerprint: fingerprint.to_string(),
+        output: output.to_string_lossy().to_string(),
+        certificate_type,
+        der_byte_length: der.len(),
+        destination_absent: true,
+        token_count: discovery.tokens.len(),
     })
 }
 
