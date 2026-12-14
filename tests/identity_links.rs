@@ -161,9 +161,11 @@ fn wrong_pin_locks_after_one_attempt_without_credential_mutation() {
     assert_eq!(port.login_once("0000"), AuthOutcome::WrongPin);
     assert!(port.is_locked());
     assert_eq!(port.attempts(), 1);
-    // Even the correct PIN is now refused: locked means locked.
+    // Even the correct PIN is now refused: locked means locked. The
+    // post-lock call is still counted — a retrying caller can never hide
+    // behind the lockout.
     assert_eq!(port.login_once("9999"), AuthOutcome::Locked);
-    assert_eq!(port.attempts(), 1);
+    assert_eq!(port.attempts(), 2);
     // Structural separation: the port cannot reach the vault at all, so
     // the credential is trivially unchanged. The end-to-end flow property
     // (failure never deletes) is proven at the wired enforcement point in
