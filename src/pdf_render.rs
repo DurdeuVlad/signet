@@ -53,7 +53,7 @@ pub fn render_page_png(
     page_index: u32,
     max_dimension: u32,
 ) -> Result<RenderedPage, RenderError> {
-    if bytes.len() > MAX_RENDER_INPUT_BYTES {
+    if bytes.len() > MAX_RENDER_INPUT_BYTES || max_dimension == 0 {
         return Err(RenderError::UnrenderableInput);
     }
     let max_dimension = max_dimension.min(MAX_OUTPUT_DIMENSION);
@@ -64,15 +64,21 @@ pub fn render_page_png(
         let output = source
             .GetOutputStreamAt(0)
             .map_err(|_| RenderError::RendererFailed)?;
-        let writer = DataWriter::CreateDataWriter(&output).map_err(|_| RenderError::RendererFailed)?;
+        let writer =
+            DataWriter::CreateDataWriter(&output).map_err(|_| RenderError::RendererFailed)?;
         writer
             .WriteBytes(bytes)
             .map_err(|_| RenderError::RendererFailed)?;
-        writer
+        let stored = writer
             .StoreAsync()
             .map_err(|_| RenderError::RendererFailed)?
             .join()
             .map_err(|_| RenderError::RendererFailed)?;
+        if stored as usize != bytes.len() {
+            // The bytes handed to the renderer must be exactly the bytes the
+            // caller validated — a partial commit fails closed.
+            return Err(RenderError::RendererFailed);
+        }
         writer
             .DetachStream()
             .map_err(|_| RenderError::RendererFailed)?;
@@ -81,7 +87,18 @@ pub fn render_page_png(
         .map_err(|_| RenderError::UnrenderableInput)?
         .join()
         .map_err(|_| RenderError::UnrenderableInput)?;
-    let page_count = document.PageCount().map_err(|_| RenderError::RendererFailed)?;
+    if document
+        .IsPasswordProtected()
+        .map_err(|_| RenderError::RendererFailed)?
+    {
+        // Encrypted input is rejected, never rasterized — the spec-mandated
+        // fail-closed behavior, enforced explicitly rather than assumed
+        // from load failure.
+        return Err(RenderError::UnrenderableInput);
+    }
+    let page_count = document
+        .PageCount()
+        .map_err(|_| RenderError::RendererFailed)?;
     if page_index >= page_count {
         return Err(RenderError::UnsupportedPage);
     }
@@ -89,10 +106,13 @@ pub fn render_page_png(
         .GetPage(page_index)
         .map_err(|_| RenderError::UnsupportedPage)?;
     let size = page.Size().map_err(|_| RenderError::RendererFailed)?;
-    let longest = size.Width.max(size.Height);
-    if longest <= 0.0 {
+    if !(size.Width.is_finite() && size.Height.is_finite())
+        || size.Width <= 0.0
+        || size.Height <= 0.0
+    {
         return Err(RenderError::UnrenderableInput);
     }
+    let longest = size.Width.max(size.Height);
     // Fit the longest side to the dimension cap, preserving aspect ratio;
     // never upscale absurdly small pages beyond a factor of four.
     let scale = (max_dimension as f32 / longest).min(4.0);
@@ -119,11 +139,14 @@ pub fn render_page_png(
         .GetInputStreamAt(0)
         .map_err(|_| RenderError::RendererFailed)?;
     let reader = DataReader::CreateDataReader(&input).map_err(|_| RenderError::RendererFailed)?;
-    reader
+    let loaded = reader
         .LoadAsync(length as u32)
         .map_err(|_| RenderError::RendererFailed)?
         .join()
         .map_err(|_| RenderError::RendererFailed)?;
+    if loaded as u64 != length {
+        return Err(RenderError::RendererFailed);
+    }
     let mut png = vec![0u8; length as usize];
     reader
         .ReadBytes(&mut png)
