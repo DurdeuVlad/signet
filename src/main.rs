@@ -129,6 +129,9 @@ enum Invocation {
         tsa_endpoint: String,
         authorized_tsas: Vec<String>,
     },
+    TimestampExecute {
+        plan: PathBuf,
+    },
     DocumentPreview {
         path: PathBuf,
         page: u32,
@@ -247,6 +250,7 @@ fn main() -> ExitCode {
                 tsa_endpoint,
                 authorized_tsas,
             } => timestamp_preview(path, output, profile, tsa_endpoint, authorized_tsas, json),
+            Invocation::TimestampExecute { plan } => timestamp_execute_verb(plan, json),
             Invocation::DocumentPreview {
                 path,
                 page,
@@ -567,6 +571,11 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("timestamp-preview"));
     }
+    if first == Some(OsStr::new("timestamp")) && subcommand == Some(OsStr::new("execute")) {
+        return parse_timestamp_execute(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("timestamp-execute"));
+    }
     let token_select =
         first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("select"));
     if token_select {
@@ -853,6 +862,18 @@ fn parse_crypto_encrypt(args: &[OsString], execute: bool) -> Option<Invocation> 
     }
 }
 
+
+fn parse_timestamp_execute(args: &[OsString]) -> Option<Invocation> {
+    // Exactly one input: the canonical plan file. There is no
+    // authorization flag — the plan itself IS the authorization,
+    // bound at mint time; nothing may be added at execution.
+    if args.len() == 2 && args[0].as_os_str() == OsStr::new("--plan") {
+        return Some(Invocation::TimestampExecute {
+            plan: PathBuf::from(&args[1]),
+        });
+    }
+    None
+}
 
 fn parse_timestamp_preview(args: &[OsString]) -> Option<Invocation> {
     // INPUT --profile P --tsa URL [--output O] — flag pairs in any order,
@@ -2161,6 +2182,41 @@ fn pdf_sign_preview(
             PDF_SIGN_PREVIEW_WARNINGS,
         ),
         Err(error) => ResultEnvelope::failure("pdf-sign-preview", sign_preview_error(error)),
+    };
+    emit(result, json)
+}
+
+fn timestamp_execute_verb(plan: PathBuf, json: bool) -> ExitCode {
+    use signet::timestamp_execute::{ExecuteError, execute_plan};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let result = match std::fs::read_to_string(&plan) {
+        Err(_) => ResultEnvelope::failure(
+            "timestamp-execute",
+            SemanticError::with_code(ErrorKind::InvalidInput, "plan-unreadable"),
+        ),
+        Ok(text) => match execute_plan(&text, now) {
+            Ok(receipt) => ResultEnvelope::success(
+                "timestamp-execute",
+                ResultData::TimestampExecute(Box::new(receipt)),
+                &[],
+            ),
+            Err(error) => {
+                let kind = match error {
+                    ExecuteError::PlanUnreadable
+                    | ExecuteError::PlanInvalid
+                    | ExecuteError::PlanIncomplete => ErrorKind::InvalidInput,
+                    ExecuteError::AuthorizationUnbound => ErrorKind::MissingToken,
+                    _ => ErrorKind::OperationBlocked,
+                };
+                ResultEnvelope::failure(
+                    "timestamp-execute",
+                    SemanticError::new(kind, error.reason(), "Timestamp execution failed."),
+                )
+            }
+        },
     };
     emit(result, json)
 }
