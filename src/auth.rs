@@ -52,10 +52,12 @@ pub fn login_attempt(token_exists: bool, pin: &str, port: &mut impl AuthPort) ->
 /// vault is only read, never written — a rejected stored PIN is
 /// preserved, never automatically deleted or retried.
 pub fn login_with_stored(vault: &Vault, token_id: &str, port: &mut impl AuthPort) -> LoginOutcome {
-    let Some(pin) = vault.pin_value(token_id) else {
+    let Some(mut pin) = vault.pin_value(token_id) else {
         return LoginOutcome::TokenUnknown;
     };
-    login_attempt(true, &pin, port)
+    let outcome = login_attempt(true, &pin, port);
+    zeroize(&mut pin);
+    outcome
 }
 
 /// Persist a PIN after successful login and explicit consent. Returns
@@ -63,6 +65,15 @@ pub fn login_with_stored(vault: &Vault, token_id: &str, port: &mut impl AuthPort
 /// is not persisted rather than claiming it.
 pub fn persist_pin(vault: &mut Vault, token_id: &str, pin: &str) -> bool {
     vault.set_pin(token_id, pin).is_ok() && vault.save().is_ok()
+}
+
+/// Scrub a PIN buffer before dropping it. Best-effort: copies inside
+/// terminal line discipline or library internals are outside reach, but
+/// the owned heap buffer must not retire with plaintext intact.
+fn zeroize(pin: &mut String) {
+    unsafe {
+        std::ptr::write_bytes(pin.as_mut_ptr(), 0, pin.len());
+    }
 }
 
 /// Interactive outcome surface for the private console. Static strings
@@ -175,9 +186,7 @@ Press Enter to continue."
     let outcome = login_attempt(true, &pin, port);
     if outcome != LoginOutcome::Success {
         let mut pin = pin;
-        unsafe {
-            std::ptr::write_bytes(pin.as_mut_ptr(), 0, pin.len());
-        }
+        zeroize(&mut pin);
         return report_outcome(outcome, prompt, false);
     }
     // Login succeeded — informed, explicit consent before storing. The
@@ -188,18 +197,19 @@ Press Enter to continue."
     .unwrap_or_default();
     if consent.trim() != "YES" {
         let mut pin = pin;
-        unsafe {
-            std::ptr::write_bytes(pin.as_mut_ptr(), 0, pin.len());
-        }
+        zeroize(&mut pin);
         return note(
             prompt,
             "Authenticated. The PIN was not stored.",
             AuthReport::AuthenticatedNotStored,
         );
     }
+    let mut pin = pin;
     let mut vault = match crate::vault::load(directory) {
         Ok(vault) => vault,
         Err(_) => {
+            // This is the worst path to leak: the PIN is confirmed good.
+            zeroize(&mut pin);
             return note(
                 prompt,
                 "Authenticated, but the vault became unavailable. The PIN was not persisted.",
@@ -208,10 +218,7 @@ Press Enter to continue."
         }
     };
     let stored = persist_pin(&mut vault, &token_id, &pin);
-    let mut pin = pin;
-    unsafe {
-        std::ptr::write_bytes(pin.as_mut_ptr(), 0, pin.len());
-    }
+    zeroize(&mut pin);
     if stored {
         note(
             prompt,
