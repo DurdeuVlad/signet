@@ -155,6 +155,10 @@ pub enum ResultData {
         recipient_count: u32,
         byte_length: u64,
     },
+    CryptoDecryptPreview(Box<crate::encrypt_preview::EnvelopePreview>),
+    CryptoDecryptExecute {
+        byte_length: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -390,6 +394,19 @@ integrity={}",
 recipients={recipient_count}
 byte_length={byte_length}")
                 .expect("writing to a string"),
+            ResultData::CryptoDecryptPreview(preview) => write!(
+                output,
+                "
+recipients={}
+key_availability={}
+plaintext_obtained={}",
+                preview.recipient_count, preview.key_availability, preview.plaintext_obtained
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoDecryptExecute { byte_length } => {
+                write!(output, "
+byte_length={byte_length}").expect("writing to a string")
+            }
             ResultData::TokenSelect(report) => write!(
                 output,
                 "\nselection={}",
@@ -517,6 +534,12 @@ byte_length={byte_length}")
                 recipient_count,
                 byte_length,
             } => format!("{{\"recipient_count\":{recipient_count},\"byte_length\":{byte_length}}}"),
+            ResultData::CryptoDecryptPreview(preview) => {
+                serde_json::to_string(preview).expect("decrypt preview serialization")
+            }
+            ResultData::CryptoDecryptExecute { byte_length } => {
+                format!("{{\"byte_length\":{byte_length}}}")
+            }
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
             }
