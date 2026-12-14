@@ -25,6 +25,14 @@ pub enum TimestampError {
     NonceMismatch,
     /// The response carries no token where one is required.
     TokenAbsent,
+    /// The token is not a parseable verifiable CMS structure.
+    TokenMalformed,
+    /// The TSA signature over the TSTInfo does not validate
+    /// cryptographically. This is distinct from trust: a valid
+    /// signature proves integrity only, never that the TSA is
+    /// trusted or its certificate current — that separation is the
+    /// spec's explicit vocabulary.
+    SignatureInvalid,
 }
 
 impl TimestampError {
@@ -35,6 +43,8 @@ impl TimestampError {
             Self::ImprintMismatch => "timestamp-imprint-mismatch-substitution-refused",
             Self::NonceMismatch => "timestamp-nonce-mismatch-substitution-refused",
             Self::TokenAbsent => "timestamp-token-absent",
+            Self::TokenMalformed => "timestamp-token-malformed",
+            Self::SignatureInvalid => "timestamp-signature-invalid-integrity-only",
         }
     }
 }
@@ -182,6 +192,23 @@ pub struct ResponseFacts {
     pub nonce: Option<u64>,
 }
 
+/// Extract the raw DER bytes of the timestamp token — the second
+/// element of the response SEQUENCE — for cryptographic verification.
+pub fn extract_token_der(response_der: &[u8]) -> Result<Vec<u8>, TimestampError> {
+    let top = parse_tlv(response_der).ok_or(TimestampError::MalformedResponse)?;
+    if top.tag != 0x30 {
+        return Err(TimestampError::MalformedResponse);
+    }
+    let status_seq = parse_tlv(top.content).ok_or(TimestampError::MalformedResponse)?;
+    if status_seq.rest.is_empty() {
+        return Err(TimestampError::TokenAbsent);
+    }
+    let token_start = status_seq.rest;
+    let token = parse_tlv(token_start).ok_or(TimestampError::MalformedResponse)?;
+    let consumed = token_start.len() - token.rest.len();
+    Ok(token_start[..consumed].to_vec())
+}
+
 /// Parse a TimeStampResp structure: SEQUENCE { status SEQUENCE {
 /// INTEGER }, timeStampToken [0]... OPTIONAL }. The token itself is
 /// a CMS ContentInfo whose verification is a separate concern.
@@ -275,4 +302,84 @@ pub fn validate_response(
         }
     }
     Ok(())
+}
+
+/// Verify the CMS signature of a timestamp token through the Windows
+/// platform and extract its encapsulated content — the TSTInfo. The
+/// verification is cert-explicit in effect: the signer certificate
+/// rides inside the message, so signature validation needs no store
+/// lookup. CRITICAL honesty boundary: this proves cryptographic
+/// integrity of the TSA signature only. It says nothing about TSA
+/// certificate trust, chain validity or revocation — the spec
+/// distinguishes those explicitly, and callers must never present a
+/// verified signature as a trusted timestamp.
+#[cfg(windows)]
+pub fn verify_token_signature(token_der: &[u8]) -> Result<Vec<u8>, TimestampError> {
+    use std::ptr;
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_VERIFY_MESSAGE_PARA, CryptVerifyMessageSignature, PKCS_7_ASN_ENCODING,
+        X509_ASN_ENCODING,
+    };
+    let parameters = CRYPT_VERIFY_MESSAGE_PARA {
+        cbSize: std::mem::size_of::<CRYPT_VERIFY_MESSAGE_PARA>() as u32,
+        dwMsgAndCertEncodingType: X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+        ..Default::default()
+    };
+    // Size query for the decoded content first.
+    let mut size = 0u32;
+    let sized = unsafe {
+        CryptVerifyMessageSignature(
+            &raw const parameters,
+            0,
+            token_der.as_ptr(),
+            token_der.len() as u32,
+            ptr::null_mut(),
+            &mut size,
+            ptr::null_mut(),
+        )
+    };
+    if sized == 0 || size == 0 {
+        return Err(TimestampError::SignatureInvalid);
+    }
+    let mut content = vec![0u8; size as usize];
+    let verified = unsafe {
+        CryptVerifyMessageSignature(
+            &raw const parameters,
+            0,
+            token_der.as_ptr(),
+            token_der.len() as u32,
+            content.as_mut_ptr(),
+            &mut size,
+            ptr::null_mut(),
+        )
+    };
+    if verified == 0 {
+        return Err(TimestampError::SignatureInvalid);
+    }
+    content.truncate(size as usize);
+    Ok(content)
+}
+
+/// The complete cryptographic validation path for a timestamp
+/// response: parse structure, extract the token, verify the TSA
+/// signature over the TSTInfo through platform machinery, then bind
+/// imprint and nonce against the original request. Every failure
+/// class is distinct — a valid binding over an invalid signature is
+/// never accepted because verification runs first.
+#[cfg(windows)]
+pub fn validate_token_cryptographically(
+    response_der: &[u8],
+    expected_digest: &[u8],
+    expected_nonce: u64,
+) -> Result<(), TimestampError> {
+    let facts = parse_response(response_der)?;
+    if facts.status > 1 {
+        return Err(TimestampError::TsaRefused);
+    }
+    let token_der = extract_token_der(response_der)?;
+    if token_der.len() < 8 {
+        return Err(TimestampError::TokenMalformed);
+    }
+    let tstinfo = verify_token_signature(&token_der)?;
+    validate_response(response_der, Some(&tstinfo), expected_digest, expected_nonce)
 }
