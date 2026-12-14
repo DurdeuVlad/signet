@@ -376,7 +376,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     {
         return Ok((Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())), json));
     }
-    if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("run") {
+    if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("preview") {
         return parse_doctor_preview(&positional[2..])
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("doctor-preview"));
