@@ -51,10 +51,12 @@ impl FakeAuthPort {
 
 impl AuthPort for FakeAuthPort {
     fn login_once(&mut self, pin: &str) -> AuthOutcome {
+        // Count every call including post-lock ones: instrumentation must
+        // expose a retrying caller rather than hiding it behind the lock.
+        self.attempts += 1;
         if self.locked {
             return AuthOutcome::Locked;
         }
-        self.attempts += 1;
         if pin == self.correct_pin {
             AuthOutcome::Success
         } else {
