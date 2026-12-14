@@ -119,6 +119,8 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "signet_describe_contracts",
             "pdf_verify_inspect",
             "pdf_verify_run",
+            "crypto_encrypt_execute",
+            "crypto_decrypt_execute",
             "crypto_encrypt_preview",
             "crypto_decrypt_preview",
             "identity_list",
