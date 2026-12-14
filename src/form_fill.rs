@@ -213,16 +213,19 @@ pub fn execute_fill(
     ) {
         acroform_mut.set("NeedAppearances", lopdf::Object::Boolean(true));
     }
-    // Atomic output: temporary + rename, never overwrite.
-    let temporary = output_path.with_extension("fill-tmp");
-    document.save(&temporary).map_err(|_| FillError::Io)?;
-    if output_path.exists() {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(FillError::OutputExists);
-    }
-    std::fs::rename(&temporary, output_path).map_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-        FillError::Io
+    // Atomic publication through the established primitive: operation-
+    // owned unique temporary, write+sync, rename-no-replace — the
+    // correct Windows no-overwrite semantic, since std rename replaces
+    // on Windows and a check-then-rename pair races. Collision and
+    // interruption can never overwrite; durability doubt is honest.
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).map_err(|_| FillError::Io)?;
+    crate::publish::publish_new_file(output_path, &bytes).map_err(|error| {
+        if matches!(error.kind, crate::publish::PublishErrorKind::Collision) {
+            FillError::OutputExists
+        } else {
+            FillError::Io
+        }
     })?;
     Ok(())
 }

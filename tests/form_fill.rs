@@ -272,3 +272,67 @@ fn signed_document_is_never_altered() {
     let input = form_pdf_with(vec![], vec![text_field("full_name", vec![]), sig_field]);
     expect_rejection(&input, &[("full_name", "value")], FillError::SignedOrCertified, "signed");
 }
+
+
+// ---- slice C acceptance evidence: write-path collision safety ----
+
+#[test]
+fn second_fill_to_same_destination_rejects_with_first_content_untouched() {
+    let dir = workspace("collision");
+    let input = valid_form_pdf();
+    let mappings = [("full_name", "first occupant")];
+    let output = dir.join("contested.pdf");
+    let (approval, _, sha256) = approved(&dir, &input, &mappings, "c1");
+    // approved() derives the output name from its tag — use direct
+    // construction here for exact destination control.
+    let output_string = output.display().to_string();
+    let review1 = FillReview { document_sha256: &sha256, mappings: &mappings, output_path: &output_string };
+    let approval1 = approve_fill(&review1, true, 1000).unwrap();
+    execute_fill(&input, &approval1, &mappings, &sha256, &output).expect("first fill wins");
+    let winner_bytes = std::fs::read(&output).unwrap();
+    // A second independent fill — fully approved for the same
+    // destination — must lose the race at the atomic primitive, and
+    // the winner's bytes must survive untouched.
+    let mappings2 = [("full_name", "hostile replacement")];
+    let review2 = FillReview { document_sha256: &sha256, mappings: &mappings2, output_path: &output_string };
+    let approval2 = approve_fill(&review2, true, 1001).unwrap();
+    let error = execute_fill(&input, &approval2, &mappings2, &sha256, &output)
+        .expect_err("occupied destination refuses");
+    assert_eq!(error, FillError::OutputExists, "distinct collision rejection");
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        winner_bytes,
+        "the winner's content is byte-identical — interruption and collision never overwrite"
+    );
+    let _ = approval;
+}
+
+#[test]
+fn rejection_leaves_no_orphaned_temporary_files() {
+    let dir = workspace("cleanup");
+    let input = valid_form_pdf();
+    let mappings = [("full_name", "value")];
+    let output = dir.join("out.pdf");
+    // Pre-occupy the destination so the fill must reject mid-ceremony.
+    std::fs::write(&output, b"pre-existing occupant").unwrap();
+    let output_string = output.display().to_string();
+    let review = FillReview { document_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", mappings: &mappings, output_path: &output_string };
+    // Forge-proof path: use input-matching sha so the approval itself
+    // is valid and the rejection comes from the collision, not drift.
+    use sha2::Digest;
+    let sha256 = format!("{:x}", sha2::Sha256::digest(&input));
+    let review = FillReview { document_sha256: &sha256, mappings: &mappings, output_path: &output_string };
+    let approval = approve_fill(&review, true, 1000).unwrap();
+    let _ = execute_fill(&input, &approval, &mappings, &sha256, &output);
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().contains("tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "rejection discards operation-owned temporaries: {leftovers:?}");
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        b"pre-existing occupant",
+        "the occupant is byte-untouched"
+    );
+}
