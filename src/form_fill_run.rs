@@ -73,7 +73,7 @@ struct PlanShape {
 
 /// Parse the plan as strictly untrusted data: exact schema, exact key
 /// set, size cap — the same boundary discipline as the mapping parser.
-fn parse_plan(text: &str) -> Result<PlanShape, FillRunError> {
+pub(crate) fn parse_plan(text: &str) -> Result<PlanShape, FillRunError> {
     if text.len() > MAX_PLAN_BYTES {
         return Err(FillRunError::PlanTooLarge);
     }
@@ -209,6 +209,164 @@ where
     let approval =
         approve_fill(&review, true, now_epoch).map_err(|_| FillRunError::AuthorizationUnavailable)?;
     verify_against_approval(&approval, &plan.input_sha256, &mapping_refs, &output_string)
+        .map_err(|_| FillRunError::AuthorizationUnavailable)?;
+    execute_fill(input_bytes, &approval, &mapping_refs, &plan.input_sha256, output_path)
+        .map_err(FillRunError::Fill)?;
+    Ok(FillReceipt { fields_filled: resolved.len(), persistent_write: true })
+}
+
+/// The human side of delegated execution (issue #126): identical
+/// review discipline as direct filling — references, targets and
+/// destination displayed, never values — but instead of executing,
+/// mint an approval token binding the exact operation: input digest,
+/// canonical destination, vault revision and plan bytes. The MCP
+/// execute path consumes this token; vault drift or any parameter
+/// substitution voids it cryptographically.
+pub fn approve_fill_delegated<F>(
+    plan_bytes: &[u8],
+    input_bytes: &[u8],
+    output_path: &Path,
+    vault_directory: &Path,
+    registry_directory: &Path,
+    now_epoch: i64,
+    prompt: &mut F,
+) -> Result<String, FillRunError>
+where
+    F: FnMut(&str) -> Result<String, FillRunError>,
+{
+    let plan_text = std::str::from_utf8(plan_bytes).map_err(|_| FillRunError::PlanMalformed)?;
+    let plan = parse_plan(plan_text)?;
+    use sha2::Digest;
+    let actual = format!("{:x}", sha2::Sha256::digest(input_bytes));
+    if actual != plan.input_sha256 {
+        return Err(FillRunError::InputDrift);
+    }
+    let vault = vault::load(vault_directory).map_err(|_| FillRunError::VaultUnavailable)?;
+    if !vault.has_fields(&plan.identity_ref) {
+        return Err(FillRunError::IdentityMissing);
+    }
+    // Reference availability gates the approval: the human never
+    // approves a fill that cannot complete. Values are not resolved
+    // here — existence is checkable without exposure.
+    for (_, value_ref) in &plan.mappings {
+        if vault.field_value(&plan.identity_ref, value_ref).is_none() {
+            return Err(FillRunError::ReferenceMissing);
+        }
+    }
+    let revision = vault.revision();
+    let mut review_text = String::from(
+        "Signet delegated form fill approval.
+An agent will execute this exact fill after you approve.
+",
+    );
+    use std::fmt::Write;
+    write!(
+        review_text,
+        "Identity: {}
+Destination: {}
+Fields:
+",
+        plan.identity_ref,
+        output_path.display()
+    )
+    .expect("writing to a string");
+    for (target, value_ref) in &plan.mappings {
+        write!(review_text, "  {value_ref} -> {target}
+").expect("writing to a string");
+    }
+    write!(
+        review_text,
+        "Type exactly 'approve' to delegate this one execution, anything else cancels: "
+    )
+    .expect("writing to a string");
+    let answer = prompt(&review_text)?;
+    if answer.trim() != "approve" {
+        return Err(FillRunError::Declined);
+    }
+    let Some(output_string) = crate::approvals::canonical_destination_string(output_path) else {
+        return Err(FillRunError::Fill(FillError::Io));
+    };
+    let plan_digest = format!("{:x}", sha2::Sha256::digest(plan_bytes));
+    let digest = crate::approvals::param_digest(
+        "form-fill-execute",
+        &[
+            &plan.input_sha256,
+            &output_string,
+            &revision.to_string(),
+            &plan_digest,
+        ],
+    );
+    crate::approvals::mint(registry_directory, "form-fill-execute", &digest, now_epoch)
+        .map_err(|_| FillRunError::VaultUnavailable)
+}
+
+/// The agent side of delegated execution: consume the minted approval,
+/// re-verify the vault revision exactly, then fill without any
+/// terminal interaction — the authorization already happened in the
+/// human ceremony. Every substitution — plan bytes, input drift,
+/// destination rewrite, vault mutation — voids the binding before
+/// any byte is written.
+pub fn execute_fill_delegated(
+    plan_bytes: &[u8],
+    input_bytes: &[u8],
+    output_path: &Path,
+    vault_directory: &Path,
+    registry_directory: &Path,
+    approval_token: &str,
+    now_epoch: i64,
+) -> Result<FillReceipt, FillRunError> {
+    let plan_text = std::str::from_utf8(plan_bytes).map_err(|_| FillRunError::PlanMalformed)?;
+    let plan = parse_plan(plan_text)?;
+    use sha2::Digest;
+    let actual = format!("{:x}", sha2::Sha256::digest(input_bytes));
+    if actual != plan.input_sha256 {
+        return Err(FillRunError::InputDrift);
+    }
+    let vault = vault::load(vault_directory).map_err(|_| FillRunError::VaultUnavailable)?;
+    let revision = vault.revision();
+    let Some(output_string) = crate::approvals::canonical_destination_string(output_path) else {
+        return Err(FillRunError::Fill(FillError::Io));
+    };
+    let plan_digest = format!("{:x}", sha2::Sha256::digest(plan_bytes));
+    let digest = crate::approvals::param_digest(
+        "form-fill-execute",
+        &[
+            &plan.input_sha256,
+            &output_string,
+            &revision.to_string(),
+            &plan_digest,
+        ],
+    );
+    crate::approvals::consume(
+        registry_directory,
+        approval_token,
+        "form-fill-execute",
+        &digest,
+        now_epoch,
+    )
+    .map_err(|_| FillRunError::AuthorizationUnavailable)?;
+    // Approval consumed — resolve and execute. Missing references at
+    // this point mean vault substitution after approval, failing closed.
+    let mut resolved: Vec<(String, String)> = Vec::new();
+    for (target, value_ref) in &plan.mappings {
+        let Some(value) = vault.field_value(&plan.identity_ref, value_ref) else {
+            return Err(FillRunError::ReferenceMissing);
+        };
+        resolved.push((target.clone(), value));
+    }
+    let mapping_refs: Vec<(&str, &str)> =
+        resolved.iter().map(|(t, v)| (t.as_str(), v.as_str())).collect();
+    // Representation discipline: the registry digest binds the
+    // canonical destination, but the inner fill approval must match
+    // what execute_fill itself verifies — the display string of the
+    // exact path it writes. Mixing the two layers voids valid fills.
+    let display_string = output_path.display().to_string();
+    let review = crate::fill_approval::FillReview {
+        document_sha256: &plan.input_sha256,
+        mappings: &mapping_refs,
+        output_path: &display_string,
+    };
+    let approval = crate::fill_approval::approve_fill(&review, true, now_epoch)
         .map_err(|_| FillRunError::AuthorizationUnavailable)?;
     execute_fill(input_bytes, &approval, &mapping_refs, &plan.input_sha256, output_path)
         .map_err(FillRunError::Fill)?;
