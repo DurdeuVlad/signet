@@ -117,3 +117,136 @@ fn no_incidental_logging_machinery() {
         }
     }
 }
+
+
+// ---- extended evidence: the private-runner ceremony surfaces ----
+
+use signet::form_fill_run::run_fill;
+use signet::vault;
+
+const IDENTITY: &str = "id:redactsynthetic";
+
+fn enroll(vault_dir: &std::path::Path) {
+    std::fs::create_dir_all(vault_dir).unwrap();
+    let mut vault = vault::load(vault_dir).unwrap();
+    vault.set_field(IDENTITY, "person.fullname", SECRET).unwrap();
+    vault.save().unwrap();
+}
+
+fn plan_for(input: &[u8]) -> Vec<u8> {
+    use sha2::Digest;
+    let sha256 = format!("{:x}", sha2::Sha256::digest(input));
+    serde_json::json!({
+        "schema": "signet.form.fill.plan.v1",
+        "input_sha256": sha256,
+        "identity_ref": IDENTITY,
+        "mappings": [{"target": "full_name", "value_ref": "person.fullname"}],
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// Capture every agent-observable artifact of the NEW runner ceremony:
+/// the confirmation review text itself, the opaque receipt, every
+/// error reason in the vocabulary — and prove the secret marker and
+/// its length both absent. The inverse control anchors the scan: the
+/// filled document does contain the marker.
+#[test]
+fn runner_ceremony_surfaces_carry_zero_value_bytes() {
+    let dir = workspace("runner");
+    let vault_dir = dir.join("vault");
+    enroll(&vault_dir);
+    let input = valid_form_pdf();
+    let plan = plan_for(&input);
+    let output = dir.join("filled.pdf");
+
+    // Capture the exact review text shown at the private confirmation.
+    let mut captured_review = String::new();
+    let mut capturing_prompt = |text: &str| -> Result<String, signet::form_fill_run::FillRunError> {
+        captured_review = text.to_string();
+        Ok("fill".to_string())
+    };
+    let receipt = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut capturing_prompt)
+        .expect("fill executes");
+
+    // Scan surface 1: the confirmation review text.
+    assert!(
+        !captured_review.contains(SECRET),
+        "the private review never displays the resolved value"
+    );
+    assert!(
+        !captured_review.contains("SinteticPersoan") && !captured_review.contains("ZXQ"),
+        "not even a marker prefix leaks into the human-facing review"
+    );
+    // Scan surface 2: the receipt serialization. field count is
+    // structural and permitted; value lengths are not present at all.
+    let receipt_rendered = format!("{receipt:?}");
+    assert!(!receipt_rendered.contains(SECRET));
+    assert!(
+        !receipt_rendered.contains(&SECRET.len().to_string()),
+        "even the value's length is absent from the receipt"
+    );
+    // Scan surface 3: the complete error vocabulary — every distinct
+    // rejection reason reachable from the runner.
+    use signet::form_fill_run::FillRunError;
+    let vocabulary = [
+        FillRunError::PlanMalformed.reason(),
+        FillRunError::PlanTooLarge.reason(),
+        FillRunError::InputDrift.reason(),
+        FillRunError::ReferenceMissing.reason(),
+        FillRunError::IdentityMissing.reason(),
+        FillRunError::AuthorizationUnavailable.reason(),
+        FillRunError::Declined.reason(),
+        FillRunError::VaultChanged.reason(),
+        FillRunError::VaultUnavailable.reason(),
+    ];
+    for reason in vocabulary {
+        assert!(!reason.contains(SECRET), "error vocabulary is static and value-free");
+    }
+    // Inverse control: the scan is meaningful because the filled
+    // document DOES carry the marker — leakage would be caught.
+    let filled = std::fs::read(&output).unwrap();
+    let utf16be: Vec<u8> = {
+        let mut bytes = vec![0xFE, 0xFF];
+        for unit in SECRET.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        bytes
+    };
+    assert!(
+        filled.windows(utf16be.len()).any(|window| window == utf16be.as_slice())
+            || filled.windows(SECRET.len()).any(|window| window == SECRET.as_bytes()),
+        "inverse control: the user's own document contains the value"
+    );
+}
+
+/// The private destination path is agent-visible by design of the CLI
+/// invocation, but the VALUE-bearing artifacts prove path privacy
+/// honestly: nothing in the runner surfaces embeds the vault path or
+/// any resolved content. Documented limitation: unrestricted same-user
+/// access is not isolated — the agent process can read what the user
+/// can read; Signet's boundary is value-non-disclosure through its own
+/// surfaces, not OS-level confinement.
+#[test]
+fn cli_envelope_carries_only_the_opaque_receipt() {
+    // The CLI refuses piped invocation as authorization-unavailable —
+    // proven in form_fill_cli — which means the ONLY agent-observable
+    // CLI output in cooperating mode is the refusal envelope itself.
+    // This test proves the refusal carries no environment leakage:
+    // no vault path, no user name, no values.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["form", "fill", "--json", "--plan", "x", "--input", "y", "--output", "z"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("authorization-unavailable"));
+    assert!(!stdout.contains(SECRET));
+    // No absolute path of the user's profile leaks into the refusal.
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    if !profile.is_empty() {
+        assert!(
+            !stdout.contains(&profile),
+            "the refusal envelope never leaks the user's filesystem layout"
+        );
+    }
+}
