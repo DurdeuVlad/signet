@@ -3,7 +3,7 @@ use std::{fmt::Write, io::IsTerminal, path::Path};
 use crate::identity::{self, CatalogError};
 
 const INTRO: &str = "Signet private identity setup.\r\nDisplay names are visible to agents. Use non-sensitive labels.\r\nStop if the screen is being shared or recorded; Signet does not detect that.\r\nInput is hidden. Press Enter to continue.";
-const MENU: &str = "Choose: n=new identity, r=rename identity, f=set private field, q=finish: ";
+const MENU: &str = "Choose: n=new identity, r=rename, f=set private field, l=link token, u=unlink token, p=save token PIN, x=remove token PIN, d=delete identity, q=finish: ";
 
 pub fn run(directory: &Path) -> Result<(), CatalogError> {
     if !std::io::stdin().is_terminal() {
@@ -24,6 +24,11 @@ where
             "n" | "N" => create_identity(directory, prompt)?,
             "r" | "R" => rename_identity(directory, prompt)?,
             "f" | "F" => set_field(directory, prompt)?,
+            "l" | "L" => link_token(directory, prompt)?,
+            "u" | "U" => unlink_token(directory, prompt)?,
+            "p" | "P" => save_pin(directory, prompt)?,
+            "x" | "X" => remove_pin(directory, prompt)?,
+            "d" | "D" => delete_identity(directory, prompt)?,
             "q" | "Q" => return Ok(()),
             _ => note(prompt, "Unsupported choice. Nothing was changed.")?,
         }
@@ -181,6 +186,357 @@ where
 {
     prompt(&format!("{text}\r\nPress Enter to continue."))?;
     Ok(())
+}
+
+fn open_vault<F>(
+    directory: &Path,
+    prompt: &mut F,
+) -> Result<Option<crate::vault::Vault>, CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    match crate::vault::load(directory) {
+        Ok(vault) => Ok(Some(vault)),
+        Err(crate::vault::VaultError::Corrupt) => {
+            note(
+                prompt,
+                "The private vault is corrupted or no longer readable under this account. Nothing was changed; the original file was left untouched. Recovery requires restoring a good copy under the same account.",
+            )?;
+            Ok(None)
+        }
+        Err(_) => {
+            note(
+                prompt,
+                "The private vault is unavailable. Nothing was changed.",
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+fn pick_identity<F>(
+    directory: &Path,
+    prompt: &mut F,
+    action: &str,
+) -> Result<Option<identity::IdentityEntry>, CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    let entries = identity::list(directory)?;
+    if entries.is_empty() {
+        note(prompt, "No identities exist. Nothing was changed.")?;
+        return Ok(None);
+    }
+    let mut menu = format!("Select an identity number to {action} (hidden; empty cancels):\r\n");
+    for (index, entry) in entries.iter().enumerate() {
+        write!(menu, "{}. {}\r\n", index + 1, entry.name).expect("writing to a string");
+    }
+    let choice = prompt(&menu)?;
+    if choice.is_empty() {
+        return Ok(None);
+    }
+    let Ok(index) = choice.trim().parse::<usize>() else {
+        note(prompt, "Not a number. Nothing was changed.")?;
+        return Ok(None);
+    };
+    match index.checked_sub(1).and_then(|zero| entries.get(zero)) {
+        Some(entry) => Ok(Some(entry.clone())),
+        None => {
+            note(prompt, "No identity with that number. Nothing was changed.")?;
+            Ok(None)
+        }
+    }
+}
+
+fn pick_token<F>(
+    vault: &crate::vault::Vault,
+    prompt: &mut F,
+    action: &str,
+) -> Result<Option<String>, CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    let ids = vault.token_ids();
+    if ids.is_empty() {
+        note(prompt, "No tokens are enrolled yet. Link one first.")?;
+        return Ok(None);
+    }
+    let mut menu = format!("Select a token number to {action} (hidden; empty cancels):\r\n");
+    for (index, id) in ids.iter().enumerate() {
+        if let Some((selector, provider)) = vault.token_summary(id) {
+            write!(
+                menu,
+                "{}. {}... ({}, {})\r\n",
+                index + 1,
+                &selector[..12.min(selector.len())],
+                provider,
+                if vault.has_pin(id) {
+                    "PIN saved"
+                } else {
+                    "no PIN"
+                }
+            )
+            .expect("writing to a string");
+        }
+    }
+    let choice = prompt(&menu)?;
+    if choice.is_empty() {
+        return Ok(None);
+    }
+    let Ok(index) = choice.trim().parse::<usize>() else {
+        note(prompt, "Not a number. Nothing was changed.")?;
+        return Ok(None);
+    };
+    match index.checked_sub(1).and_then(|zero| ids.get(zero)) {
+        Some(id) => Ok(Some(id.clone())),
+        None => {
+            note(prompt, "No token with that number. Nothing was changed.")?;
+            Ok(None)
+        }
+    }
+}
+
+fn save_vault<F>(
+    vault: &mut crate::vault::Vault,
+    prompt: &mut F,
+    success: &'static str,
+) -> Result<(), CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    match vault.save() {
+        Ok(()) => note(prompt, success),
+        Err(_) => note(prompt, "The vault could not be written. Nothing was saved."),
+    }
+}
+
+fn link_token<F>(directory: &Path, prompt: &mut F) -> Result<(), CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    let Some(entry) = pick_identity(directory, prompt, "link to a token")? else {
+        return Ok(());
+    };
+    let fixture = prompt("Token fixture path (hidden; empty cancels): ")?;
+    if fixture.is_empty() {
+        return Ok(());
+    }
+    let fingerprint =
+        prompt("Certificate SHA-256 fingerprint, 64 lowercase hex (hidden; empty cancels): ")?;
+    if fingerprint.is_empty() {
+        return Ok(());
+    }
+    let selector_input =
+        prompt("Optional token selector, 64 lowercase hex (hidden; empty for none): ")?;
+    let selector = if selector_input.is_empty() {
+        None
+    } else {
+        Some(selector_input.trim().to_string())
+    };
+    let selection = match crate::token::select_fixture(
+        std::path::Path::new(fixture.trim()),
+        fingerprint.trim(),
+        selector.as_deref(),
+    ) {
+        Ok(report) => report,
+        Err(_) => {
+            return note(
+                prompt,
+                "The certificate did not resolve to exactly one token and key. Check the fingerprint and selector. Nothing was changed.",
+            );
+        }
+    };
+    let Some(mut vault) = open_vault(directory, prompt)? else {
+        return Ok(());
+    };
+    // Re-enrolling the same physical token reuses its single canonical
+    // credential record; a new certificate is explicitly permitted on it.
+    let token_id = match vault.token_id_for_selector(&selection.token_selector) {
+        Some(existing) => {
+            if vault
+                .permit_certificate(&existing, &selection.certificate_fingerprint)
+                .is_err()
+            {
+                return note(
+                    prompt,
+                    "The certificate could not be permitted on the token record. Nothing was changed.",
+                );
+            }
+            existing
+        }
+        None => match vault.add_token(
+            &selection.token_selector,
+            &selection.token_label,
+            std::slice::from_ref(&selection.certificate_fingerprint),
+            "user",
+        ) {
+            Ok(id) => id,
+            Err(_) => {
+                return note(
+                    prompt,
+                    "The token record could not be created. Nothing was changed.",
+                );
+            }
+        },
+    };
+    if vault.link(&entry.id, &token_id).is_err() {
+        return note(
+            prompt,
+            "The link could not be created. Nothing was changed.",
+        );
+    }
+    save_vault(
+        &mut vault,
+        prompt,
+        "Token linked. The association is private and grants no authority by itself.",
+    )
+}
+
+fn unlink_token<F>(directory: &Path, prompt: &mut F) -> Result<(), CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    let Some(entry) = pick_identity(directory, prompt, "unlink from a token")? else {
+        return Ok(());
+    };
+    let Some(mut vault) = open_vault(directory, prompt)? else {
+        return Ok(());
+    };
+    let links = vault.linked_tokens(&entry.id);
+    if links.is_empty() {
+        return note(
+            prompt,
+            "That identity has no linked tokens. Nothing was changed.",
+        );
+    }
+    let mut menu =
+        String::from("Select a linked token number to unlink (hidden; empty cancels):\r\n");
+    for (index, id) in links.iter().enumerate() {
+        if let Some((selector, provider)) = vault.token_summary(id) {
+            write!(
+                menu,
+                "{}. {}... ({})\r\n",
+                index + 1,
+                &selector[..12.min(selector.len())],
+                provider
+            )
+            .expect("writing to a string");
+        }
+    }
+    let choice = prompt(&menu)?;
+    if choice.is_empty() {
+        return Ok(());
+    }
+    let Ok(index) = choice.trim().parse::<usize>() else {
+        return note(prompt, "Not a number. Nothing was changed.");
+    };
+    let Some(token_id) = index.checked_sub(1).and_then(|zero| links.get(zero)) else {
+        return note(
+            prompt,
+            "No linked token with that number. Nothing was changed.",
+        );
+    };
+    let confirm = prompt(
+        "Unlinking removes only this one association; the token record, its saved PIN and other identities are preserved. Type YES to confirm: ",
+    )?;
+    if confirm.trim() != "YES" {
+        return note(prompt, "Not confirmed. Nothing was changed.");
+    }
+    if vault.unlink(&entry.id, token_id).is_err() {
+        return note(
+            prompt,
+            "The link could not be removed. Nothing was changed.",
+        );
+    }
+    save_vault(
+        &mut vault,
+        prompt,
+        "Token unlinked. The token record and its PIN are unchanged.",
+    )
+}
+
+fn save_pin<F>(directory: &Path, prompt: &mut F) -> Result<(), CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    let Some(mut vault) = open_vault(directory, prompt)? else {
+        return Ok(());
+    };
+    let Some(token_id) = pick_token(&vault, prompt, "save a PIN for")? else {
+        return Ok(());
+    };
+    let consent = prompt(
+        "Saving the PIN stores it encrypted under this Windows user account. Any process running as this same user, including an agent, could potentially use it. Type YES to opt in: ",
+    )?;
+    if consent.trim() != "YES" {
+        return note(prompt, "Not confirmed. No PIN was saved.");
+    }
+    let pin = prompt("Token PIN (hidden; empty cancels without saving): ")?;
+    if pin.is_empty() {
+        return note(prompt, "Empty PIN. Nothing was saved.");
+    }
+    if vault.set_pin(&token_id, &pin).is_err() {
+        return note(prompt, "Invalid PIN shape. Nothing was saved.");
+    }
+    save_vault(
+        &mut vault,
+        prompt,
+        "PIN saved for that token record only. Real authentication remains unavailable in this version.",
+    )
+}
+
+fn remove_pin<F>(directory: &Path, prompt: &mut F) -> Result<(), CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    let Some(mut vault) = open_vault(directory, prompt)? else {
+        return Ok(());
+    };
+    let Some(token_id) = pick_token(&vault, prompt, "remove the saved PIN from")? else {
+        return Ok(());
+    };
+    let affected = vault.token_users(&token_id).len();
+    let confirm = prompt(&format!(
+        "Removing the saved PIN affects {affected} linked identity/identities; the token record, links and any legacy credential are preserved. Type YES to confirm: "
+    ))?;
+    if confirm.trim() != "YES" {
+        return note(prompt, "Not confirmed. The PIN was not removed.");
+    }
+    if vault.clear_pin(&token_id).is_err() {
+        return note(prompt, "The PIN could not be removed. Nothing was changed.");
+    }
+    save_vault(
+        &mut vault,
+        prompt,
+        "Saved PIN removed. The token record and its links are unchanged.",
+    )
+}
+
+fn delete_identity<F>(directory: &Path, prompt: &mut F) -> Result<(), CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    let Some(entry) = pick_identity(directory, prompt, "delete")? else {
+        return Ok(());
+    };
+    let confirm = prompt(
+        "Deleting removes this identity, its private fields and its token links. Shared token records, their saved PINs and any legacy credential are preserved. Type YES to confirm: ",
+    )?;
+    if confirm.trim() != "YES" {
+        return note(prompt, "Not confirmed. Nothing was deleted.");
+    }
+    let Some(mut vault) = open_vault(directory, prompt)? else {
+        return Ok(());
+    };
+    vault.remove_identity(&entry.id);
+    vault.save().map_err(|_| CatalogError::Io)?;
+    match identity::remove(directory, &entry.id) {
+        Ok(()) => note(
+            prompt,
+            "Identity deleted. Shared token records and their credentials are unchanged.",
+        ),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
