@@ -380,6 +380,41 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
         },
         {
+            "name": "timestamp_preview",
+            "title": "Preview a timestamp request for an input file",
+            "description": "Read-only preview of an RFC 3161 timestamp operation: input digest, endpoint and authorization binding, plus the canonical plan the human can review — the exact CLI timestamp-preview semantics. Performs nothing: no network request, no token access, no secret access, document content grants no authority; the only write is the optional plan file published atomically without overwrite. Arguments: path, profile, tsa (endpoint URL); optional output (plan destination), authorize_tsa (array of certificate SHA-256 fingerprints, repeatable set). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "profile", "tsa"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "profile": {"type": "string", "maxLength": 64},
+                    "tsa": {"type": "string", "maxLength": 1024},
+                    "output": {"type": "string", "maxLength": 1024},
+                    "authorize_tsa": {"type": "array", "maxItems": 16, "items": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "timestamp_execute",
+            "title": "Execute an approved timestamp plan",
+            "description": "Execute exactly the approved canonical timestamp plan: POST the RFC 3161 query to the plan-bound endpoint and publish the token no-overwrite — ONLY with a valid single-use approval minted by the human through the terminal-gated timestamp approve CLI ceremony, binding the exact plan digest. Forged, stale, replayed, substituted or unbound authorization fails before any network use; transport failure is honest and never retried; never an untimestamped success. Arguments: plan (path to the canonical plan file), approval (64-char hex token). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["plan", "approval"],
+                "properties": {
+                    "plan": {"type": "string", "maxLength": 1024},
+                    "approval": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+                }
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
             "name": "form_fill_execute",
             "title": "Execute a delegated private form fill",
             "description": "Execute exactly the approved fill: resolves identity references against the vault locally and writes the filled PDF no-overwrite — ONLY with a valid single-use approval minted by the human through the terminal-gated CLI ceremony, binding input digest, canonical destination, vault revision and plan bytes. Forged, stale, replayed, substituted or vault-drifted approval fails before any write. Never returns values, value lengths, rendered content or resolved paths — the receipt is opaque. Arguments: plan, input, output, approval (64-char hex). No other properties accepted.",
@@ -619,6 +654,12 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if name == "certificate_export_execute" {
         return call_certificate_export_execute_tool(params, id);
+    }
+    if name == "timestamp_preview" {
+        return call_timestamp_preview_tool(params, id);
+    }
+    if name == "timestamp_execute" {
+        return call_timestamp_execute_tool(params, id);
     }
     if name == "form_fill_execute" {
         return call_form_fill_execute_tool(params, id);
@@ -1081,6 +1122,170 @@ fn call_certificate_export_execute_tool(params: &Map<String, Value>, id: &Value)
 /// delegated execution itself consumes the single-use approval and
 /// re-verifies every binding — vault revision included — before any
 /// byte writes. The receipt is opaque: count and write status only.
+fn call_timestamp_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+    };
+    let string_arg = |key: &str, max: usize| -> Option<String> {
+        match arguments.get(key) {
+            Some(Value::String(text)) if !text.is_empty() && text.len() <= max => Some(text.clone()),
+            _ => None,
+        }
+    };
+    let (Some(path), Some(profile), Some(tsa)) = (
+        string_arg("path", 1024),
+        string_arg("profile", 64),
+        string_arg("tsa", 1024),
+    ) else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let output = match arguments.get("output") {
+        None => None,
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => {
+            if !scope_permits_new_file(std::path::Path::new(value)) {
+                return invalid_params(id, "path-out-of-scope");
+            }
+            Some(value.clone())
+        }
+        _ => return invalid_params(id, "invalid-tool-arguments"),
+    };
+    let authorized: Vec<String> = match arguments.get("authorize_tsa") {
+        None => Vec::new(),
+        Some(Value::Array(entries)) => {
+            let mut collected = Vec::new();
+            for entry in entries {
+                match entry {
+                    Value::String(text)
+                        if text.len() == 64
+                            && text.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+                    {
+                        collected.push(text.clone())
+                    }
+                    _ => return invalid_params(id, "invalid-tool-arguments"),
+                }
+            }
+            collected
+        }
+        _ => return invalid_params(id, "invalid-tool-arguments"),
+    };
+    if arguments.keys().any(|k| {
+        !matches!(k.as_str(), "path" | "profile" | "tsa" | "output" | "authorize_tsa")
+    }) {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as u32 + 900)
+        .unwrap_or(0);
+    match crate::timestamp_preview::preview_timestamp_with_authorization(
+        std::path::Path::new(&path),
+        output.as_deref(),
+        &profile,
+        &tsa,
+        expires,
+        &authorized,
+    ) {
+        Ok((preview, plan)) => {
+            // Identical publication discipline as the CLI: the plan is
+            // the artifact the approval ceremony reviews — it publishes
+            // atomically without overwrite, and a failed publish is a
+            // failed preview, never a silent omission.
+            let mut plan_written = false;
+            if let (Some(destination), Some(plan)) = (&output, &plan) {
+                let canonical = serde_json::to_string(plan).unwrap_or_default();
+                match crate::publish::publish_new_file(
+                    std::path::Path::new(destination),
+                    canonical.as_bytes(),
+                ) {
+                    Ok(()) => plan_written = true,
+                    Err(_) => return fail("plan-out-publish-failed"),
+                }
+            }
+            let plan_digest = plan.as_ref().and_then(|p| {
+                serde_json::to_string(p)
+                    .ok()
+                    .and_then(|text| crate::plan::CanonicalPlan::validate_text(&text, None).ok())
+                    .map(|(_, digest)| digest)
+            });
+            let payload = json!({
+                "input_sha256": preview.input_sha256,
+                "executable": preview.executable,
+                "plan_digest": plan_digest,
+                "plan_written": plan_written,
+            });
+            success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}]}), false)
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+fn call_timestamp_execute_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+    };
+    let string_arg = |key: &str, max: usize| -> Option<String> {
+        match arguments.get(key) {
+            Some(Value::String(text)) if !text.is_empty() && text.len() <= max => Some(text.clone()),
+            _ => None,
+        }
+    };
+    let (Some(plan), Some(approval)) = (string_arg("plan", 1024), string_arg("approval", 64)) else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if arguments.keys().any(|k| !matches!(k.as_str(), "plan" | "approval")) {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&plan)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let plan_text = match std::fs::read_to_string(&plan) {
+        Ok(text) => text,
+        Err(_) => return fail("plan-unreadable"),
+    };
+    // The write target rides inside the plan, so scope enforcement
+    // must extract it before anything executes — the output path is
+    // an agent-influenceable value and never trusted implicitly.
+    let output_identity = crate::plan::CanonicalPlan::validate_text(&plan_text, None)
+        .ok()
+        .and_then(|(canonical, _)| serde_json::from_str::<crate::plan::CanonicalPlan>(&canonical).ok())
+        .map(|p| p.output_identity);
+    match output_identity {
+        Some(output) if scope_permits_new_file(std::path::Path::new(&output)) => {}
+        Some(_) => return invalid_params(id, "path-out-of-scope"),
+        None => return fail("plan-invalid"),
+    }
+    let registry = match crate::identity::catalog_dir() {
+        Ok(directory) => directory,
+        Err(_) => return fail("authorization-unavailable"),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match crate::timestamp_execute::execute_delegated(&plan_text, &approval, &registry, now) {
+        Ok(receipt) => {
+            let payload = json!({
+                "token_sha256": receipt.token_sha256,
+                "signer_sha256": receipt.signer_sha256,
+                "plan_sha256": receipt.plan_sha256,
+            });
+            success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}]}), false)
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
 fn call_form_fill_execute_tool(params: &Map<String, Value>, id: &Value) -> Value {
     let fail = |reason: &str| {
         let payload = json!({"error": reason});
