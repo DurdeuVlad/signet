@@ -50,6 +50,9 @@ pub struct PreparedRevision {
 struct ObjectToWrite {
     id: (u32, u16),
     body: String,
+    /// Structural position of the CMS hole inside the body, known from
+    /// construction — present only on the signature dictionary.
+    hole_offset: Option<usize>,
 }
 
 /// Build the unsigned revision: original bytes verbatim plus the
@@ -63,6 +66,16 @@ pub fn prepare_revision(
     if !field_name
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(WriteError::InvalidFieldName);
+    }
+    // The signing time is interpolated into the signature dictionary;
+    // anything outside the PDF date charset could break out of the /M
+    // string and inject dictionary content or a fake hole marker.
+    if signing_time.len() > 32
+        || !signing_time
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'+' | b'-' | b'\''))
     {
         return Err(WriteError::InvalidFieldName);
     }
@@ -108,18 +121,18 @@ pub fn prepare_revision(
     };
     let highest_id = next_free - 1;
 
-    let signature_body = |byte_range: [u64; 4]| -> String {
-        format!(
+    // The signature body is built as prefix + zeroed hole + suffix so
+    // the hole position inside the body is known structurally — never by
+    // scanning for a marker that crafted input could imitate.
+    let signature_parts = |byte_range: [u64; 4]| -> (String, String) {
+        let prefix = format!(
             "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached\n\
              /M ({signing_time})\n\
              /ByteRange [{} {} {} {}]\n\
-             /Contents <{}>\n>>",
-            byte_range[0],
-            byte_range[1],
-            byte_range[2],
-            byte_range[3],
-            "0".repeat(CMS_HOLE_BYTES * 2),
-        )
+             /Contents <",
+            byte_range[0], byte_range[1], byte_range[2], byte_range[3],
+        );
+        (prefix, ">\n>>".to_string())
     };
 
     // Pure field dictionary — no widget annotation, no page rewrite.
@@ -172,18 +185,24 @@ pub fn prepare_revision(
     // grow monotonically, so this converges in a few passes.
     let mut byte_range = [0u64, 1, 1, 1];
     for _ in 0..6 {
+        let (prefix, suffix) = signature_parts(byte_range);
+        let hole_offset = prefix.len();
+        let signature_body = format!("{prefix}{}{suffix}", "0".repeat(CMS_HOLE_BYTES * 2));
         let mut objects = vec![
             ObjectToWrite {
                 id: signature_id,
-                body: signature_body(byte_range),
+                body: signature_body,
+                hole_offset: Some(hole_offset),
             },
             ObjectToWrite {
                 id: field_id,
                 body: field_body.clone(),
+                hole_offset: None,
             },
             ObjectToWrite {
                 id: acroform_id,
                 body: acroform_body.clone(),
+                hole_offset: None,
             },
         ];
         if acroform_created {
@@ -192,6 +211,7 @@ pub fn prepare_revision(
             objects.push(ObjectToWrite {
                 id: root,
                 body: serialize_dictionary(&rewritten)?,
+                hole_offset: None,
             });
         }
         let built = layout(
@@ -254,12 +274,9 @@ fn layout(
         offsets.push((object.id, bytes.len()));
         let header = format!("{} {} obj\n", object.id.0, object.id.1);
         bytes.extend_from_slice(header.as_bytes());
-        if object.id.1 == 0 && object.body.contains("/Contents <") {
-            let prefix = object.body.split("/Contents <").next().unwrap_or("");
-            let start = offsets.last().map(|(_, off)| *off).unwrap_or(0)
-                + header.len()
-                + prefix.len()
-                + "/Contents <".len();
+        if let Some(hole_offset) = object.hole_offset {
+            let object_start = offsets.last().map(|(_, off)| *off).unwrap_or(0);
+            let start = object_start + header.len() + hole_offset;
             hole = (start, start + CMS_HOLE_BYTES * 2);
         }
         bytes.extend_from_slice(object.body.as_bytes());
@@ -288,9 +305,16 @@ fn layout(
         index = run_end + 1;
     }
 
+    let original_size = document
+        .trailer
+        .get(b"Size")
+        .ok()
+        .and_then(|object| object.as_i64().ok())
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0);
     let mut trailer = format!(
         "trailer\n<< /Size {} /Root {} {} R /Prev {}",
-        highest_id + 1,
+        (highest_id + 1).max(original_size),
         root.0,
         root.1,
         document.xref_start
@@ -332,12 +356,30 @@ fn serialize_dictionary(dictionary: &lopdf::Dictionary) -> Result<String, WriteE
     for (key, value) in dictionary.iter() {
         body.push_str(&format!(
             " /{} {}",
-            String::from_utf8_lossy(key),
+            regular_name(key)?,
             serialize_object(value)?
         ));
     }
     body.push_str(" >>");
     Ok(body)
+}
+
+/// Names and dictionary keys are re-emitted verbatim; anything outside
+/// the regular unescaped character set cannot be re-serialized safely
+/// (lopdf decodes #-escapes when parsing), so it fails closed.
+fn regular_name(bytes: &[u8]) -> Result<String, WriteError> {
+    if bytes.is_empty()
+        || !bytes.iter().all(|byte| {
+            matches!(byte, 0x21..=0x7e)
+                && !matches!(
+                    *byte,
+                    b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | b'#'
+                )
+        })
+    {
+        return Err(WriteError::Unsupported);
+    }
+    Ok(bytes.iter().map(|byte| *byte as char).collect())
 }
 
 fn serialize_object(object: &Object) -> Result<String, WriteError> {
@@ -346,7 +388,7 @@ fn serialize_object(object: &Object) -> Result<String, WriteError> {
         Object::Boolean(value) => Ok(value.to_string()),
         Object::Integer(value) => Ok(value.to_string()),
         Object::Real(value) => Ok(format!("{value}")),
-        Object::Name(name) => Ok(format!("/{}", String::from_utf8_lossy(name))),
+        Object::Name(name) => Ok(format!("/{}", regular_name(name)?)),
         Object::Reference((id, generation)) => Ok(format!("{id} {generation} R")),
         Object::String(bytes, _) => Ok(format!("({})", escape_pdf_string(bytes))),
         Object::Array(items) => {
