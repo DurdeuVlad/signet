@@ -15,9 +15,11 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Cryptography::{
-    AT_SIGNATURE, CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET, CRYPT_SIGN_MESSAGE_PARA,
+    AT_SIGNATURE, CMSG_ENCODED_MESSAGE, CMSG_SIGNER_COUNT_PARAM, CMSG_SIGNER_ENCODE_INFO,
+    CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET, CRYPT_SIGN_MESSAGE_PARA,
     CertCreateSelfSignCertificate, CertFreeCertificateContext, CertStrToNameW,
-    CryptAcquireContextW, CryptDestroyKey, CryptGenKey, CryptReleaseContext, CryptSignMessage,
+    CryptAcquireContextW, CryptDestroyKey, CryptGenKey, CryptMsgClose, CryptMsgCountersign,
+    CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate, CryptReleaseContext, CryptSignMessage,
     PKCS_7_ASN_ENCODING, PROV_RSA_AES, X509_ASN_ENCODING, szOID_RSA_SHA256RSA,
 };
 
@@ -28,6 +30,9 @@ pub enum CmsError {
     PlatformFailed(&'static str, u32),
     /// The produced blob is empty or structurally implausible.
     InvalidOutput,
+    /// The requested countersign target index selects no signer —
+    /// refused before any cryptographic call.
+    CountersignTargetAbsent,
 }
 
 struct CryptProv {
@@ -238,6 +243,130 @@ impl SyntheticSigner {
     /// two-buffer verification consumes.
     /// Sign with the content encapsulated inside the message (attached
     /// form) — the P7M/P7S shape carrying its own payload.
+    /// The synthetic certificate's DER bytes — exposed strictly so
+    /// verification evidence can bind the platform countersignature
+    /// check against the exact public key. Public certificate data only.
+    pub fn certificate_der(&self) -> Vec<u8> {
+        unsafe {
+            let context = &*self.certificate.0;
+            std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize).to_vec()
+        }
+    }
+
+    /// Countersign the signer at `signer_index` inside an encoded CMS
+    /// message (RFC 5652 section 11.4): the countersignature signs the
+    /// target signer's signature value, not the content — so the
+    /// documented multi-signer encode block does not apply. The index
+    /// must select exactly one existing signer; out-of-range refuses
+    /// before any cryptographic call. Output is the complete
+    /// re-encoded message with only the target's unsigned-attribute
+    /// set grown; DER round-trip behavior is proven by fixture test.
+    pub fn countersign(&self, message: &[u8], signer_index: u32) -> Result<Vec<u8>, CmsError> {
+        if message.is_empty() || message.len() > 16 * 1024 * 1024 {
+            return Err(CmsError::PlatformFailed("countersign-input", 0));
+        }
+        let handle = unsafe {
+            CryptMsgOpenToDecode(
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                0,
+                0,
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        if handle.is_null() {
+            return Err(CmsError::PlatformFailed("countersign-open", unsafe {
+                GetLastError()
+            }));
+        }
+        let updated = unsafe { CryptMsgUpdate(handle, message.as_ptr(), message.len() as u32, 1) };
+        if updated == 0 {
+            unsafe {
+                CryptMsgClose(handle);
+            }
+            return Err(CmsError::PlatformFailed("countersign-update", unsafe {
+                GetLastError()
+            }));
+        }
+        let outcome = self.countersign_on_handle(handle, signer_index);
+        unsafe {
+            CryptMsgClose(handle);
+        }
+        outcome
+    }
+
+    fn countersign_on_handle(
+        &self,
+        handle: *const core::ffi::c_void,
+        signer_index: u32,
+    ) -> Result<Vec<u8>, CmsError> {
+        // Signer count governs target existence — refuse before any
+        // cryptographic call when the index selects nothing.
+        let mut count = 0u32;
+        let mut count_size = size_of::<u32>() as u32;
+        let counted = unsafe {
+            CryptMsgGetParam(
+                handle,
+                CMSG_SIGNER_COUNT_PARAM,
+                0,
+                &mut count as *mut u32 as *mut core::ffi::c_void,
+                &mut count_size,
+            )
+        };
+        if counted == 0 {
+            return Err(CmsError::PlatformFailed("countersign-count", unsafe {
+                GetLastError()
+            }));
+        }
+        if signer_index >= count {
+            return Err(CmsError::CountersignTargetAbsent);
+        }
+        let hash_algorithm =
+            windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
+                pszObjId: szOID_RSA_SHA256RSA as *mut u8,
+                ..Default::default()
+            };
+        let mut signer_info = CMSG_SIGNER_ENCODE_INFO {
+            cbSize: size_of::<CMSG_SIGNER_ENCODE_INFO>() as u32,
+            pCertInfo: unsafe { (*self.certificate.0).pCertInfo },
+            dwKeySpec: AT_SIGNATURE,
+            HashAlgorithm: hash_algorithm,
+            ..Default::default()
+        };
+        signer_info.Anonymous.hCryptProv = self._provider.handle;
+        let countersigned = unsafe { CryptMsgCountersign(handle, signer_index, 1, &raw const signer_info) };
+        if countersigned == 0 {
+            return Err(CmsError::PlatformFailed("countersign-encode", unsafe {
+                GetLastError()
+            }));
+        }
+        let mut size = 0u32;
+        let sized = unsafe { CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size) };
+        if sized == 0 || size == 0 {
+            return Err(CmsError::PlatformFailed("countersign-size", unsafe {
+                GetLastError()
+            }));
+        }
+        let mut blob = vec![0u8; size as usize];
+        let retrieved = unsafe {
+            CryptMsgGetParam(
+                handle,
+                CMSG_ENCODED_MESSAGE,
+                0,
+                blob.as_mut_ptr() as *mut core::ffi::c_void,
+                &mut size,
+            )
+        };
+        if retrieved == 0 {
+            return Err(CmsError::PlatformFailed("countersign-retrieve", unsafe {
+                GetLastError()
+            }));
+        }
+        blob.truncate(size as usize);
+        Ok(blob)
+    }
+
     pub fn sign_encapsulated(&self, contents: &[&[u8]]) -> Result<Vec<u8>, CmsError> {
         self.sign_impl(contents, false)
     }

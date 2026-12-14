@@ -46,7 +46,7 @@ pub fn perform_invisible_signing(
     };
     let signer = match SyntheticSigner::generate() {
         Ok(signer) => signer,
-        Err(CmsError::PlatformFailed(_, _) | CmsError::InvalidOutput) => {
+        Err(CmsError::PlatformFailed(_, _) | CmsError::InvalidOutput | CmsError::CountersignTargetAbsent) => {
             return PerformOutcome::SigningFailed;
         }
     };
