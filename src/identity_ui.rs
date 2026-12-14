@@ -3,7 +3,7 @@ use std::{fmt::Write, io::IsTerminal, path::Path};
 use crate::identity::{self, CatalogError};
 
 const INTRO: &str = "Signet private identity setup.\r\nDisplay names are visible to agents. Use non-sensitive labels.\r\nStop if the screen is being shared or recorded; Signet does not detect that.\r\nInput is hidden. Press Enter to continue.";
-const MENU: &str = "Choose: n=new identity, r=rename identity, q=finish: ";
+const MENU: &str = "Choose: n=new identity, r=rename identity, f=set private field, q=finish: ";
 
 pub fn run(directory: &Path) -> Result<(), CatalogError> {
     if !std::io::stdin().is_terminal() {
@@ -23,6 +23,7 @@ where
         match prompt(MENU)?.trim() {
             "n" | "N" => create_identity(directory, prompt)?,
             "r" | "R" => rename_identity(directory, prompt)?,
+            "f" | "F" => set_field(directory, prompt)?,
             "q" | "Q" => return Ok(()),
             _ => note(prompt, "Unsupported choice. Nothing was changed.")?,
         }
@@ -105,6 +106,71 @@ where
     }
 }
 
+fn set_field<F>(directory: &Path, prompt: &mut F) -> Result<(), CatalogError>
+where
+    F: FnMut(&str) -> Result<String, CatalogError>,
+{
+    let entries = identity::list(directory)?;
+    if entries.is_empty() {
+        return note(prompt, "No identities exist yet. Create one first.");
+    }
+    let choice = prompt("Identity number (empty cancels): ")?;
+    if choice.is_empty() {
+        return Ok(());
+    }
+    let Ok(index) = choice.trim().parse::<usize>() else {
+        return note(prompt, "Not a number. Nothing was changed.");
+    };
+    let Some(entry) = index.checked_sub(1).and_then(|zero| entries.get(zero)) else {
+        return note(prompt, "No identity with that number. Nothing was changed.");
+    };
+    let key = prompt("Field key, letters/digits/dash only (hidden; empty cancels): ")?;
+    if key.is_empty() {
+        return Ok(());
+    }
+    let value = prompt("Private value (hidden; empty cancels without saving): ")?;
+    if value.is_empty() {
+        return note(prompt, "Empty value. Nothing was saved.");
+    }
+    let _lock = crate::vault::lock_file(directory).map_err(|error| match error {
+        crate::vault::VaultError::Busy => CatalogError::Busy,
+        _ => CatalogError::Io,
+    })?;
+    let mut vault = match crate::vault::load(directory) {
+        Ok(vault) => vault,
+        Err(crate::vault::VaultError::Corrupt) => {
+            return note(
+                prompt,
+                "The private vault is corrupted or no longer readable under this account. Nothing was changed; the original file was left untouched. Recovery requires restoring a good copy under the same Windows account.",
+            );
+        }
+        Err(_) => {
+            return note(
+                prompt,
+                "The private vault is unavailable. Nothing was saved.",
+            );
+        }
+    };
+    if let Err(error) = vault.set_field(&entry.id, &key, &value) {
+        return note(
+            prompt,
+            match error {
+                crate::vault::VaultError::InvalidField => {
+                    "Invalid field key or oversized value. Nothing was saved."
+                }
+                _ => "The value could not be stored. Nothing was saved.",
+            },
+        );
+    }
+    match vault.save() {
+        Ok(()) => note(
+            prompt,
+            "Private field stored encrypted under this Windows account.",
+        ),
+        Err(_) => note(prompt, "The vault could not be written. Nothing was saved."),
+    }
+}
+
 fn note<F>(prompt: &mut F, text: &str) -> Result<(), CatalogError>
 where
     F: FnMut(&str) -> Result<String, CatalogError>,
@@ -157,6 +223,66 @@ mod tests {
         assert_eq!(entries[0].name, "Personal");
         assert_eq!(entries[1].name, "Business");
         assert_ne!(entries[0].id, entries[1].id);
+    }
+
+    #[test]
+    fn scripted_field_enrollment_preserves_leading_zeroes_without_exposure() {
+        let directory = fixture("fields");
+        run_script(&directory, &["", "n", "Personal", "", "q"]).unwrap();
+        // Enroll a synthetic value with leading zeroes through the hidden
+        // prompt seam — argv/environment/history never carry it.
+        run_script(&directory, &["", "f", "1", "cnp", "0012345678901", "", "q"]).unwrap();
+        let vault = crate::vault::load(&directory).unwrap();
+        let entry = identity::list(&directory).unwrap().remove(0);
+        assert_eq!(
+            vault.field_value(&entry.id, "cnp").as_deref(),
+            Some("0012345678901"),
+            "leading zeroes must survive byte-for-byte"
+        );
+        // The vault file contains neither value nor key in plaintext.
+        let raw = std::fs::read(directory.join("identity-vault.bin")).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(!text.contains("0012345678901"));
+        assert!(!text.contains("cnp"));
+        // The public catalog carries no field material at all.
+        let catalog = std::fs::read_to_string(directory.join("identity-catalog.json")).unwrap();
+        assert!(!catalog.contains("0012345678901"));
+        assert!(!catalog.contains("cnp"));
+    }
+
+    #[test]
+    fn corrupted_vault_is_reported_without_overwrite_or_plaintext_fallback() {
+        let directory = fixture("corrupt");
+        run_script(&directory, &["", "n", "Personal", "", "q"]).unwrap();
+        run_script(&directory, &["", "f", "1", "cnp", "0012345678901", "", "q"]).unwrap();
+        let path = directory.join("identity-vault.bin");
+        let mut raw = std::fs::read(&path).unwrap();
+        let len = raw.len();
+        raw[len - 1] ^= 0xFF;
+        std::fs::write(&path, &raw).unwrap();
+        // The UI reports corruption and changes nothing; the file survives.
+        run_script(&directory, &["", "f", "1", "other", "999", "", "q"]).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            raw,
+            "corrupt vault overwritten"
+        );
+        assert!(matches!(
+            crate::vault::load(&directory),
+            Err(crate::vault::VaultError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn empty_or_invalid_field_input_saves_nothing() {
+        let directory = fixture("empty");
+        run_script(&directory, &["", "n", "Personal", "", "q"]).unwrap();
+        // Empty value cancels.
+        run_script(&directory, &["", "f", "1", "cnp", "", "", "q"]).unwrap();
+        assert!(crate::vault::load(&directory).unwrap().is_absent());
+        // Invalid key characters reject without saving.
+        run_script(&directory, &["", "f", "1", "bad key!", "123", "", "q"]).unwrap();
+        assert!(crate::vault::load(&directory).unwrap().is_absent());
     }
 
     #[test]
