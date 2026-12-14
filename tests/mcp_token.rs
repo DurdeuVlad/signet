@@ -195,5 +195,10 @@ fn scope_violations_fail_closed_and_no_pin_surface_exists() {
     // the absence of an auth-capable operation, not the string.
     assert!(!inventory.contains("\"name\":\"auth\""), "no auth tool exposed");
     assert!(!inventory.contains("token_auth"), "no token-auth tool exposed");
-    assert!(!inventory.contains("certificate_export_execute"), "no premature execute");
+    // Export execute legitimately exists as of slice D — gated behind
+    // the interactive approval ceremony. The contract asserted here is
+    // that no UNGATED token execute surface exists.
+    assert!(inventory.contains("certificate_export_execute"), "export execute present with its ceremony");
+    assert!(!inventory.contains("token_sign"), "no token signing surface");
+    assert!(!inventory.contains("pin_change"), "no PIN management surface");
 }

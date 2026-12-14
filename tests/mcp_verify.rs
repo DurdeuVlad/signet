@@ -121,6 +121,8 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "pdf_verify_run",
             "token_inspect",
             "certificate_inspect",
+            "certificate_export_preview",
+            "certificate_export_execute",
             "form_inspect",
             "form_preview",
             "doctor_preview",

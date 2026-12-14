@@ -345,6 +345,41 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         },
         {
+            "name": "certificate_export_preview",
+            "title": "Validate a certificate export without writing it",
+            "description": "Exact CLI cert-export-preview semantics: resolves exactly one certificate by fingerprint across fixture tokens, validates destination absence. Never writes the certificate, never touches key material. Execution requires an interactive approval minted by cert export-approve. Arguments: fixture, fingerprint, output. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fixture", "fingerprint", "output"],
+                "properties": {
+                    "fixture": {"type": "string", "maxLength": 1024},
+                    "fingerprint": {"type": "string", "maxLength": 64},
+                    "output": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "certificate_export_execute",
+            "title": "Export a public certificate with interactive approval",
+            "description": "Export exactly the public certificate DER bytes no-overwrite — ONLY with a valid single-use interactive approval binding the fixture content digest, fingerprint and destination byte-exactly. Forged, stale, replayed or parameter-mismatched approval fails before any execution; fixture drift fails the binding itself. Public bytes only — fixtures carry no key material and nothing here could reach it if they did. Arguments: fixture, fingerprint, output, approval (64-char hex). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fixture", "fingerprint", "output", "approval"],
+                "properties": {
+                    "fixture": {"type": "string", "maxLength": 1024},
+                    "fingerprint": {"type": "string", "maxLength": 64},
+                    "output": {"type": "string", "maxLength": 1024},
+                    "approval": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+                }
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
             "name": "form_inspect",
             "title": "Inspect PDF AcroForm structure without reading values",
             "description": "Exact CLI form-inspect semantics: offline read-only structural mapping of AcroForm fields — names, types, flags, presence — with input SHA-256. Never returns field values, never unlocks the identity vault, writes nothing. Arguments: path. No other properties accepted.",
@@ -560,6 +595,12 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if name == "certificate_inspect" {
         return call_certificate_inspect_tool(params, id);
+    }
+    if name == "certificate_export_preview" {
+        return call_certificate_export_preview_tool(params, id);
+    }
+    if name == "certificate_export_execute" {
+        return call_certificate_export_execute_tool(params, id);
     }
     if name == "form_inspect" {
         return call_form_inspect_tool(params, id);
@@ -873,6 +914,138 @@ fn call_certificate_inspect_tool(params: &Map<String, Value>, id: &Value) -> Val
         Ok(inspection) => {
             let text = serde_json::to_string(&inspection).unwrap_or_else(|_| "{}".into());
             success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+/// Certificate export through the agent surface: preview exact to the
+/// CLI; execute ONLY with a single-use interactive approval binding
+/// the fixture content digest, fingerprint and destination byte-exactly.
+fn certificate_export_params(params: &Map<String, Value>, id: &Value, execute: bool) -> Option<(String, String, String, String)> {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return None;
+    };
+    let fixture = match arguments.get("fixture") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return None,
+    };
+    let fingerprint = match arguments.get("fingerprint") {
+        Some(Value::String(value)) if value.len() == 64 => value.clone(),
+        _ => return None,
+    };
+    let output = match arguments.get("output") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return None,
+    };
+    let approval = if execute {
+        match arguments.get("approval") {
+            Some(Value::String(value)) if value.len() == 64 => value.clone(),
+            _ => return None,
+        }
+    } else {
+        String::new()
+    };
+    let allowed: &[&str] = if execute {
+        &["fixture", "fingerprint", "output", "approval"]
+    } else {
+        &["fixture", "fingerprint", "output"]
+    };
+    if arguments.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return None;
+    }
+    let _ = id;
+    Some((fixture, fingerprint, output, approval))
+}
+
+fn call_certificate_export_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+    };
+    let Some((fixture, fingerprint, output, _)) = certificate_export_params(params, id, false) else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if !scope_permits(std::path::Path::new(&fixture)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    if !scope_permits_new_file(std::path::Path::new(&output)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    match crate::token::export_preview_fixture(
+        std::path::Path::new(&fixture),
+        &fingerprint,
+        std::path::Path::new(&output),
+    ) {
+        Ok(preview) => {
+            let text = serde_json::to_string(&json!({
+                "preview": preview,
+                "certificate_written": false,
+                "authorization": "interactive-approval-required-for-execute",
+            }))
+            .unwrap_or_else(|_| "{}".into());
+            success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+fn call_certificate_export_execute_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+    };
+    let Some((fixture, fingerprint, output, approval)) = certificate_export_params(params, id, true) else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if !scope_permits(std::path::Path::new(&fixture)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    if !scope_permits_new_file(std::path::Path::new(&output)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    // Recompute the fixture content digest — the approval binds it, so
+    // a changed fixture mismatches the digest before any execution.
+    let fixture_bytes = match std::fs::read(&fixture) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("cert-export-discovery-failed"),
+    };
+    use sha2::Digest as _;
+    let fixture_sha256 = format!("{:x}", sha2::Sha256::digest(&fixture_bytes));
+    let Some(canonical_output) = crate::approvals::canonical_destination_string(std::path::Path::new(&output)) else {
+        return fail("cert-export-invalid-criteria");
+    };
+    let digest = crate::approvals::param_digest(
+        "cert-export-execute",
+        &[&fixture_sha256, &fingerprint, &canonical_output],
+    );
+    let directory = match crate::identity::catalog_dir() {
+        Ok(directory) => directory,
+        Err(_) => return fail("authorization-unavailable"),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if crate::approvals::consume(&directory, &approval, "cert-export-execute", &digest, now).is_err() {
+        return fail("approval-invalid");
+    }
+    match crate::token::export_revalidate(
+        std::path::Path::new(&fixture),
+        &fixture_sha256,
+        &fingerprint,
+        std::path::Path::new(&output),
+    ) {
+        Ok(der) => {
+            if crate::publish::publish_new_file(std::path::Path::new(&output), &der).is_err() {
+                return fail("destination-exists");
+            }
+            let payload = json!({
+                "fingerprint": fingerprint,
+                "byte_length": der.len(),
+                "public_only": true,
+            });
+            success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}), false)
         }
         Err(error) => fail(error.reason()),
     }
