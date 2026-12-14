@@ -107,6 +107,10 @@ enum Invocation {
         checks: Vec<LocalCheck>,
     },
     FormInspect(PathBuf),
+    CertInspect {
+        fixture: Option<PathBuf>,
+        fingerprint: Option<String>,
+    },
     FormPreview {
         input: PathBuf,
         mapping: PathBuf,
@@ -161,6 +165,10 @@ fn main() -> ExitCode {
                 verify_pdf_path(path, anchors, crls, ocsps, online, json)
             }
             Invocation::FormInspect(path) => form_inspect(path, json),
+            Invocation::CertInspect {
+                fixture,
+                fingerprint,
+            } => cert_inspect(fixture, fingerprint, json),
             Invocation::FormPreview {
                 input,
                 mapping,
@@ -396,6 +404,14 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         return parse_doctor_run(&positional[2..])
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("doctor-run"));
+    }
+    if positional.len() >= 2
+        && first == Some(OsStr::new("cert"))
+        && positional[1].as_os_str() == OsStr::new("inspect")
+    {
+        return parse_cert_inspect(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("cert-inspect"));
     }
     if positional.len() >= 2
         && first == Some(OsStr::new("form"))
@@ -741,6 +757,51 @@ fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, jso
         ),
         Err(reason) => fail(reason),
     }
+}
+
+fn parse_cert_inspect(args: &[OsString]) -> Option<Invocation> {
+    let mut fixture = None;
+    let mut fingerprint = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        if index + 1 >= args.len() {
+            return None;
+        }
+        if flag == "--fixture" && fixture.is_none() {
+            fixture = Some(PathBuf::from(args[index + 1].as_os_str()));
+        } else if flag == "--fingerprint" && fingerprint.is_none() {
+            fingerprint = Some(args[index + 1].to_str()?.to_string());
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    Some(Invocation::CertInspect { fixture, fingerprint })
+}
+
+/// Certificate metadata inspection through the synthetic fixture
+/// contract: type, fingerprint, issuer, validity, key usage and key
+/// capability — public data only, never a login, never a write.
+fn cert_inspect(fixture: Option<PathBuf>, fingerprint: Option<String>, json: bool) -> ExitCode {
+    let result = match fixture {
+        None => ResultEnvelope::failure(
+            "cert-inspect",
+            SemanticError::with_code(ErrorKind::OperationalFailure, "live-token-discovery-unsupported"),
+        ),
+        Some(fixture) => match signet::token::inspect_certificates_fixture(&fixture, fingerprint.as_deref()) {
+            Ok(inspection) => ResultEnvelope::success(
+                "cert-inspect",
+                ResultData::CertInspection(Box::new(inspection)),
+                &[],
+            ),
+            Err(error) => ResultEnvelope::failure(
+                "cert-inspect",
+                SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
+            ),
+        },
+    };
+    emit(result, json)
 }
 
 /// Offline read-only AcroForm structural inspection: field selectors,

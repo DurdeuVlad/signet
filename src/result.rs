@@ -15,7 +15,7 @@ use crate::{
     pdf_preview::DocumentPreview,
     pdf_sign::{DocumentSignPreview, PdfSignPreview},
     pdf_verify::PdfVerifyReport,
-    token::{DiscoveryReport, SelectionReport},
+    token::{CertInspection, DiscoveryReport, SelectionReport},
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
@@ -137,6 +137,7 @@ pub enum ResultData {
     },
     DoctorPreview(Box<DoctorPreview>),
     DoctorRun(Box<DoctorRun>),
+    CertInspection(Box<CertInspection>),
     FormInspection(Box<FormInspection>, String),
     FormPreview(Box<FormPreview>),
     IdentityList(Vec<IdentityEntry>),
@@ -361,6 +362,32 @@ limit_bytes={limit_bytes}"
                     clean["signatures"]
                 )
                 .expect("writing to a string");
+            }
+            ResultData::CertInspection(inspection) => {
+                write!(
+                    output,
+                    "\ndiscovery_state={}\nlogin_used={}\ntoken_count={}\ncertificate_count={}",
+                    machine_or_redacted(inspection.discovery_state),
+                    inspection.login_used,
+                    inspection.token_count,
+                    inspection.certificate_count,
+                )
+                .expect("writing to a string");
+                for (index, certificate) in inspection.certificates.iter().enumerate() {
+                    let number = index + 1;
+                    write!(
+                        output,
+                        "\ncert.{number}.fingerprint={}\ncert.{number}.type={}\ncert.{number}.issuer={}\ncert.{number}.not_before={}\ncert.{number}.not_after={}\ncert.{number}.key_capability={}\ncert.{number}.token_selector={}",
+                        machine_or_redacted(&certificate.fingerprint),
+                        display_or_redacted(&certificate.certificate_type, 80),
+                        display_or_redacted(&certificate.issuer, MAX_DISPLAY_CHARS),
+                        display_or_redacted(&certificate.not_before, 64),
+                        display_or_redacted(&certificate.not_after, 64),
+                        machine_or_redacted(certificate.key_capability),
+                        machine_or_redacted(&certificate.token_selector),
+                    )
+                    .expect("writing to a string");
+                }
             }
             ResultData::TokenList(report) => write!(
                 output,
@@ -592,6 +619,9 @@ mapping.{number}.eligibility={}",
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
             ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
+            ResultData::CertInspection(inspection) => {
+                serde_json::to_string(inspection).expect("inspection serialization")
+            }
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
             }
