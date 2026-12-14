@@ -18,7 +18,7 @@ use signet::{
     local_boundary::open_read_only,
     pdf_parse::parse_path as parse_pdf_file,
     pdf_preview::{DocumentPreviewError, preview_document},
-    pdf_sign::{PdfSignPreviewError, parse_page, preview_plan as preview_pdf_sign_plan},
+    pdf_sign::parse_page,
     plan::{CanonicalPlan, MAX_PLAN_BYTES, PlanError, is_sha256_hex},
     result::{ErrorKind, ResultData, ResultEnvelope, SemanticError, Status},
     token::{self, TokenError},
@@ -71,7 +71,13 @@ enum Invocation {
     TokenList(Option<PathBuf>),
     PlanValidate(Option<String>),
     BatchPreview,
-    PdfSignPreview,
+    PdfSignPreview {
+        path: PathBuf,
+        output: String,
+        certificate: String,
+        page: Option<u32>,
+        rect: Option<String>,
+    },
     DocumentPreview {
         path: PathBuf,
         page: u32,
@@ -104,7 +110,13 @@ fn main() -> ExitCode {
             Invocation::TokenList(path) => token_list(path, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
-            Invocation::PdfSignPreview => pdf_sign_preview(json),
+            Invocation::PdfSignPreview {
+                path,
+                output,
+                certificate,
+                page,
+                rect,
+            } => pdf_sign_preview(path, output, certificate, page, rect, json),
             Invocation::DocumentPreview { path, page, rect } => {
                 document_preview(path, page, rect, json)
             }
@@ -287,8 +299,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("document-preview"));
     }
-    if positional.len() == 2 && pdf_sign && positional[1].as_os_str() == OsStr::new("preview") {
-        return Ok((Invocation::PdfSignPreview, json));
+    if pdf_sign && positional[1].as_os_str() == OsStr::new("preview") {
+        return parse_pdf_sign_preview(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("pdf-sign-preview"));
     }
     if token_list {
         if positional.len() == 2 {
@@ -337,6 +351,51 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         }
     }
     Err(invalid(operation))
+}
+
+fn parse_pdf_sign_preview(args: &[OsString]) -> Option<Invocation> {
+    let input = args.first()?;
+    if input.to_string_lossy().starts_with('-') {
+        return None;
+    }
+    let mut output = None;
+    let mut certificate = None;
+    let mut page = None;
+    let mut rect = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        let value = args.get(index + 1)?;
+        if value.to_string_lossy().starts_with('-') {
+            return None;
+        }
+        let text = value.to_str()?;
+        let target = if flag == OsStr::new("--output") && output.is_none() {
+            &mut output
+        } else if flag == OsStr::new("--certificate") && certificate.is_none() {
+            &mut certificate
+        } else if flag == OsStr::new("--page") && page.is_none() {
+            page = Some(parse_page(text)?);
+            index += 2;
+            continue;
+        } else if flag == OsStr::new("--rect") && rect.is_none() {
+            &mut rect
+        } else {
+            return None;
+        };
+        *target = Some(text.to_string());
+        index += 2;
+    }
+    if index != args.len() + 1 && args.len() > 1 {
+        // trailing unparsed flag without value
+    }
+    Some(Invocation::PdfSignPreview {
+        path: PathBuf::from(input),
+        output: output?,
+        certificate: certificate?,
+        page,
+        rect,
+    })
 }
 
 fn parse_document_preview(args: &[OsString]) -> Option<Invocation> {
@@ -563,34 +622,55 @@ fn document_preview_error(error: DocumentPreviewError) -> SemanticError {
     }
 }
 
-fn pdf_sign_preview(json: bool) -> ExitCode {
-    let result = match read_plan_stdin() {
-        Err(error) => ResultEnvelope::failure("pdf-sign-preview", error),
-        Ok(text) => match preview_pdf_sign_plan(&text) {
-            Ok(preview) => ResultEnvelope::success(
-                "pdf-sign-preview",
-                ResultData::PdfSignPreview(Box::new(preview)),
-                PDF_SIGN_PREVIEW_WARNINGS,
-            ),
-            Err(error) => {
-                ResultEnvelope::failure("pdf-sign-preview", pdf_sign_preview_error(error))
-            }
-        },
+fn pdf_sign_preview(
+    path: PathBuf,
+    output: String,
+    certificate: String,
+    page: Option<u32>,
+    rect: Option<String>,
+    json: bool,
+) -> ExitCode {
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as u32 + 900)
+        .unwrap_or(0);
+    let result = match signet::pdf_sign::preview_signing(
+        &path,
+        &output,
+        &certificate,
+        page,
+        rect.as_deref(),
+        expires,
+    ) {
+        Ok(preview) => ResultEnvelope::success(
+            "pdf-sign-preview",
+            ResultData::DocumentSignPreview(Box::new(preview)),
+            PDF_SIGN_PREVIEW_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("pdf-sign-preview", sign_preview_error(error)),
     };
     emit(result, json)
 }
 
-fn pdf_sign_preview_error(error: PdfSignPreviewError) -> SemanticError {
-    if let PdfSignPreviewError::Plan(error) = error {
-        return plan_error(error);
-    }
-    SemanticError::new(
-        ErrorKind::InvalidInput,
-        error.reason(),
-        "Invalid PDF signing preview plan.",
-    )
+fn sign_preview_error(error: signet::pdf_sign::SignPreviewError) -> SemanticError {
+    use signet::pdf_sign::SignPreviewError::*;
+    let (kind, message) = match error {
+        Pdf(_) => (
+            ErrorKind::InvalidInput,
+            "PDF input is invalid or unsupported.",
+        ),
+        InvalidCertificate => (
+            ErrorKind::InvalidInput,
+            "Certificate fingerprint is invalid.",
+        ),
+        InvalidPlacement | InvalidPage | GeometryUnsupported | MissingPlacement
+        | UnexpectedPlacement => (
+            ErrorKind::InvalidInput,
+            "Signature placement is invalid or unsupported.",
+        ),
+    };
+    SemanticError::new(kind, error.reason(), message)
 }
-
 fn read_plan_stdin() -> Result<String, SemanticError> {
     let mut bytes = Vec::new();
     std::io::stdin()

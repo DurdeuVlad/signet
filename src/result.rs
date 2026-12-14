@@ -11,14 +11,14 @@ use crate::{
     },
     pdf_parse::{MAX_BYTE_RANGE_VALUES, MAX_OBJECTS, SignatureFieldReport},
     pdf_preview::DocumentPreview,
-    pdf_sign::PdfSignPreview,
+    pdf_sign::{DocumentSignPreview, PdfSignPreview},
     pdf_verify::PdfVerifyReport,
     token::DiscoveryReport,
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
-const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf inspect [--json] PATH | signet pdf verify-integrity [--json] PATH [--trust-anchor FILE]... [--crl FILE]... [--ocsp FILE]... [--online] | signet document preview [--json] PATH --page N [--rect X,Y,W,H] | signet pdf-sign preview [--json] < PLAN | signet batch preview [--json] < MANIFEST | signet token list [--fixture PATH] [--json] | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
-const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf inspect reports unauthenticated signature-field metadata without cryptographic validation; pdf verify-integrity verifies byte-range coverage, CMS integrity, later-revision modifications, certificate-chain trust against explicit anchors and validated revocation evidence offline by default, with opt-in bounded online CRL retrieval; document preview reports bounded page geometry and unsigned placement without rendering, token or network access; pdf-sign preview inspects a canonical signing plan without file reads, token or network access; batch preview validates an explicit manifest and reads only declared input bytes for bounded hashes without token, network, output, journal or execution effects; token list reads an explicit synthetic fixture only and never logs in because live PKCS#11 discovery is not implemented; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes discovery plus the read-only pdf_verify_inspect/pdf_verify_run verification tools matching CLI semantics; signing, vault fields and token links are not implemented yet";
+const CLI_USAGE: &str = "signet [--json] [--help | --version] | signet inspect-path [--json] PATH | signet file hash [--json] PATH | signet pdf parse-check [--json] PATH | signet pdf inspect [--json] PATH | signet pdf verify-integrity [--json] PATH [--trust-anchor FILE]... [--crl FILE]... [--ocsp FILE]... [--online] | signet document preview [--json] PATH --page N [--rect X,Y,W,H] | signet pdf-sign preview [--json] INPUT --output PATH --certificate SHA256 [--page N --rect X,Y,W,H] | signet batch preview [--json] < MANIFEST | signet token list [--fixture PATH] [--json] | signet identity list [--json] | signet identity setup [--json] | signet doctor preview [--offline] [--checks LIST] [--network-target URL]... [--json] | signet plan validate [EXPECTED_DIGEST] [--json] < PLAN | signet mcp serve --stdio";
+const HELP_DETAIL: &str = "inspect-path opens a file read-only without reading its contents; file hash reports SHA-256 and byte length for bounded input bytes and is not PDF validation; pdf parse-check performs only bounded structural parsing; pdf inspect reports unauthenticated signature-field metadata without cryptographic validation; pdf verify-integrity verifies byte-range coverage, CMS integrity, later-revision modifications, certificate-chain trust against explicit anchors and validated revocation evidence offline by default, with opt-in bounded online CRL retrieval; document preview reports bounded page geometry and unsigned placement without rendering, token or network access; pdf-sign preview inspects the input document and produces a canonical unsigned signing plan binding source hash, real page geometry, certificate fingerprint and field name without token, network or write activity; batch preview validates an explicit manifest and reads only declared input bytes for bounded hashes without token, network, output, journal or execution effects; token list reads an explicit synthetic fixture only and never logs in because live PKCS#11 discovery is not implemented; identity list reads only the public catalog; identity setup manages only catalog names; doctor preview lists proposed diagnostics without running them (checks: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory); plan validate checks a reviewable plan without authorizing execution; mcp serve exposes discovery plus the read-only pdf_verify_inspect/pdf_verify_run verification tools matching CLI semantics; signing, vault fields and token links are not implemented yet";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
     Success,
@@ -141,6 +141,7 @@ pub enum ResultData {
     },
     BatchPreview(Box<BatchPreview>),
     PdfSignPreview(Box<PdfSignPreview>),
+    DocumentSignPreview(Box<DocumentSignPreview>),
     DocumentPreview(Box<DocumentPreview>),
     PdfParse {
         byte_length: u64,
@@ -272,6 +273,13 @@ digest={}",
                 "\ndata={}",
                 serde_json::to_string(&sanitized_batch_preview(preview))
                     .expect("batch preview serialization")
+            )
+            .expect("writing to a string"),
+            ResultData::DocumentSignPreview(preview) => write!(
+                output,
+                "\ndata={}",
+                serde_json::to_string(&sanitized_document_sign_preview(preview))
+                    .expect("sign preview serialization")
             )
             .expect("writing to a string"),
             ResultData::PdfSignPreview(preview) => {
@@ -451,6 +459,10 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(&sanitized_pdf_sign_preview(preview))
                     .expect("preview serialization")
             }
+            ResultData::DocumentSignPreview(preview) => {
+                serde_json::to_string(&sanitized_document_sign_preview(preview))
+                    .expect("sign preview serialization")
+            }
             ResultData::DocumentPreview(preview) => {
                 serde_json::to_string(&sanitized_document_preview(preview))
                     .expect("document preview serialization")
@@ -543,6 +555,20 @@ fn sanitized_batch_preview(preview: &BatchPreview) -> BatchPreview {
         item.profile = machine_or_redacted(&item.profile).to_string();
         item.readiness = machine_or_redacted(item.readiness);
     }
+    clean
+}
+
+fn sanitized_document_sign_preview(preview: &DocumentSignPreview) -> DocumentSignPreview {
+    let mut clean = preview.clone();
+    clean.input_sha256 = digest_or_redacted(&clean.input_sha256).to_string();
+    clean.plan_sha256 = digest_or_redacted(&clean.plan_sha256).to_string();
+    clean.certificate_sha256 = digest_or_redacted(&clean.certificate_sha256).to_string();
+    clean.output_identity =
+        display_or_redacted(&clean.output_identity, MAX_DISPLAY_CHARS).to_string();
+    clean.field_name = display_or_redacted(&clean.field_name, MAX_DISPLAY_CHARS).to_string();
+    // The canonical plan is a machine artifact needed verbatim for execute;
+    // it is schema-bounded (16 KiB) and carries no secrets — only the paths
+    // and digests the caller already supplied.
     clean
 }
 
