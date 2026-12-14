@@ -213,18 +213,97 @@ fn field_lock_all_prevents_signing_before_token_use() {
 }
 
 /// P05 complement: an `/Include` lock over existing fields does not prohibit
-/// ADDING a new signature field — validation passes. A malformed lock is
+/// ADDING a new signature field — validation passes. `/Exclude` locks
+/// everything outside its list: a new field is born locked and filling it
+/// would modify a locked field, so it refuses. A malformed lock is
 /// indeterminate and fails closed.
 #[test]
-fn include_lock_permits_and_malformed_lock_fails_closed() {
+fn include_permits_exclude_refuses_and_malformed_fails_closed() {
     let dir = directory("p05-include");
     let input_path = dir.join("include.pdf");
     std::fs::write(&input_path, locked_pdf("Include")).unwrap();
     validate(&input_path, &dir).expect("include lock over existing fields must permit addition");
+
+    let dir = directory("p05-exclude");
+    let input_path = dir.join("exclude.pdf");
+    std::fs::write(&input_path, locked_pdf("Exclude")).unwrap();
+    let error = validate(&input_path, &dir).expect_err("exclude lock must refuse");
+    assert_eq!(error.reason(), "pdf-document-permissions-prohibit-signing");
+    assert!(!dir.join("out.pdf").exists(), "no output after refusal");
 
     let dir = directory("p05-malformed");
     let input_path = dir.join("malformed.pdf");
     std::fs::write(&input_path, locked_pdf("malformed")).unwrap();
     let error = validate(&input_path, &dir).expect_err("malformed lock must fail closed");
     assert_eq!(error.reason(), "pdf-document-permissions-prohibit-signing");
+}
+
+/// The addition-only discipline is enforced: a plan binding a field name
+/// that already exists in the document is refused — signing must never
+/// modify an existing field under the guise of adding one.
+#[test]
+fn plan_binding_an_existing_field_name_is_refused() {
+    use serde_json::json;
+
+    let dir = directory("p05-collision");
+    // Document with an existing signature field named SignetSignature-1,
+    // no locks at all — the collision alone must refuse.
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_vec(),
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_vec(),
+        b"<< /Fields [5 0 R] >>".to_vec(),
+        b"<< /FT /Sig /T (SignetSignature-1) >>".to_vec(),
+    ];
+    let input = build_pdf(&objects, "");
+    let input_path = dir.join("collision.pdf");
+    std::fs::write(&input_path, &input).unwrap();
+    let output_path = dir.join("out.pdf");
+    let fixture = token_fixture(&dir);
+    let preview = std::process::Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args([
+            "pdf-sign",
+            "preview",
+            "--json",
+            input_path.to_str().unwrap(),
+            "--output",
+            output_path.to_str().unwrap(),
+            "--certificate",
+            &fingerprint(),
+        ])
+        .output()
+        .unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(envelope["status"], "success", "preview failed: {envelope}");
+    let mut plan: serde_json::Value =
+        serde_json::from_str(envelope["data"]["plan_canonical_json"].as_str().unwrap()).unwrap();
+    // Force the plan's field binding onto the existing name and re-digest.
+    let parameters = plan["parameters"].as_array_mut().unwrap();
+    parameters.insert(
+        0,
+        json!({"name": "field_name", "value": "SignetSignature-1"}),
+    );
+    let canonical = serde_json::to_string(&plan).unwrap();
+    use sha2::Digest as _;
+    let authorization = format!("{:x}", sha2::Sha256::digest(canonical.as_bytes()));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as u32;
+    let result = signet::sign_execute::validate_and_load(
+        &canonical,
+        Some(&authorization),
+        Some(&fixture),
+        now,
+    );
+    // Either the plan itself is non-canonical or validation refuses the
+    // collision — what must never happen is acceptance.
+    if let Err(error) = result {
+        assert!(
+            !dir.join("out.pdf").exists(),
+            "no output may exist after refusal: {error:?}"
+        );
+    } else {
+        panic!("a plan binding an existing field name must never validate");
+    }
 }

@@ -150,6 +150,22 @@ pub fn validate_and_load(
     if signing_prohibited(&document) || field_locks_prohibit(&document) {
         return Err(ExecuteError::DocumentLocked);
     }
+    // The signing operation is an addition, never a modification: a plan
+    // binding a field name that already exists would produce a duplicate /T
+    // — per spec the same field — and modify what it claims to add.
+    if let Some(name) = plan
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == "field_name")
+        .map(|parameter| parameter.value.as_str())
+    {
+        if existing_field_names(&document)
+            .iter()
+            .any(|existing| existing == name)
+        {
+            return Err(ExecuteError::DocumentLocked);
+        }
+    }
     recheck_geometry(&plan, &document, input_digest.clone())?;
     // No overwrite: the destination must still be absent and boundary-valid.
     let output = Path::new(&plan.output_identity);
@@ -179,6 +195,57 @@ pub fn validate_and_load(
         },
         bytes,
     ))
+}
+
+/// Collect the `/T` names of all top-level acroform fields — the collision
+/// surface for the addition-only discipline.
+fn existing_field_names(document: &lopdf::Document) -> Vec<String> {
+    let dereferenced = |object: &lopdf::Object| {
+        document
+            .dereference(object)
+            .ok()
+            .map(|(_, inner)| inner.clone())
+    };
+    let mut names = Vec::new();
+    let Some(catalog) = document
+        .trailer
+        .get(b"Root")
+        .ok()
+        .and_then(&dereferenced)
+        .and_then(|object| object.as_dict().ok().cloned())
+    else {
+        return names;
+    };
+    let Some(acroform) = catalog
+        .get(b"AcroForm")
+        .ok()
+        .and_then(&dereferenced)
+        .and_then(|object| object.as_dict().ok().cloned())
+    else {
+        return names;
+    };
+    let Ok(fields_ref) = acroform.get(b"Fields") else {
+        return names;
+    };
+    let fields = dereferenced(fields_ref)
+        .and_then(|object| object.as_array().ok().cloned())
+        .unwrap_or_default();
+    for field in fields {
+        if let Some(field) = dereferenced(&field).and_then(|object| object.as_dict().ok().cloned())
+        {
+            let name_bytes = field
+                .get(b"T")
+                .ok()
+                .and_then(&dereferenced)
+                .and_then(|object| object.as_str().ok().map(|bytes| bytes.to_vec()));
+            if let Some(name) =
+                name_bytes.and_then(|bytes| std::str::from_utf8(&bytes).ok().map(str::to_owned))
+            {
+                names.push(name);
+            }
+        }
+    }
+    names
 }
 
 /// Signature field locks (PDF 32000-1 §12.7.5.5): a `/Lock` dictionary in any
@@ -239,7 +306,15 @@ fn field_locks_prohibit(document: &lopdf::Document) -> bool {
                 .and_then(|object| object.as_name().ok().map(|name| name.to_vec()))
             {
                 Some(action) if action == b"All" => true,
-                Some(action) if action == b"Include" || action == b"Exclude" => false,
+                // Only the listed fields are locked; a brand-new field is
+                // never listed, so adding it is legal.
+                Some(action) if action == b"Include" => false,
+                // Everything EXCEPT the listed fields is locked. The lock's
+                // scope is defined against /Fields at any moment, not at
+                // signing time: a newly added field is not in the exclusion
+                // list, is therefore born locked, and filling its /V would
+                // modify a locked field. Prohibited.
+                Some(action) if action == b"Exclude" => true,
                 _ => true,
             },
             None => true,
