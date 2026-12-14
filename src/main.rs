@@ -157,6 +157,11 @@ enum Invocation {
         mapping: PathBuf,
         plan_out: Option<PathBuf>,
     },
+    FormFill {
+        plan: PathBuf,
+        input: PathBuf,
+        output: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -250,6 +255,7 @@ fn main() -> ExitCode {
                 mapping,
                 plan_out,
             } => form_preview(input, mapping, plan_out, json),
+            Invocation::FormFill { plan, input, output } => form_fill(plan, input, output, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorRun { checks } => emit(
                 ResultEnvelope::success(
@@ -609,6 +615,14 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("form-preview"));
     }
+    if positional.len() >= 2
+        && first == Some(OsStr::new("form"))
+        && positional[1].as_os_str() == OsStr::new("fill")
+    {
+        return parse_form_fill(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("form-fill"));
+    }
     if positional.len() == 3
         && first == Some(OsStr::new("form"))
         && positional[1].as_os_str() == OsStr::new("inspect")
@@ -933,6 +947,32 @@ fn parse_doctor_preview(args: &[OsString]) -> Option<Invocation> {
     })
 }
 
+/// Parse `form fill --plan PLAN --input INPUT --output OUTPUT` —
+/// the private execution verb. All three flags are required: the
+/// destination is an explicit human choice, never a plan-carried
+/// or defaulted path.
+fn parse_form_fill(args: &[OsString]) -> Option<Invocation> {
+    let mut plan = None;
+    let mut input = None;
+    let mut output = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        let value = args.get(index + 1)?;
+        if flag == OsStr::new("--plan") {
+            plan = Some(PathBuf::from(value.as_os_str()));
+        } else if flag == OsStr::new("--input") {
+            input = Some(PathBuf::from(value.as_os_str()));
+        } else if flag == OsStr::new("--output") {
+            output = Some(PathBuf::from(value.as_os_str()));
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    Some(Invocation::FormFill { plan: plan?, input: input?, output: output? })
+}
+
 fn parse_form_preview(args: &[OsString]) -> Option<Invocation> {
     let mut input = None;
     let mut mapping = None;
@@ -965,6 +1005,76 @@ fn parse_form_preview(args: &[OsString]) -> Option<Invocation> {
 /// Validate the reference-to-target mapping against the inspected form
 /// without vault access, value resolution or any write — the plan is
 /// persisted only when an explicit new-file destination is requested.
+/// Execute a private form fill: the human confirms in the terminal —
+/// never through piped input, which an agent process controls — then
+/// the runner performs the exact ceremony. The envelope carries only
+/// the opaque receipt; values never leave the vault boundary.
+fn form_fill(plan: PathBuf, input: PathBuf, output: PathBuf, json: bool) -> ExitCode {
+    use std::io::IsTerminal;
+    let fail = |reason: &'static str| {
+        emit(
+            ResultEnvelope::failure(
+                "form-fill",
+                SemanticError::with_code(ErrorKind::OperationalFailure, reason),
+            ),
+            json,
+        )
+    };
+    if !std::io::stdin().is_terminal() {
+        return fail("authorization-unavailable");
+    }
+    let plan_bytes = match std::fs::read(&plan) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("plan-unreadable"),
+    };
+    let input_bytes = match std::fs::read(&input) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("input-unreadable"),
+    };
+    let vault_directory = match signet::identity::catalog_dir() {
+        Ok(directory) => directory,
+        Err(_) => return fail("fill-vault-unavailable"),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    // The confirmation displays on stderr — stdout stays machine-only —
+    // and reads through the same hidden-input console path as the
+    // identity UI. This is the v1 trusted local path; anti-spoofing
+    // against a hostile same-user process is an explicitly documented
+    // release gate, not a solved property.
+    let mut prompt = |text: &str| -> Result<String, signet::form_fill_run::FillRunError> {
+        eprintln!("{text}");
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|_| signet::form_fill_run::FillRunError::AuthorizationUnavailable)?;
+        Ok(answer.trim_end().to_string())
+    };
+    match signet::form_fill_run::run_fill(
+        &plan_bytes,
+        &input_bytes,
+        &output,
+        &vault_directory,
+        now,
+        &mut prompt,
+    ) {
+        Ok(receipt) => emit(
+            ResultEnvelope::success(
+                "form-fill",
+                ResultData::FormFill {
+                    fields_filled: receipt.fields_filled,
+                    persistent_write: receipt.persistent_write,
+                },
+                &[],
+            ),
+            json,
+        ),
+        Err(error) => fail(error.reason()),
+    }
+}
+
 fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, json: bool) -> ExitCode {
     use signet::form_preview::{parse_mapping, preview_fill};
     let fail = |reason: &'static str| {

@@ -146,6 +146,10 @@ pub enum ResultData {
     },
     FormInspection(Box<FormInspection>, String),
     FormPreview(Box<FormPreview>),
+    FormFill {
+        fields_filled: usize,
+        persistent_write: bool,
+    },
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
     TokenSelect(Box<SelectionReport>),
@@ -487,6 +491,17 @@ expires_epoch={expires_epoch}").expect("writing to a string")
                 serde_json::to_string(report).expect("selection serialization")
             )
             .expect("writing to a string"),
+            ResultData::FormFill { fields_filled, persistent_write } => {
+                write!(
+                    output,
+                    "
+fields_filled={}
+persistent_write={}",
+                    fields_filled,
+                    persistent_write
+                )
+                .expect("writing to a string")
+            }
             ResultData::FormPreview(preview) => {
                 write!(
                     output,
@@ -748,6 +763,13 @@ mapping.{number}.eligibility={}",
             }
             ResultData::TokenSelect(report) => {
                 serde_json::to_string(report).expect("selection serialization")
+            }
+            ResultData::FormFill { fields_filled, persistent_write } => {
+                serde_json::json!({
+                    "fields_filled": fields_filled,
+                    "persistent_write": persistent_write,
+                })
+                .to_string()
             }
             ResultData::FormPreview(preview) => {
                 let mut clean = preview.clone();
