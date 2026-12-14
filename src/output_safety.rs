@@ -135,6 +135,7 @@ const REASONS: &[&str] = &[
     "key-association-ambiguous-or-missing",
     "token-selector-unknown",
     "token-ambiguous",
+    "token-fixture-unreadable",
     "token-fixture-invalid",
     "token-not-found",
     "unc-network-namespace",

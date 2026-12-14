@@ -50,7 +50,18 @@ pub fn preview_document(
     rect: Option<&str>,
 ) -> Result<DocumentPreview, DocumentPreviewError> {
     let (sha256, document) = load_document(path).map_err(DocumentPreviewError::Pdf)?;
-    validate_page_tree(&document).ok_or(DocumentPreviewError::GeometryUnsupported)?;
+    preview_loaded(&document, sha256, page, rect)
+}
+
+/// Geometry validation over an already-parsed document — callers holding
+/// digest-bound bytes use this so every verdict applies to the same bytes.
+pub fn preview_loaded(
+    document: &Document,
+    sha256: String,
+    page: u32,
+    rect: Option<&str>,
+) -> Result<DocumentPreview, DocumentPreviewError> {
+    validate_page_tree(document).ok_or(DocumentPreviewError::GeometryUnsupported)?;
     let pages = document.get_pages();
     let page_count = pages.len() as u32;
     let page_id = pages
@@ -58,7 +69,7 @@ pub fn preview_document(
         .copied()
         .ok_or(DocumentPreviewError::InvalidPage)?;
     let (crop_box, crop_width, crop_height, rotation, user_unit) =
-        page_geometry(&document, page_id).ok_or(DocumentPreviewError::GeometryUnsupported)?;
+        page_geometry(document, page_id).ok_or(DocumentPreviewError::GeometryUnsupported)?;
     let placement_rect_millionths = rect
         .map(|text| {
             rect_within(text, crop_width, crop_height).ok_or(DocumentPreviewError::InvalidPlacement)

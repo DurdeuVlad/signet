@@ -9,8 +9,8 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::pdf_parse::{PdfParseError, inspect_path, load_document};
-use crate::pdf_preview::{DocumentPreviewError, preview_document};
+use crate::pdf_parse::{PdfParseError, read_path};
+use crate::pdf_preview::{DocumentPreviewError, preview_loaded};
 use crate::plan::{CanonicalPlan, PlanError, is_sha256_hex};
 use crate::token::select_fixture;
 
@@ -119,22 +119,24 @@ pub fn validate_execution(
     if now_epoch >= plan.expires_at_epoch {
         return Err(ExecuteError::PlanExpired);
     }
-    // Re-read and re-hash the exact input bytes; any drift is rejection.
-    let inspection =
-        inspect_path(Path::new(&plan.input_identity)).map_err(|error| match error {
-            PdfParseError::Open(_) => ExecuteError::InputChanged,
-            other => ExecuteError::Pdf(other),
-        })?;
-    if inspection.sha256 != plan.input_sha256 {
+    // Read the exact input bytes once: the digest binding, the encryption
+    // and certification analysis and the geometry recheck must all apply to
+    // the same bytes — re-reading by path would be a replace-between-reads
+    // hole. Boundary open failures keep their own semantics, distinct from
+    // a digest mismatch on bytes that were read.
+    let bytes = read_path(Path::new(&plan.input_identity)).map_err(ExecuteError::Pdf)?;
+    use sha2::Digest as _;
+    let input_digest = format!("{:x}", sha2::Sha256::digest(&bytes));
+    if input_digest != plan.input_sha256 {
         return Err(ExecuteError::InputChanged);
     }
     // Encrypted, malformed or structurally unsupported input fails closed.
-    inspection.parse.map_err(ExecuteError::Pdf)?;
+    let (_, document) = crate::pdf_parse::parse_bytes(&bytes).map_err(ExecuteError::Pdf)?;
     // Certification (DocMDP) permissions prohibiting change fail closed.
-    if signing_prohibited(Path::new(&plan.input_identity))? {
+    if signing_prohibited(&document) {
         return Err(ExecuteError::DocumentLocked);
     }
-    recheck_geometry(&plan, Path::new(&plan.input_identity))?;
+    recheck_geometry(&plan, &document, input_digest.clone())?;
     // No overwrite: the destination must still be absent and boundary-valid.
     let output = Path::new(&plan.output_identity);
     if crate::local_boundary::open_read_only(output).is_ok() {
@@ -150,7 +152,7 @@ pub fn validate_execution(
     }
     Ok(ExecutionReport {
         plan_sha256: digest,
-        input_sha256: inspection.sha256,
+        input_sha256: input_digest,
         certificate_sha256: plan.certificate_sha256,
         output_identity: plan.output_identity,
         validation: "passed",
@@ -162,37 +164,58 @@ pub fn validate_execution(
     })
 }
 
-/// Visible-mode geometry must still satisfy the real crop box of the live
-/// document — a plan carries declared dimensions, but the digest binding only
-/// covers the bytes, not the correctness of the declared geometry.
-fn recheck_geometry(plan: &CanonicalPlan, input: &Path) -> Result<(), ExecuteError> {
-    let visible = plan
-        .parameters
-        .iter()
-        .any(|parameter| parameter.name == "mode" && parameter.value == "visible");
-    if !visible {
-        return Ok(());
-    }
-    let value = |name: &str| {
-        plan.parameters
-            .iter()
-            .find(|parameter| parameter.name == name)
-            .map(|parameter| parameter.value.as_str())
+/// The plan's parameter shape must be exactly one a preview could emit —
+/// anything else is a plan the backend does not understand and rejects.
+/// Visible-mode geometry is rechecked in full against the live crop box of
+/// the digest-bound bytes: page existence, rectangle fit, declared page
+/// count and declared page dimensions must all match reality.
+fn recheck_geometry(
+    plan: &CanonicalPlan,
+    document: &lopdf::Document,
+    input_digest: String,
+) -> Result<(), ExecuteError> {
+    // Strip the optional leading field_name binding, mirroring the shape
+    // validation the preview's plan parser applies.
+    let parameters = match plan.parameters.as_slice() {
+        [field, rest @ ..] if field.name == "field_name" => rest,
+        rest => rest,
     };
-    let (Some(page), Some(rect), Some(count)) = (value("page"), value("rect"), value("page_count"))
-    else {
-        return Err(ExecuteError::GeometryMismatch);
-    };
-    let page = crate::pdf_sign::parse_page(page).ok_or(ExecuteError::GeometryMismatch)?;
-    let preview = preview_document(input, page, Some(rect)).map_err(|error| match error {
-        DocumentPreviewError::Pdf(error) => ExecuteError::Pdf(error),
-        _ => ExecuteError::GeometryMismatch,
-    })?;
-    if preview.page_count.to_string() != count
-        || preview.placement_rect_millionths.is_none()
-        || geometry_unsupported(&preview)
-    {
-        return Err(ExecuteError::GeometryMismatch);
+    match parameters {
+        [mode] if mode.name == "mode" && mode.value == "invisible" => {}
+        [mode, page, count, height, width, rect]
+            if mode.name == "mode"
+                && mode.value == "visible"
+                && page.name == "page"
+                && count.name == "page_count"
+                && height.name == "page_height"
+                && width.name == "page_width"
+                && rect.name == "rect" =>
+        {
+            let page =
+                crate::pdf_sign::parse_page(&page.value).ok_or(ExecuteError::GeometryMismatch)?;
+            let preview = preview_loaded(document, input_digest, page, Some(&rect.value)).map_err(
+                |error| match error {
+                    DocumentPreviewError::Pdf(error) => ExecuteError::Pdf(error),
+                    _ => ExecuteError::GeometryMismatch,
+                },
+            )?;
+            let crop_width = preview.crop_box_millionths[2] - preview.crop_box_millionths[0];
+            let crop_height = preview.crop_box_millionths[3] - preview.crop_box_millionths[1];
+            let declared = crate::pdf_sign::parse_units(&width.value)
+                .zip(crate::pdf_sign::parse_units(&height.value));
+            let dimensions_match = declared
+                == Some((crop_width.max(0) as u64, crop_height.max(0) as u64))
+                && preview.page_count.to_string() == count.value;
+            if !dimensions_match
+                || preview.placement_rect_millionths.is_none()
+                || geometry_unsupported(&preview)
+            {
+                return Err(ExecuteError::GeometryMismatch);
+            }
+        }
+        // Unknown mode values, missing fields and extra parameters all
+        // produce a shape execute does not understand: reject.
+        _ => return Err(ExecuteError::GeometryMismatch),
     }
     Ok(())
 }
@@ -209,8 +232,7 @@ fn geometry_unsupported(preview: &crate::pdf_preview::DocumentPreview) -> bool {
 /// Conservative certification analysis: a DocMDP entry whose permissions are
 /// indeterminate or prohibit any change (P=1) locks the document against
 /// signing; explicit form-fill-and-sign permissions (P=2, P=3) are permitted.
-fn signing_prohibited(input: &Path) -> Result<bool, ExecuteError> {
-    let (_, document) = load_document(input).map_err(ExecuteError::Pdf)?;
+fn signing_prohibited(document: &lopdf::Document) -> bool {
     let dereferenced = |object: &lopdf::Object| {
         document
             .dereference(object)
@@ -224,7 +246,7 @@ fn signing_prohibited(input: &Path) -> Result<bool, ExecuteError> {
         .and_then(&dereferenced)
         .and_then(|object| object.as_dict().ok().cloned())
     else {
-        return Ok(false);
+        return false;
     };
     let Some(permissions) = catalog
         .get(b"Perms")
@@ -232,10 +254,10 @@ fn signing_prohibited(input: &Path) -> Result<bool, ExecuteError> {
         .and_then(&dereferenced)
         .and_then(|object| object.as_dict().ok().cloned())
     else {
-        return Ok(false);
+        return false;
     };
     if !permissions.has(b"DocMDP") {
-        return Ok(false);
+        return false;
     }
     // A DocMDP entry is present: extract the transform permission. Anything
     // short of an explicit, parseable permission is indeterminate and fails
@@ -246,7 +268,7 @@ fn signing_prohibited(input: &Path) -> Result<bool, ExecuteError> {
         .and_then(&dereferenced)
         .and_then(|object| object.as_dict().ok().cloned())
     else {
-        return Ok(true);
+        return true;
     };
     let Some(references) = signature
         .get(b"Reference")
@@ -254,8 +276,13 @@ fn signing_prohibited(input: &Path) -> Result<bool, ExecuteError> {
         .and_then(&dereferenced)
         .and_then(|object| object.as_array().ok().cloned())
     else {
-        return Ok(true);
+        return true;
     };
+    // Every DocMDP reference is analyzed: any prohibition or indeterminate
+    // permission locks the document immediately; signing is permitted only
+    // when every analyzable reference allows it (P=2 or P=3) and at least
+    // one was analyzable.
+    let mut any_permissive = false;
     for reference in references {
         let Some(reference) =
             dereferenced(&reference).and_then(|object| object.as_dict().ok().cloned())
@@ -278,12 +305,12 @@ fn signing_prohibited(input: &Path) -> Result<bool, ExecuteError> {
             .and_then(|parameters| parameters.get(b"P").ok().cloned())
             .and_then(|object| dereferenced(&object))
             .and_then(|object| object.as_i64().ok());
-        return Ok(match permission {
-            // P=1 prohibits any change; P=2/P=3 permit signing.
-            Some(2) | Some(3) => false,
-            _ => true,
-        });
+        match permission {
+            Some(2) | Some(3) => any_permissive = true,
+            _ => return true,
+        }
     }
-    // DocMDP declared but no analyzable transform reference: indeterminate.
-    Ok(true)
+    // No permissive analyzable reference — including no DocMDP-method
+    // reference at all — is indeterminate and fails closed.
+    !any_permissive
 }

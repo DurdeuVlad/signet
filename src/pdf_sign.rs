@@ -160,7 +160,7 @@ pub fn parse_page(text: &str) -> Option<u32> {
     (1..=MAX_PREVIEW_PAGES).contains(&value).then_some(value)
 }
 
-fn parse_units(text: &str) -> Option<u64> {
+pub(crate) fn parse_units(text: &str) -> Option<u64> {
     if text.is_empty() || text.len() > MAX_NUMERIC_CHARS {
         return None;
     }
