@@ -236,7 +236,17 @@ impl SyntheticSigner {
     /// buffers with SHA-256. The content is never embedded — exactly the
     /// adbe.pkcs7.detached form PDF signing requires and the verifier's
     /// two-buffer verification consumes.
+    /// Sign with the content encapsulated inside the message (attached
+    /// form) — the P7M/P7S shape carrying its own payload.
+    pub fn sign_encapsulated(&self, contents: &[&[u8]]) -> Result<Vec<u8>, CmsError> {
+        self.sign_impl(contents, false)
+    }
+
     pub fn sign_detached(&self, contents: &[&[u8]]) -> Result<Vec<u8>, CmsError> {
+        self.sign_impl(contents, true)
+    }
+
+    fn sign_impl(&self, contents: &[&[u8]], detached: bool) -> Result<Vec<u8>, CmsError> {
         let hash_algorithm =
             windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
                 pszObjId: szOID_RSA_SHA256RSA as *mut u8,
@@ -269,7 +279,7 @@ impl SyntheticSigner {
         let sized = unsafe {
             CryptSignMessage(
                 &raw const parameters,
-                1,
+                if detached { 1 } else { 0 },
                 count,
                 buffer_ptrs.as_ptr(),
                 buffer_lens.as_ptr(),
@@ -286,7 +296,7 @@ impl SyntheticSigner {
         let signed = unsafe {
             CryptSignMessage(
                 &raw const parameters,
-                1,
+                if detached { 1 } else { 0 },
                 count,
                 buffer_ptrs.as_ptr(),
                 buffer_lens.as_ptr(),
