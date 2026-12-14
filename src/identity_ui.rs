@@ -268,7 +268,7 @@ where
                 menu,
                 "{}. {}... ({}, {})\r\n",
                 index + 1,
-                &selector[..12.min(selector.len())],
+                selector.chars().take(12).collect::<String>(),
                 provider,
                 if vault.has_pin(id) {
                     "PIN saved"
@@ -417,7 +417,7 @@ where
                 menu,
                 "{}. {}... ({})\r\n",
                 index + 1,
-                &selector[..12.min(selector.len())],
+                selector.chars().take(12).collect::<String>(),
                 provider
             )
             .expect("writing to a string");
@@ -472,7 +472,7 @@ where
         return note(prompt, "Not confirmed. No PIN was saved.");
     }
     let pin = prompt("Token PIN (hidden; empty cancels without saving): ")?;
-    if pin.is_empty() {
+    if pin.trim().is_empty() {
         return note(prompt, "Empty PIN. Nothing was saved.");
     }
     if vault.set_pin(&token_id, &pin).is_err() {
@@ -525,18 +525,28 @@ where
     if confirm.trim() != "YES" {
         return note(prompt, "Not confirmed. Nothing was deleted.");
     }
+    // Catalog removal first: if it fails, nothing private was destroyed.
+    // The reverse order could strand a catalog entry whose fields and
+    // links were already deleted — strictly worse for the user's own data.
+    match identity::remove(directory, &entry.id) {
+        Ok(()) => {}
+        Err(CatalogError::Busy) => {
+            return note(
+                prompt,
+                "The identity catalog is busy. Nothing was deleted; try again.",
+            );
+        }
+        Err(error) => return Err(error),
+    }
     let Some(mut vault) = open_vault(directory, prompt)? else {
         return Ok(());
     };
     vault.remove_identity(&entry.id);
-    vault.save().map_err(|_| CatalogError::Io)?;
-    match identity::remove(directory, &entry.id) {
-        Ok(()) => note(
-            prompt,
-            "Identity deleted. Shared token records and their credentials are unchanged.",
-        ),
-        Err(error) => Err(error),
-    }
+    save_vault(
+        &mut vault,
+        prompt,
+        "Identity deleted. Shared token records and their credentials are unchanged.",
+    )
 }
 
 #[cfg(test)]
