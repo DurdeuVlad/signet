@@ -26,6 +26,7 @@ pub mod netfetch;
 pub mod netpolicy;
 pub mod output_safety;
 pub mod pdf_parse;
+pub mod pdf_dss;
 pub mod pdf_preview;
 pub mod pdf_preview_image;
 pub mod pdf_render;
