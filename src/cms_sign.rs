@@ -15,7 +15,7 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Cryptography::{
-    AT_SIGNATURE, CMSG_ENCODED_MESSAGE, CMSG_SIGNER_COUNT_PARAM, CMSG_SIGNER_ENCODE_INFO,
+    AT_SIGNATURE, CMSG_CONTENT_PARAM, CMSG_ENCODED_MESSAGE, CMSG_SIGNER_COUNT_PARAM, CMSG_SIGNER_ENCODE_INFO,
     CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET, CRYPT_SIGN_MESSAGE_PARA,
     CertCreateSelfSignCertificate, CertFreeCertificateContext, CertStrToNameW,
     CryptAcquireContextW, CryptDestroyKey, CryptGenKey, CryptMsgClose, CryptMsgCountersign,
@@ -243,6 +243,153 @@ impl SyntheticSigner {
     /// two-buffer verification consumes.
     /// Sign with the content encapsulated inside the message (attached
     /// form) — the P7M/P7S shape carrying its own payload.
+    /// Co-sign an existing CMS message: decode, validate the input is a
+    /// signed message with at least one signer, add this signer through
+    /// the platform control path, re-retrieve the complete encoding.
+    /// Content and existing signatures are preserved byte-exactly by
+    /// construction — the platform only appends a SignerInfo. Proven
+    /// live: the documented encode-path multi-signer block does not
+    /// apply to decode-handle control mutation.
+    pub fn cosign(&self, message: &[u8]) -> Result<Vec<u8>, CmsError> {
+        if message.is_empty() || message.len() > 16 * 1024 * 1024 {
+            return Err(CmsError::PlatformFailed("cosign-input", 0));
+        }
+        let handle = unsafe {
+            CryptMsgOpenToDecode(
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                0,
+                0,
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        if handle.is_null() {
+            return Err(CmsError::PlatformFailed("cosign-open", unsafe {
+                GetLastError()
+            }));
+        }
+        if unsafe { CryptMsgUpdate(handle, message.as_ptr(), message.len() as u32, 1) } == 0 {
+            unsafe { CryptMsgClose(handle) };
+            return Err(CmsError::PlatformFailed("cosign-update", unsafe {
+                GetLastError()
+            }));
+        }
+        let outcome = self.cosign_on_handle(handle);
+        unsafe {
+            CryptMsgClose(handle);
+        }
+        outcome
+    }
+
+    fn cosign_on_handle(&self, handle: *const core::ffi::c_void) -> Result<Vec<u8>, CmsError> {
+        // Input validity gate: the message must carry at least one
+        // existing signer — co-signing a signerless or nonsignature
+        // input is meaningless and rejects before signing.
+        let mut count = 0u32;
+        let mut count_size = size_of::<u32>() as u32;
+        let counted = unsafe {
+            CryptMsgGetParam(
+                handle,
+                CMSG_SIGNER_COUNT_PARAM,
+                0,
+                &mut count as *mut u32 as *mut core::ffi::c_void,
+                &mut count_size,
+            )
+        };
+        if counted == 0 || count == 0 {
+            return Err(CmsError::PlatformFailed("cosign-not-signed", 0));
+        }
+        // Content-availability boundary: the decode handle of a DETACHED
+        // message never carries the content, so an added signer would
+        // sign empty bytes — a cryptographically false signature.
+        // Probed live: the platform control path has no content-feeding
+        // mechanism. Detached input therefore rejects distinctly rather
+        // than producing a mutant; encapsulated (p7m) input is the
+        // supported co-signing shape.
+        let mut content_size = 0u32;
+        let content_sized = unsafe {
+            CryptMsgGetParam(handle, CMSG_CONTENT_PARAM, 0, ptr::null_mut(), &mut content_size)
+        };
+        if content_sized == 0 || content_size == 0 {
+            return Err(CmsError::PlatformFailed("cosign-detached-unsupported", 0));
+        }
+        let hash_algorithm =
+            windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
+                pszObjId: szOID_RSA_SHA256RSA as *mut u8,
+                ..Default::default()
+            };
+        let mut info = CMSG_SIGNER_ENCODE_INFO {
+            cbSize: size_of::<CMSG_SIGNER_ENCODE_INFO>() as u32,
+            pCertInfo: unsafe { (*self.certificate.0).pCertInfo },
+            dwKeySpec: AT_SIGNATURE,
+            HashAlgorithm: hash_algorithm,
+            ..Default::default()
+        };
+        info.Anonymous.hCryptProv = self._provider.handle;
+        let added = unsafe {
+            windows_sys::Win32::Security::Cryptography::CryptMsgControl(
+                handle,
+                0,
+                windows_sys::Win32::Security::Cryptography::CMSG_CTRL_ADD_SIGNER,
+                &raw const info as *const core::ffi::c_void,
+            )
+        };
+        if added == 0 {
+            return Err(CmsError::PlatformFailed("cosign-control", unsafe {
+                GetLastError()
+            }));
+        }
+        // The added signer's certificate must ride inside the message —
+        // without it no verifier can resolve the public key (proven by
+        // cross-tool failure: "signer certificate not found").
+        let cert_context = unsafe { &*self.certificate.0 };
+        let cert_der = unsafe {
+            std::slice::from_raw_parts(cert_context.pbCertEncoded, cert_context.cbCertEncoded as usize)
+        };
+        let mut cert_blob = CRYPT_INTEGER_BLOB {
+            cbData: cert_der.len() as u32,
+            pbData: cert_der.as_ptr() as *mut u8,
+        };
+        let cert_added = unsafe {
+            windows_sys::Win32::Security::Cryptography::CryptMsgControl(
+                handle,
+                0,
+                windows_sys::Win32::Security::Cryptography::CMSG_CTRL_ADD_CERT,
+                &raw mut cert_blob as *mut core::ffi::c_void,
+            )
+        };
+        if cert_added == 0 {
+            return Err(CmsError::PlatformFailed("cosign-add-cert", unsafe {
+                GetLastError()
+            }));
+        }
+        let mut size = 0u32;
+        let sized = unsafe { CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size) };
+        if sized == 0 || size == 0 {
+            return Err(CmsError::PlatformFailed("cosign-size", unsafe {
+                GetLastError()
+            }));
+        }
+        let mut blob = vec![0u8; size as usize];
+        let retrieved = unsafe {
+            CryptMsgGetParam(
+                handle,
+                CMSG_ENCODED_MESSAGE,
+                0,
+                blob.as_mut_ptr() as *mut core::ffi::c_void,
+                &mut size,
+            )
+        };
+        if retrieved == 0 {
+            return Err(CmsError::PlatformFailed("cosign-retrieve", unsafe {
+                GetLastError()
+            }));
+        }
+        blob.truncate(size as usize);
+        Ok(blob)
+    }
+
     /// The synthetic certificate's DER bytes — exposed strictly so
     /// verification evidence can bind the platform countersignature
     /// check against the exact public key. Public certificate data only.
