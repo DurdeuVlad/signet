@@ -215,3 +215,24 @@ fn piped_input_and_env_vars_are_rejected_before_prompts() {
         before
     );
 }
+
+/// Criterion 1's flags prong: a PIN supplied as a command-line argument
+/// is not a valid invocation at all — the parser rejects it before any
+/// flow exists.
+#[test]
+fn pin_flags_are_not_valid_invocations() {
+    for args in [
+        vec!["auth", "--pin", "1234"],
+        vec!["auth", "--pin=1234"],
+        vec!["auth", "1234"],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_signet"))
+            .args(&args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_ne!(output.status.code().unwrap_or(0), 0, "{args:?} must fail");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(!text.contains("1234"), "argument value echoed: {text}");
+    }
+}
