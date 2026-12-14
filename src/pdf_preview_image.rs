@@ -91,20 +91,39 @@ fn inject_overlay(
         ));
     }
     operators.push_str("Q\n");
-    // Resolve the page's resource shape before borrowing mutably.
+    // Resolve the page's EFFECTIVE resources — own or inherited through the
+    // parent chain — before borrowing mutably. A page relying on inheritance
+    // must receive a clone of the inherited dictionary: setting a fresh
+    // minimal one would strip the original content stream's fonts and
+    // corrupt the very rendering the preview exists to show.
     let existing_resources = {
-        let page = document
-            .get_dictionary(page_id)
-            .map_err(|_| PreviewImageError::InputUnsupported)?;
-        match page.get(b"Resources").ok().cloned() {
-            Some(Object::Dictionary(existing)) => existing,
-            Some(Object::Reference(reference)) => document
-                .get_dictionary(reference)
-                .ok()
-                .cloned()
-                .unwrap_or_else(|| dictionary! {}),
-            _ => dictionary! {},
+        let mut effective = None;
+        let mut current = page_id;
+        for _ in 0..64 {
+            let Ok(dictionary) = document.get_dictionary(current) else {
+                break;
+            };
+            if let Ok(object) = dictionary.get(b"Resources") {
+                effective = Some(match object.clone() {
+                    Object::Dictionary(existing) => existing,
+                    Object::Reference(reference) => document
+                        .get_dictionary(reference)
+                        .ok()
+                        .cloned()
+                        .unwrap_or_else(|| dictionary! {}),
+                    _ => dictionary! {},
+                });
+                break;
+            }
+            let Ok(parent) = dictionary.get(b"Parent") else {
+                break;
+            };
+            let Ok(reference) = parent.as_reference() else {
+                break;
+            };
+            current = reference;
         }
+        effective.unwrap_or_else(|| dictionary! {})
     };
     let stream = Stream::new(dictionary! {}, operators.into_bytes());
     let stream_id = document.add_object(Object::Stream(stream));
@@ -129,12 +148,9 @@ fn inject_overlay(
         _ => Object::Reference(stream_id),
     };
     page_dictionary.set("Contents", chained);
-    // Merge the overlay font into the page's own resource dictionary. Pages
-    // without own resources receive a fresh minimal one — inheritance is
-    // not copied because the original resources still resolve through the
-    // original chain for the ORIGINAL streams; only the overlay stream
-    // needs /OVLYF, and resource lookup for it uses the same inheritance
-    // chain, so the key must sit where the chain can find it: the page.
+    // Merge the overlay font into a page-local copy of the effective
+    // resources: every key the original content streams need keeps
+    // resolving exactly as before, and /OVLYF joins them.
     let mut resources = existing_resources;
     let mut fonts = match resources.get(b"Font").ok().cloned() {
         Some(Object::Dictionary(existing)) => existing,
