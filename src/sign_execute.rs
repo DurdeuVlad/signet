@@ -101,6 +101,19 @@ pub fn validate_execution(
     fixture: Option<&Path>,
     now_epoch: u32,
 ) -> Result<ExecutionReport, ExecuteError> {
+    validate_and_load(plan_text, authorization, fixture, now_epoch).map(|(report, _)| report)
+}
+
+/// Validate exactly as [`validate_execution`] and also return the digest-bound
+/// input bytes — the single read every check applied to. The signing
+/// composition must consume THESE bytes: re-reading by path would reopen the
+/// replace-between-reads hole the validation ordering exists to close.
+pub fn validate_and_load(
+    plan_text: &str,
+    authorization: Option<&str>,
+    fixture: Option<&Path>,
+    now_epoch: u32,
+) -> Result<(ExecutionReport, Vec<u8>), ExecuteError> {
     let (canonical, digest) =
         CanonicalPlan::validate_text(plan_text, None).map_err(ExecuteError::Plan)?;
     let plan: CanonicalPlan =
@@ -150,18 +163,21 @@ pub fn validate_execution(
     if selection.certificate_fingerprint != plan.certificate_sha256 {
         return Err(ExecuteError::CertificateUnresolved);
     }
-    Ok(ExecutionReport {
-        plan_sha256: digest,
-        input_sha256: input_digest,
-        certificate_sha256: plan.certificate_sha256,
-        output_identity: plan.output_identity,
-        validation: "passed",
-        authorization: "supplied-bound-to-plan",
-        signing: "not-attempted-backend-unsupported",
-        token_accessed: false,
-        output_written: false,
-        network_accessed: false,
-    })
+    Ok((
+        ExecutionReport {
+            plan_sha256: digest,
+            input_sha256: input_digest,
+            certificate_sha256: plan.certificate_sha256,
+            output_identity: plan.output_identity,
+            validation: "passed",
+            authorization: "supplied-bound-to-plan",
+            signing: "not-attempted-backend-unsupported",
+            token_accessed: false,
+            output_written: false,
+            network_accessed: false,
+        },
+        bytes,
+    ))
 }
 
 /// The plan's parameter shape must be exactly one a preview could emit —

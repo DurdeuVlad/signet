@@ -173,3 +173,99 @@ fn unsupported_input_produces_no_output() {
     assert_eq!(outcome, PerformOutcome::UnsupportedInput);
     assert!(!output_path.exists());
 }
+
+/// P01 full chain: the operation is *authorized* — the plan digest binds the
+/// authorization, validation runs completely before any signing access, and
+/// the bytes signed are structurally the same buffer validation digest-checked
+/// (validate_and_load returns the single read; no re-read by path exists).
+#[test]
+fn authorized_operation_signs_exactly_the_validated_bytes() {
+    use serde_json::json;
+    use sha2::Digest as _;
+
+    let dir = directory("authorized");
+    let input = unsigned_pdf();
+    let input_path = dir.join("input.pdf");
+    std::fs::write(&input_path, &input).unwrap();
+    let output_path = dir.join("signed.pdf");
+
+    // Synthetic token fixture whose certificate fingerprint the plan binds.
+    let der_hex = "3082010203040500";
+    let der: Vec<u8> = (0..der_hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&der_hex[index..index + 2], 16).unwrap())
+        .collect();
+    let fingerprint = format!("{:x}", sha2::Sha256::digest(&der));
+    let cert = json!({
+        "type": "x509-signing", "der_hex": der_hex, "issuer": "Synthetic CA",
+        "not_before": "2026-01-01T00:00:00Z", "not_after": "2027-01-01T00:00:00Z",
+        "key_usage": ["digital-signature"], "extended_usage": [], "key_id": "key-1",
+    });
+    let token = json!({
+        "label": "TokenA", "manufacturer": "M", "model": "M", "serial": "sn-1",
+        "certificate_access": "public", "certificates": [cert], "key_ids": ["key-1"],
+    });
+    let fixture = dir.join("tokens.json");
+    std::fs::write(
+        &fixture,
+        json!({"schema_version": "1.0", "tokens": [token]}).to_string(),
+    )
+    .unwrap();
+
+    // The plan is generated through the real preview command — the same plan
+    // shape a user authorizes — then bound by its canonical digest.
+    let preview = std::process::Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args([
+            "pdf-sign",
+            "preview",
+            "--json",
+            input_path.to_str().unwrap(),
+            "--output",
+            output_path.to_str().unwrap(),
+            "--certificate",
+            &fingerprint,
+        ])
+        .output()
+        .unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(envelope["status"], "success", "preview failed: {envelope}");
+    let plan_text = envelope["data"]["plan_canonical_json"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let authorization = envelope["data"]["plan_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as u32;
+    let (report, bytes) = signet::sign_execute::validate_and_load(
+        &plan_text,
+        Some(&authorization),
+        Some(&fixture),
+        now,
+    )
+    .expect("authorized validation must pass");
+    assert_eq!(report.validation, "passed");
+    // Structural same-buffer discipline: the digest of the returned bytes is
+    // exactly the input binding the plan authorizes.
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(&bytes)),
+        report.input_sha256
+    );
+
+    let outcome = perform_invisible_signing(&bytes, "SignetSignature-1", &output_path);
+    assert_eq!(outcome, PerformOutcome::Signed, "{outcome:?}");
+    assert!(
+        output_path.exists(),
+        "authorized operation must create the output"
+    );
+    let signed = std::fs::read(&output_path).unwrap();
+    assert_eq!(&signed[..input.len()], &input[..], "source bytes unaltered");
+    let report = signet::pdf_verify::verify_path(&output_path, &[], &[], &[]).expect("verify runs");
+    assert_eq!(report.signatures[0].coverage, "complete");
+    assert_eq!(report.signatures[0].integrity, "valid");
+}
