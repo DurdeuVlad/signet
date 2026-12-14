@@ -483,7 +483,7 @@ fn parse_pdf_sign_execute(args: &[OsString]) -> Option<Invocation> {
 fn parse_timestamp_preview(args: &[OsString]) -> Option<Invocation> {
     // INPUT --profile P --tsa URL [--output O] — flag pairs in any order,
     // each at most once; profile and tsa are mandatory.
-    if args.is_empty() || args.len() % 2 == 0 {
+    if args.is_empty() || args.len().is_multiple_of(2) {
         return None;
     }
     let input = args.first()?;
