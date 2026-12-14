@@ -20,6 +20,7 @@ pub mod pdf_preview;
 pub mod pdf_preview_image;
 pub mod pdf_render;
 pub mod pdf_sign;
+pub mod pdf_signvisible;
 pub mod pdf_signwrite;
 pub mod pdf_verify;
 pub mod plan;
