@@ -9,7 +9,7 @@ const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
 const TOOL_NAME: &str = "signet_describe_contracts";
 const SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
-const SUMMARY: &str = "Signet MCP 2026-07-28 exposes static discovery only. CLI-only operations are inspect-path, file-hash, pdf-parse-check, pdf-inspect, document-preview, pdf-verify-integrity, pdf-sign-preview, batch-preview, token-list, identity-list, identity-setup, doctor-preview, and plan-validate; token-list is fixture-backed test discovery, not live token access. Publish and batch-journal primitives remain internal library components. Signing, full trust verification, visual signature rendering, plan execution, audit, live token, credential, network probing, and document-content disclosure are not implemented.";
+const SUMMARY: &str = "Signet MCP 2026-07-28 exposes static discovery plus two invocable verification tools. pdf_verify_inspect and pdf_verify_run accept an absolute local PDF path and return the same envelope as the CLI: unauthenticated metadata inspection or offline-first signature verification (chain, CRL/OCSP evidence) with optional online CRL retrieval only when explicitly requested. Inputs pass the local filesystem boundary; SIGNET_MCP_ALLOWED_ROOTS may confine scope. CLI-only operations remain inspect-path, file-hash, pdf-parse-check, document-preview, pdf-sign-preview, batch-preview, token-list, identity-list, identity-setup, doctor-preview, and plan-validate; token-list is fixture-backed test discovery, not live token access. Signing, visual signature rendering, plan execution, live token, credential operations, and document-content disclosure are not implemented. Annotations are not authorization.";
 // (uri, name, title, embedded text); resources are compile-time static data.
 const RESOURCES: &[(&str, &str, &str, &str)] = &[
     (
@@ -221,7 +221,7 @@ fn dispatch(method: &str, params: &Map<String, Value>, id: &Value) -> Value {
     }
     match method {
         "server/discover" => success_response(id, discover_result(), true),
-        "tools/list" => success_response(id, json!({"tools": [tool_definition()]}), true),
+        "tools/list" => success_response(id, json!({"tools": tool_definitions()}), true),
         "resources/list" => success_response(id, resource_list(), true),
         "resources/read" => read_resource(params, id),
         "tools/call" => call_tool(params, id),
@@ -233,18 +233,52 @@ fn discover_result() -> Value {
     json!({
         "supportedVersions": [MCP_PROTOCOL_VERSION],
         "capabilities": {"tools": {}, "resources": {}},
-        "instructions": "Signet exposes static discovery metadata and skill resources only. Cataloged CLI operations are not invocable through MCP in this build, and annotations are not authorization."
+        "instructions": "Signet exposes discovery metadata, skill resources and the pdf_verify_inspect/pdf_verify_run verification tools whose results match the CLI envelope. Other CLI operations are not invocable through MCP, and annotations are not authorization."
     })
 }
 
-fn tool_definition() -> Value {
-    json!({
-        "name": TOOL_NAME,
-        "title": "Describe Signet contracts",
-        "description": "Return static compiled-in discovery metadata. Strictly accepts an empty object; output is a plain-text summary of implemented methods, CLI-only operations, side effects, and limitations. The call is offline, read-only, within the 1 MiB transport message limit, and performs no token, network, credential, document-content, or filesystem access.",
-        "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false},
-        "annotations": {"readOnlyHint": true, "openWorldHint": false}
-    })
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": TOOL_NAME,
+            "title": "Describe Signet contracts",
+            "description": "Return static compiled-in discovery metadata. Strictly accepts an empty object; output is a plain-text summary of implemented methods, CLI-only operations, side effects, and limitations. The call is offline, read-only, within the 1 MiB transport message limit, and performs no token, network, credential, document-content, or filesystem access.",
+            "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "pdf_verify_inspect",
+            "title": "Inspect a PDF without cryptographic validation",
+            "description": "Read one byte snapshot of a local PDF and report unauthenticated metadata: SHA-256, byte length, parse state, signature-field names, filled state, declared subfilter and signing-time metadata. No certificate-chain or revocation conclusion; no network, token or write access. Arguments: path (string, absolute local path) — no other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "pdf_verify_run",
+            "title": "Verify PDF signatures offline or with opt-in online retrieval",
+            "description": "Verify every filled PDF signature under the signet-pdf-current-v1 policy and return the same envelope as the CLI: per-signature integrity, coverage, later modifications, certificate path and revocation verdicts plus discovered endpoint disclosures. Offline by default with zero network activity; online:true opt-ins to bounded CRL retrieval that never uploads the document. Arguments: path (string, absolute local path); optional online (boolean), trust_anchors, crls, ocsps (arrays of absolute local evidence file paths). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "online": {"type": "boolean"},
+                    "trust_anchors": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 1024}},
+                    "crls": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 1024}},
+                    "ocsps": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 1024}}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": true}
+        }
+    ])
 }
 
 fn resource_list() -> Value {
@@ -275,24 +309,141 @@ fn read_resource(params: &Map<String, Value>, id: &Value) -> Value {
 }
 
 fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
-    if params.get("name").and_then(Value::as_str) != Some(TOOL_NAME) {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
         return invalid_params(id, "unknown-or-invalid-tool");
-    }
-    let valid_arguments = match params.get("arguments") {
-        None => true,
-        Some(Value::Object(arguments)) => arguments.is_empty(),
-        _ => false,
     };
-    if !valid_arguments {
-        return invalid_params(id, "invalid-tool-arguments");
+    if name == TOOL_NAME {
+        let valid_arguments = match params.get("arguments") {
+            None => true,
+            Some(Value::Object(arguments)) => arguments.is_empty(),
+            _ => false,
+        };
+        if !valid_arguments {
+            return invalid_params(id, "invalid-tool-arguments");
+        }
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": SUMMARY}], "isError": false}),
+            false,
+        );
     }
+    if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
+        return call_verify_tool(name, params, id);
+    }
+    invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Execute pdf_verify_inspect/pdf_verify_run through the same envelope
+/// builders the CLI uses, so semantic results match exactly. Argument shapes
+/// are strict: additional properties, non-string paths, oversized inputs and
+/// out-of-scope values are rejected before any filesystem access.
+fn call_verify_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(path)) if !path.is_empty() && path.len() <= 1024 => path,
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let envelope = if name == "pdf_verify_inspect" {
+        if arguments.keys().any(|key| key != "path") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        crate::envelopes::pdf_inspect_envelope(std::path::Path::new(path))
+    } else {
+        let mut online = false;
+        let mut anchor_paths = Vec::new();
+        let mut crl_paths = Vec::new();
+        let mut ocsp_paths = Vec::new();
+        for (key, value) in arguments {
+            match key.as_str() {
+                "path" => {}
+                "online" => match value {
+                    Value::Bool(flag) => online = *flag,
+                    _ => return invalid_params(id, "invalid-online-flag"),
+                },
+                "trust_anchors" | "crls" | "ocsps" => {
+                    let Some(paths) = value.as_array() else {
+                        return invalid_params(id, "invalid-evidence-array");
+                    };
+                    if paths.len() > 32 {
+                        return invalid_params(id, "evidence-array-too-large");
+                    }
+                    let target = match key.as_str() {
+                        "trust_anchors" => &mut anchor_paths,
+                        "crls" => &mut crl_paths,
+                        _ => &mut ocsp_paths,
+                    };
+                    for entry in paths {
+                        let Some(text) = entry
+                            .as_str()
+                            .filter(|text| !text.is_empty() && text.len() <= 1024)
+                        else {
+                            return invalid_params(id, "invalid-evidence-path");
+                        };
+                        // Out-of-scope evidence is silently skipped, never
+                        // read: consistent with evidence skip semantics and
+                        // indistinguishable from an unreadable file.
+                        if scope_permits(std::path::Path::new(text)) {
+                            target.push(std::path::PathBuf::from(text));
+                        }
+                    }
+                }
+                _ => return invalid_params(id, "unexpected-argument"),
+            }
+        }
+        // Evidence loads through the same boundary-checked, size-capped
+        // loader as the CLI: unreadable or malformed files are silently
+        // skipped, so parity holds for every input class.
+        let evidence = crate::envelopes::load_evidence(&anchor_paths, &crl_paths, &ocsp_paths);
+        crate::envelopes::pdf_verify_envelope(
+            std::path::Path::new(path),
+            &evidence.anchors,
+            &evidence.crls,
+            &evidence.ocsps,
+            online,
+        )
+    };
+    // The envelope JSON is the exact CLI semantic result; operational
+    // outcomes including invalid/indeterminate are results, not tool errors.
     success_response(
         id,
-        json!({"content": [{"type": "text", "text": SUMMARY}], "isError": false}),
+        json!({
+            "content": [{"type": "text", "text": envelope.render_json()}],
+            "isError": false,
+        }),
         false,
     )
 }
 
+/// Caller-configured filesystem scope: when SIGNET_MCP_ALLOWED_ROOTS names
+/// semicolon-separated absolute roots, the input path must canonicalize
+/// under one of them. Unset means no additional restriction beyond the
+/// ordinary-file boundary every read already passes through; that default
+/// is an honestly documented limitation, not a consent mechanism.
+fn scope_permits(path: &std::path::Path) -> bool {
+    let Ok(configured) = std::env::var("SIGNET_MCP_ALLOWED_ROOTS") else {
+        return true;
+    };
+    let roots: Vec<&str> = configured
+        .split(';')
+        .filter(|root| !root.is_empty())
+        .collect();
+    if roots.is_empty() {
+        return true;
+    }
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|root| canonical.starts_with(root))
+            .unwrap_or(false)
+    })
+}
 fn success_response(id: &Value, fields: Value, cacheable: bool) -> Value {
     let mut result = json!({
         "resultType": "complete",

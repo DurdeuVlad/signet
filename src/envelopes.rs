@@ -89,6 +89,61 @@ pub fn pdf_inspect_envelope(path: &Path) -> ResultEnvelope {
     }
 }
 
+/// Maximum size of one evidence file (certificate, CRL or OCSP response).
+/// Evidence is small in practice; the cap prevents unbounded reads of
+/// attacker-selected files through remote-facing interfaces.
+pub const MAX_EVIDENCE_BYTES: u64 = 1_048_576;
+
+/// Read one evidence file through the local filesystem boundary with a size
+/// cap. Boundary failures (relative paths, reparse points, device/UNC/cloud
+/// paths) and oversized or unreadable files are indistinguishable absent.
+fn read_bounded_evidence(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = crate::local_boundary::open_read_only(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_EVIDENCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_EVIDENCE_BYTES).then_some(bytes)
+}
+
+/// Caller-supplied evidence inputs decoded and ready for verification.
+pub struct EvidenceInputs {
+    pub anchors: Vec<Vec<u8>>,
+    pub crls: Vec<Vec<u8>>,
+    pub ocsps: Vec<Vec<u8>>,
+}
+
+/// Load evidence files with the CLI's established semantics: inputs that are
+/// unreadable, out-of-boundary, oversized or malformed are silently skipped,
+/// so a missing helper file degrades the verdict to indeterminate rather
+/// than failing the operation. Both the CLI and the MCP adapter load through
+/// this function, keeping evidence semantics structurally identical.
+pub fn load_evidence(
+    anchor_paths: &[std::path::PathBuf],
+    crl_paths: &[std::path::PathBuf],
+    ocsp_paths: &[std::path::PathBuf],
+) -> EvidenceInputs {
+    let der_shaped = |bytes: &[u8]| bytes.first() == Some(&0x30) && bytes.len() > 8;
+    EvidenceInputs {
+        anchors: anchor_paths
+            .iter()
+            .filter_map(|path| read_bounded_evidence(path))
+            .filter_map(|bytes| crate::certchain::decode_anchor(&bytes))
+            .collect(),
+        crls: crl_paths
+            .iter()
+            .filter_map(|path| read_bounded_evidence(path))
+            .filter(|bytes| der_shaped(bytes))
+            .collect(),
+        ocsps: ocsp_paths
+            .iter()
+            .filter_map(|path| read_bounded_evidence(path))
+            .filter(|bytes| der_shaped(bytes))
+            .collect(),
+    }
+}
+
 /// Build the exact pdf-verify-integrity envelope the CLI emits. Evidence
 /// inputs are caller-supplied DER blobs already decoded by the adapter; when
 /// `online` is set the production fetcher performs bounded retrieval under
