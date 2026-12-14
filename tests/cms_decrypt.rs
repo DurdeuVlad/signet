@@ -8,14 +8,20 @@ use signet::cms_decrypt::decrypt_envelope;
 use signet::cms_envelope::envelop_encrypt;
 
 fn hex_decode(hex: &str) -> Vec<u8> {
-    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 const RECIPIENT1: &str = include_str!("../tests/fixtures/enccert.hex");
 
 /// Import a PFX into an in-memory store — synthetic keys only, never
 /// touching user stores. Returns the store handle.
-fn import_pfx_memory_store(pfx_bytes: &[u8], password: &str) -> Option<windows_sys::Win32::Security::Cryptography::HCERTSTORE> {
+fn import_pfx_memory_store(
+    pfx_bytes: &[u8],
+    password: &str,
+) -> Option<windows_sys::Win32::Security::Cryptography::HCERTSTORE> {
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, PFXImportCertStore, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
@@ -24,15 +30,17 @@ fn import_pfx_memory_store(pfx_bytes: &[u8], password: &str) -> Option<windows_s
         cbData: pfx_bytes.len() as u32,
         pbData: pfx_bytes.as_ptr() as *mut u8,
     };
-    let store = unsafe {
-        PFXImportCertStore(&blob, wide.as_ptr(), 0)
-    };
+    let store = unsafe { PFXImportCertStore(&blob, wide.as_ptr(), 0) };
     let _ = (X509_ASN_ENCODING, PKCS_7_ASN_ENCODING);
     if store.is_null() { None } else { Some(store) }
 }
 
 fn openssl_available() -> bool {
-    std::process::Command::new("openssl").arg("version").output().map(|o| o.status.success()).unwrap_or(false)
+    std::process::Command::new("openssl")
+        .arg("version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// THE ACCEPTANCE CORE: envelope encrypted for the recipient decrypts
@@ -52,7 +60,10 @@ fn own_envelope_decrypts_byte_exact() {
     let store = import_pfx_memory_store(&pfx, "test").expect("imports");
     let mut stores = vec![store];
     let decrypted = decrypt_envelope(&envelope.bytes, &mut stores).expect("decrypts");
-    assert_eq!(decrypted, content, "byte-exact recovery through the platform");
+    assert_eq!(
+        decrypted, content,
+        "byte-exact recovery through the platform"
+    );
     unsafe {
         windows_sys::Win32::Security::Cryptography::CertCloseStore(store, 0);
     }
@@ -86,8 +97,18 @@ fn rejection_shapes_are_exact() {
 // used in-place only.
 #[test]
 fn no_key_export_machinery() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_decrypt.rs")).unwrap();
-    for forbidden in ["CryptExportKey", "ExportPrivateKey", "PFXExportCertStore", "private_key"] {
-        assert!(!source.contains(forbidden), "no {forbidden} — keys never exportable");
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_decrypt.rs"))
+            .unwrap();
+    for forbidden in [
+        "CryptExportKey",
+        "ExportPrivateKey",
+        "PFXExportCertStore",
+        "private_key",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "no {forbidden} — keys never exportable"
+        );
     }
 }

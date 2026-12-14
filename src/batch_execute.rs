@@ -8,11 +8,14 @@
 //! after. Publishing is journal-controlled no-overwrite; the signer
 //! never chooses destinations.
 
-use std::path::Path;
 use serde::Serialize;
 use sha2::Digest as _;
+use std::path::Path;
 
-use crate::batch_journal::{FileJournal, ItemJournal as _, ItemState, JournalRecord, execute_synthetic_item, SyntheticOperationResult};
+use crate::batch_journal::{
+    FileJournal, ItemJournal as _, ItemState, JournalRecord, SyntheticOperationResult,
+    execute_synthetic_item,
+};
 use crate::batch_preview::BatchManifest;
 use crate::cms_sign::SyntheticSigner;
 use crate::sign_perform::{SignBytesError, sign_pdf_bytes};
@@ -54,7 +57,13 @@ pub fn execute_batch(
     on_error_stop: bool,
 ) -> BatchExecution {
     let signer_cert_sha256 = sha256_hex(&signer.certificate_der());
-    execute_batch_binding(manifest, journal, signer, on_error_stop, &signer_cert_sha256)
+    execute_batch_binding(
+        manifest,
+        journal,
+        signer,
+        on_error_stop,
+        &signer_cert_sha256,
+    )
 }
 
 /// Execute with an explicit certificate-binding digest — the fixture-
@@ -154,17 +163,17 @@ fn execute_item(
         Ok(ItemState::Succeeded { output_hash }) => ItemReceipt {
             output_sha256: Some(hex_bytes(&output_hash)),
             state: "succeeded".into(),
-            ..base_no_state(&item)
+            ..base_no_state(item)
         },
         Ok(ItemState::Failed) => ItemReceipt {
             detail: Some("operation-failed".into()),
             state: "failed".into(),
-            ..base_no_state(&item)
+            ..base_no_state(item)
         },
         Ok(ItemState::Unknown) | Err(_) => ItemReceipt {
             detail: Some("outcome-uncertain".into()),
             state: "unknown".into(),
-            ..base_no_state(&item)
+            ..base_no_state(item)
         },
         Ok(_) => unreachable!("journal yields only terminal states"),
     }
@@ -184,7 +193,11 @@ fn hex_bytes(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn append_terminal(journal: &mut FileJournal, item_id: &str, state: ItemState) -> std::io::Result<()> {
+fn append_terminal(
+    journal: &mut FileJournal,
+    item_id: &str,
+    state: ItemState,
+) -> std::io::Result<()> {
     let record = JournalRecord::new(item_id, state)?;
     journal.append(&record)
 }
@@ -271,7 +284,8 @@ impl BatchExecuteError {
 pub fn manifest_digest(text: &str) -> Result<String, BatchExecuteError> {
     let manifest: BatchManifest =
         serde_json::from_str(text).map_err(|_| BatchExecuteError::ManifestInvalid)?;
-    let canonical = serde_json::to_string(&manifest).map_err(|_| BatchExecuteError::ManifestInvalid)?;
+    let canonical =
+        serde_json::to_string(&manifest).map_err(|_| BatchExecuteError::ManifestInvalid)?;
     Ok(format!("{:x}", sha2::Sha256::digest(canonical.as_bytes())))
 }
 
@@ -292,7 +306,8 @@ pub fn execute_manifest_plan(
         return Err(BatchExecuteError::AuthorizationMismatch);
     }
     // Re-validate against LIVE state — execute-time truth, not review-time.
-    let preview = preview_manifest(manifest_text).map_err(|_| BatchExecuteError::LiveValidationFailed)?;
+    let preview =
+        preview_manifest(manifest_text).map_err(|_| BatchExecuteError::LiveValidationFailed)?;
     let _ = &preview;
     let manifest: BatchManifest =
         serde_json::from_str(manifest_text).map_err(|_| BatchExecuteError::ManifestInvalid)?;
@@ -312,7 +327,8 @@ pub fn execute_manifest_plan(
     // substituted fixture fails resolution before any signing.
     crate::token::select_fixture(fixture, &certificate, None)
         .map_err(|_| BatchExecuteError::CertificateUnresolved)?;
-    let mut journal = FileJournal::open(journal_path).map_err(|_| BatchExecuteError::JournalUnavailable)?;
+    let mut journal =
+        FileJournal::open(journal_path).map_err(|_| BatchExecuteError::JournalUnavailable)?;
     let signer = SyntheticSigner::generate().map_err(|_| BatchExecuteError::SigningUnavailable)?;
     let on_error_stop = manifest.on_error == "stop";
     Ok(execute_batch_binding(

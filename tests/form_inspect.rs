@@ -49,19 +49,30 @@ fn fields_map_structurally_without_values() {
     assert!(inspection.has_acroform);
     assert!(inspection.need_appearances);
     assert_eq!(inspection.fields.len(), 2);
-    let text = inspection.fields.iter().find(|f| f.name == "full_name").expect("text field");
+    let text = inspection
+        .fields
+        .iter()
+        .find(|f| f.name == "full_name")
+        .expect("text field");
     assert_eq!(text.field_type, "text");
     assert!(text.required);
     assert!(!text.read_only);
     assert!(text.has_value, "presence reported — not content");
-    let button = inspection.fields.iter().find(|f| f.name == "consent_checkbox").expect("button");
+    let button = inspection
+        .fields
+        .iter()
+        .find(|f| f.name == "consent_checkbox")
+        .expect("button");
     assert_eq!(button.field_type, "button");
     assert!(button.read_only);
     assert!(!button.has_value);
     // The decisive privacy property: the serialized inspection output
     // contains no value bytes anywhere.
     let serialized = serde_json::to_string(&inspection).unwrap();
-    assert!(!serialized.contains("synthetic-private-value"), "values never surface");
+    assert!(
+        !serialized.contains("synthetic-private-value"),
+        "values never surface"
+    );
     assert!(!inspection.values_read, "structural attestation");
 }
 
@@ -69,8 +80,11 @@ fn fields_map_structurally_without_values() {
 #[test]
 fn no_acroform_is_honest_state() {
     let mut doc = lopdf::Document::with_version("1.7");
-    let catalog_id = doc.add_object(lopdf::Object::Dictionary(lopdf::dictionary! { "Type" => "Catalog" }));
-    doc.trailer.set("Root", lopdf::Object::Reference(catalog_id));
+    let catalog_id = doc.add_object(lopdf::Object::Dictionary(
+        lopdf::dictionary! { "Type" => "Catalog" },
+    ));
+    doc.trailer
+        .set("Root", lopdf::Object::Reference(catalog_id));
     let inspection = inspect_forms(&doc).expect("inspects");
     assert!(!inspection.has_acroform);
     assert!(inspection.fields.is_empty());
@@ -79,8 +93,16 @@ fn no_acroform_is_honest_state() {
 /// Structural: the module never accesses /V content — only presence.
 #[test]
 fn values_are_structurally_unread() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form_inspect.rs")).unwrap();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form_inspect.rs"))
+            .unwrap();
     // The only /V interaction is presence-detection: is_ok() boolean.
-    assert!(!source.contains("get(b\"V\").and_then"), "no value extraction path");
-    assert!(source.contains("values_read: false"), "structural attestation");
+    assert!(
+        !source.contains("get(b\"V\").and_then"),
+        "no value extraction path"
+    );
+    assert!(
+        source.contains("values_read: false"),
+        "structural attestation"
+    );
 }

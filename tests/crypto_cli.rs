@@ -12,7 +12,10 @@ fn signet() -> Command {
 }
 
 fn hex_decode(hex: &str) -> Vec<u8> {
-    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 const RECIPIENT1: &str = "30820309308201f1a00302010202143e092842030535267942fe9b50ce74232f3f1a0a300d06092a864886f70d01010b0500301e311c301a06035504030c1353796e74686574696320526563697069656e74301e170d3236313231343133303232315a170d3336313231313133303232315a301e311c301a06035504030c1353796e74686574696320526563697069656e7430820122300d06092a864886f70d01010105000382010f003082010a0282010100b163ffbec8b9066fa1d33a5cdc3dd0068507675512c0447ed55787ea50cfe70a7ff40f3b8d53e597f0ea54fb656cc5c4b9280dc92809cd9502a1340c63cf770d9d21f78a39db245d5b3022dc05a8fca1f9b8703a3610b68ee1db24d2856fc43ab00a4612e0ac6c68f8dc9d08690f8c008e9443f6553de868dee884d1c11c54c6c5658d28c73ba2a37934bb6bdfcd6b893ca0c989b54850f38cb15923d23bc7603db096ba5cd6cce994227b224ff263a6083b702c040d0b6e1f91209b3e0de2ee6f1cbfc0d58d035c93f920ae9f21c5ca392538ed09587f1d84237234489530ec9e76f977bbeb3f98aebc6c80a44ed49c8ad89a06c56a9097236d65d51c7e29a10203010001a33f303d300c0603551d130101ff04023000300e0603551d0f0101ff040403020520301d0603551d0e04160414da506438180669520ff6bf76e7b2462a9dd199ec300d06092a864886f70d01010b050003820101002f41e74fc315935783b6a65769ebb5421324bcabd27cd49c512a91dfd4b850a13aa60c4c04d14d0a4052dec16bb8c44ae7ed85d47c85b2f2acfb9591cba2cba4f6e200c0d866f2790d7dc627f64e43884a9a0b060bdede6caf55fb59c15815b868ec27dcaedf9091ef5008f21fae62ddc1f68f7abb5658325f9ff9279510453e08a2f5a9d81259a5ca6510fa8f4353bc48e348c2c482d68f6e8ccca5a146bc3e59bd1b21533b2eacee41a9a29a8e7cd011d5600e2dbb6c53983b7eaa4e3450bb9e2b93449be5f9f43803953aca672a4ccfdbf59f380985dbae1c1e90169708dc263106e975b24e416c7def6c44145b14d8920700e62b92efa8da6ceb1a35347d";
@@ -23,7 +26,10 @@ fn workspace(tag: &str) -> PathBuf {
         "signet-cryptocli-{}-{}-{}",
         tag,
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -44,7 +50,8 @@ fn setup(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
 fn run_json(args: &[&str]) -> serde_json::Value {
     let output = signet().args(args).arg("--json").output().expect("run");
     let text = String::from_utf8_lossy(&output.stdout);
-    serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("json output for {args:?}: {e} — {text}"))
+    serde_json::from_str(text.trim())
+        .unwrap_or_else(|e| panic!("json output for {args:?}: {e} — {text}"))
 }
 
 /// Preview through the CLI: exact recipient count, capability honesty,
@@ -52,23 +59,49 @@ fn run_json(args: &[&str]) -> serde_json::Value {
 #[test]
 fn preview_reports_recipients_and_performs_nothing() {
     let (dir, input, cert1, cert2) = setup("preview");
-    let before: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let before: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     let envelope = run_json(&[
-        "crypto", "encrypt-preview",
+        "crypto",
+        "encrypt-preview",
         input.to_str().unwrap(),
-        "--recipient", cert1.to_str().unwrap(),
-        "--recipient", cert2.to_str().unwrap(),
+        "--recipient",
+        cert1.to_str().unwrap(),
+        "--recipient",
+        cert2.to_str().unwrap(),
     ]);
-    assert_eq!(envelope["operation"].as_str().unwrap(), "crypto-encrypt-preview");
+    assert_eq!(
+        envelope["operation"].as_str().unwrap(),
+        "crypto-encrypt-preview"
+    );
     assert_eq!(envelope["status"].as_str().unwrap(), "success");
     let data = &envelope["data"];
-    assert_eq!(data["recipients"].as_array().unwrap().len(), 2, "both recipients reported");
-    assert_eq!(data["recipients"][0]["encryption_usage"].as_str().unwrap(), "capable");
-    assert!(data["input_sha256"].as_str().unwrap().len() == 64, "digest present");
+    assert_eq!(
+        data["recipients"].as_array().unwrap().len(),
+        2,
+        "both recipients reported"
+    );
+    assert_eq!(
+        data["recipients"][0]["encryption_usage"].as_str().unwrap(),
+        "capable"
+    );
+    assert!(
+        data["input_sha256"].as_str().unwrap().len() == 64,
+        "digest present"
+    );
     let warnings = envelope["warnings"].as_array().unwrap();
-    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("integrity-not-provided")),
-        "cbc integrity honesty in warnings");
-    let after: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("integrity-not-provided")),
+        "cbc integrity honesty in warnings"
+    );
+    let after: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(before.len(), after.len(), "preview writes nothing");
 }
 
@@ -79,13 +112,21 @@ fn execute_writes_envelope_decryptable_by_openssl() {
     let (dir, input, cert1, cert2) = setup("execute");
     let output_path = dir.join("out.p7m");
     let envelope = run_json(&[
-        "crypto", "encrypt-execute",
+        "crypto",
+        "encrypt-execute",
         input.to_str().unwrap(),
-        "--recipient", cert1.to_str().unwrap(),
-        "--recipient", cert2.to_str().unwrap(),
-        "--output", output_path.to_str().unwrap(),
+        "--recipient",
+        cert1.to_str().unwrap(),
+        "--recipient",
+        cert2.to_str().unwrap(),
+        "--output",
+        output_path.to_str().unwrap(),
     ]);
-    assert_eq!(envelope["status"].as_str().unwrap(), "success", "envelope: {envelope}");
+    assert_eq!(
+        envelope["status"].as_str().unwrap(),
+        "success",
+        "envelope: {envelope}"
+    );
     assert_eq!(envelope["data"]["recipient_count"].as_u64().unwrap(), 2);
     assert!(output_path.exists(), "envelope written");
     let probe = std::path::Path::new("C:/Users/User/AppData/Local/Temp/encprobe");
@@ -96,11 +137,21 @@ fn execute_writes_envelope_decryptable_by_openssl() {
             .arg(&output_path)
             .args(["-inform", "DER", "-inkey"])
             .arg(probe.join("enckey.pem"))
-            .args(["-out"]).arg(&plain)
-            .output().expect("openssl runs");
-        assert!(status.status.success(), "openssl decrypts: {}", String::from_utf8_lossy(&status.stderr));
+            .args(["-out"])
+            .arg(&plain)
+            .output()
+            .expect("openssl runs");
+        assert!(
+            status.status.success(),
+            "openssl decrypts: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
         let original: Vec<u8> = (0u32..3000).map(|i| (i * 17 + 3) as u8).collect();
-        assert_eq!(std::fs::read(&plain).unwrap(), original, "byte-exact cross-tool recovery");
+        assert_eq!(
+            std::fs::read(&plain).unwrap(),
+            original,
+            "byte-exact cross-tool recovery"
+        );
     } else {
         panic!("openssl fixture keys absent — cross-tool proof cannot be skipped silently");
     }
@@ -114,23 +165,52 @@ fn execute_refuses_overwrite_and_duplicates() {
     let output_path = dir.join("exists.p7m");
     std::fs::write(&output_path, b"pre-existing").unwrap();
     let overwrite = signet()
-        .args(["crypto", "encrypt-execute", input.to_str().unwrap(),
-               "--recipient", cert1.to_str().unwrap(),
-               "--output", output_path.to_str().unwrap(), "--json"])
-        .output().unwrap();
-    let text = String::from_utf8_lossy(&overwrite.stdout).to_string() + &String::from_utf8_lossy(&overwrite.stderr);
-    assert!(text.contains("destination-exists"), "overwrite refused: {text}");
-    assert_eq!(std::fs::read(&output_path).unwrap(), b"pre-existing", "original bytes untouched");
+        .args([
+            "crypto",
+            "encrypt-execute",
+            input.to_str().unwrap(),
+            "--recipient",
+            cert1.to_str().unwrap(),
+            "--output",
+            output_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&overwrite.stdout).to_string()
+        + &String::from_utf8_lossy(&overwrite.stderr);
+    assert!(
+        text.contains("destination-exists"),
+        "overwrite refused: {text}"
+    );
+    assert_eq!(
+        std::fs::read(&output_path).unwrap(),
+        b"pre-existing",
+        "original bytes untouched"
+    );
 
     let dup_out = dir.join("dup.p7m");
     let dup = signet()
-        .args(["crypto", "encrypt-execute", input.to_str().unwrap(),
-               "--recipient", cert1.to_str().unwrap(),
-               "--recipient", cert1.to_str().unwrap(),
-               "--output", dup_out.to_str().unwrap(), "--json"])
-        .output().unwrap();
-    let text = String::from_utf8_lossy(&dup.stdout).to_string() + &String::from_utf8_lossy(&dup.stderr);
-    assert!(text.contains("duplicate-recipients-block-execution"), "duplicates refused: {text}");
+        .args([
+            "crypto",
+            "encrypt-execute",
+            input.to_str().unwrap(),
+            "--recipient",
+            cert1.to_str().unwrap(),
+            "--recipient",
+            cert1.to_str().unwrap(),
+            "--output",
+            dup_out.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&dup.stdout).to_string() + &String::from_utf8_lossy(&dup.stderr);
+    assert!(
+        text.contains("duplicate-recipients-block-execution"),
+        "duplicates refused: {text}"
+    );
     assert!(!dup_out.exists(), "refusal writes nothing");
 }
 
@@ -142,11 +222,26 @@ fn malformed_recipient_reports_exact_reason() {
     let bad = dir.join("bad.der");
     std::fs::write(&bad, [0u8, 1, 2, 3]).unwrap();
     let out = signet()
-        .args(["crypto", "encrypt-preview", input.to_str().unwrap(), "--recipient", bad.to_str().unwrap(), "--json"])
-        .output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("recipient-certificate-malformed"), "exact reason surfaces: {text}");
-    assert!(!text.contains("output-field-redacted"), "never redacted: {text}");
+        .args([
+            "crypto",
+            "encrypt-preview",
+            input.to_str().unwrap(),
+            "--recipient",
+            bad.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("recipient-certificate-malformed"),
+        "exact reason surfaces: {text}"
+    );
+    assert!(
+        !text.contains("output-field-redacted"),
+        "never redacted: {text}"
+    );
 }
 
 /// Argument strictness: missing recipient, missing output, unknown
@@ -158,12 +253,19 @@ fn argument_strictness_is_exact() {
         vec!["crypto", "encrypt-preview", "INPUT"],
         vec!["crypto", "encrypt-execute", "INPUT", "--recipient", "CERT"],
     ] {
-        let mapped: Vec<String> = args.iter().map(|a| {
-            a.replace("INPUT", input.to_str().unwrap()).replace("CERT", cert1.to_str().unwrap())
-        }).collect();
+        let mapped: Vec<String> = args
+            .iter()
+            .map(|a| {
+                a.replace("INPUT", input.to_str().unwrap())
+                    .replace("CERT", cert1.to_str().unwrap())
+            })
+            .collect();
         let out = signet().args(&mapped).arg("--json").output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-        assert!(text.contains("invalid-arguments") || text.contains("invalid"),
-            "strict rejection for {mapped:?}: {text}");
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(
+            text.contains("invalid-arguments") || text.contains("invalid"),
+            "strict rejection for {mapped:?}: {text}"
+        );
     }
 }

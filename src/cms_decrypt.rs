@@ -32,7 +32,10 @@ impl DecryptError {
 /// stores explicitly — rather than implicitly searching user stores —
 // is the honest isolation boundary: tests use memory stores with
 // synthetic keys, production lanes will use token-backed stores.
-pub fn decrypt_envelope(envelope: &[u8], stores: &mut [HCERTSTORE]) -> Result<Vec<u8>, DecryptError> {
+pub fn decrypt_envelope(
+    envelope: &[u8],
+    stores: &mut [HCERTSTORE],
+) -> Result<Vec<u8>, DecryptError> {
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_DECRYPT_MESSAGE_PARA, CryptDecryptMessage, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
@@ -42,7 +45,7 @@ pub fn decrypt_envelope(envelope: &[u8], stores: &mut [HCERTSTORE]) -> Result<Ve
     if stores.is_empty() {
         return Err(DecryptError::NoMatchingKey);
     }
-    let mut para = CRYPT_DECRYPT_MESSAGE_PARA {
+    let para = CRYPT_DECRYPT_MESSAGE_PARA {
         cbSize: size_of::<CRYPT_DECRYPT_MESSAGE_PARA>() as u32,
         dwMsgAndCertEncodingType: X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
         cCertStore: stores.len() as u32,
@@ -71,7 +74,7 @@ pub fn decrypt_envelope(envelope: &[u8], stores: &mut [HCERTSTORE]) -> Result<Ve
     let mut buffer = vec![0u8; needed as usize];
     let decrypted = unsafe {
         CryptDecryptMessage(
-            &mut para,
+            &para,
             envelope.as_ptr(),
             envelope.len() as u32,
             buffer.as_mut_ptr(),

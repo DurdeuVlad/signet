@@ -10,7 +10,10 @@ fn workspace(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "signet-fillrun-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -85,8 +88,15 @@ fn approved_fill_writes_values_never_returns_them() {
     let input = valid_form_pdf();
     let plan = plan_for(&input, &[("full_name", "person.fullname")]);
     let output = dir.join("filled.pdf");
-    let receipt = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut scripted("fill"))
-        .expect("approved fill executes");
+    let receipt = run_fill(
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("fill"),
+    )
+    .expect("approved fill executes");
     assert!(receipt.persistent_write);
     assert_eq!(receipt.fields_filled, 1);
     // The output document carries the resolved value — extraction
@@ -95,17 +105,17 @@ fn approved_fill_writes_values_never_returns_them() {
     let document = lopdf::Document::load_mem(&filled).unwrap();
     let mut found = None;
     for object in document.objects.values() {
-        if let lopdf::Object::Dictionary(dict) = object {
-            if let Ok(lopdf::Object::String(bytes, _)) = dict.get(b"V") {
-                if bytes.starts_with(&[0xFE, 0xFF]) {
-                    let units: Vec<u16> = bytes[2..]
-                        .chunks_exact(2)
-                        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-                        .collect();
-                    found = String::from_utf16(&units).ok();
-                } else {
-                    found = Some(String::from_utf8_lossy(bytes).to_string());
-                }
+        if let lopdf::Object::Dictionary(dict) = object
+            && let Ok(lopdf::Object::String(bytes, _)) = dict.get(b"V")
+        {
+            if bytes.starts_with(&[0xFE, 0xFF]) {
+                let units: Vec<u16> = bytes[2..]
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                found = String::from_utf16(&units).ok();
+            } else {
+                found = Some(String::from_utf8_lossy(bytes).to_string());
             }
         }
     }
@@ -126,8 +136,15 @@ fn decline_and_wrong_input_never_write() {
     let plan = plan_for(&input, &[("full_name", "person.fullname")]);
     let output = dir.join("out.pdf");
     // Decline at confirmation.
-    let error = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut scripted("no"))
-        .expect_err("decline refuses");
+    let error = run_fill(
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("no"),
+    )
+    .expect_err("decline refuses");
     assert_eq!(error, FillRunError::Declined);
     assert!(!output.exists(), "declined fill writes nothing");
     // Drifted input refuses before any confirmation prompt fires.
@@ -140,7 +157,10 @@ fn decline_and_wrong_input_never_write() {
     })
     .expect_err("mutated input refuses");
     assert_eq!(error, FillRunError::InputDrift);
-    assert!(!prompted, "drift rejection happens BEFORE any confirmation prompt");
+    assert!(
+        !prompted,
+        "drift rejection happens BEFORE any confirmation prompt"
+    );
     assert!(!output.exists());
 }
 
@@ -160,7 +180,10 @@ fn missing_reference_fails_before_confirmation() {
     })
     .expect_err("missing reference refuses");
     assert_eq!(error, FillRunError::ReferenceMissing);
-    assert!(!prompted, "missing references fail closed before the human is ever asked");
+    assert!(
+        !prompted,
+        "missing references fail closed before the human is ever asked"
+    );
     assert!(!output.exists());
 }
 
@@ -178,14 +201,26 @@ fn vault_mutation_during_confirmation_voids_the_approval() {
     let vault_copy = vault_dir.clone();
     let mut mutating_prompt = move |_: &str| {
         let mut vault = vault::load(&vault_copy).unwrap();
-        vault.set_field(IDENTITY, "person.fullname", "Substituted").unwrap();
+        vault
+            .set_field(IDENTITY, "person.fullname", "Substituted")
+            .unwrap();
         vault.save().unwrap();
         Ok("fill".to_string())
     };
-    let error = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut mutating_prompt)
-        .expect_err("vault mutation voids the approval");
+    let error = run_fill(
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut mutating_prompt,
+    )
+    .expect_err("vault mutation voids the approval");
     assert_eq!(error, FillRunError::VaultChanged);
-    assert!(!output.exists(), "a voided approval never reaches the write");
+    assert!(
+        !output.exists(),
+        "a voided approval never reaches the write"
+    );
 }
 
 #[test]
@@ -196,26 +231,54 @@ fn malformed_and_oversized_plans_reject_distinctly() {
     enroll(&vault_dir, "person.fullname", "Sintetic");
     let input = valid_form_pdf();
     let output = dir.join("out.pdf");
-    let error = run_fill(b"{not json", &input, &output, &vault_dir, 1000, &mut scripted("fill"))
-        .expect_err("malformed refuses");
+    let error = run_fill(
+        b"{not json",
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("fill"),
+    )
+    .expect_err("malformed refuses");
     assert_eq!(error, FillRunError::PlanMalformed);
     let oversized = vec![b' '; 70 * 1024];
-    let error = run_fill(&oversized, &input, &output, &vault_dir, 1000, &mut scripted("fill"))
-        .expect_err("oversized refuses");
+    let error = run_fill(
+        &oversized,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("fill"),
+    )
+    .expect_err("oversized refuses");
     assert_eq!(error, FillRunError::PlanTooLarge);
     // Wrong schema version refuses as malformed, never interpreted.
     let wrong_schema = br#"{"schema":"signet.form.fill.plan.v2","input_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","identity_ref":"id:x","mappings":[{"target":"t","value_ref":"a.b"}]}"#;
-    let error = run_fill(wrong_schema, &input, &output, &vault_dir, 1000, &mut scripted("fill"))
-        .expect_err("wrong schema refuses");
+    let error = run_fill(
+        wrong_schema,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("fill"),
+    )
+    .expect_err("wrong schema refuses");
     assert_eq!(error, FillRunError::PlanMalformed);
 }
-
 
 // ---- issue #126 evidence: the delegated approval ceremony ----
 
 use signet::form_fill_run::{approve_fill_delegated, execute_fill_delegated};
 
-fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>, Vec<u8>, std::path::PathBuf) {
+fn setup(
+    tag: &str,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Vec<u8>,
+    Vec<u8>,
+    std::path::PathBuf,
+) {
     let dir = workspace(tag);
     let vault_dir = dir.join("vault");
     enroll(&vault_dir, "person.fullname", "Sintetic Delegated");
@@ -233,13 +296,18 @@ fn approving(answer: &'static str) -> impl FnMut(&str) -> Result<String, FillRun
 fn minted_approval_executes_byte_exactly_and_replay_refuses() {
     let (vault_dir, output, input, plan, _) = setup("happy");
     let token = approve_fill_delegated(
-        &plan, &input, &output, &vault_dir, &vault_dir, 1000, &mut approving("approve"),
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        &vault_dir,
+        1000,
+        &mut approving("approve"),
     )
     .expect("human approval mints");
-    let receipt = execute_fill_delegated(
-        &plan, &input, &output, &vault_dir, &vault_dir, &token, 1001,
-    )
-    .expect("minted approval executes");
+    let receipt =
+        execute_fill_delegated(&plan, &input, &output, &vault_dir, &vault_dir, &token, 1001)
+            .expect("minted approval executes");
     assert_eq!(receipt.fields_filled, 1);
     assert!(output.exists(), "the delegated fill wrote the output");
     // Replay: the same token is single-use — a second execute refuses.
@@ -247,11 +315,14 @@ fn minted_approval_executes_byte_exactly_and_replay_refuses() {
     // Same destination required for digest equality; use the same path
     // after removing the output so only the replay protection fires.
     std::fs::remove_file(&output).unwrap();
-    let error = execute_fill_delegated(
-        &plan, &input, &output, &vault_dir, &vault_dir, &token, 1002,
-    )
-    .expect_err("replayed token refuses");
-    assert_eq!(error, FillRunError::AuthorizationUnavailable, "single-use consumption");
+    let error =
+        execute_fill_delegated(&plan, &input, &output, &vault_dir, &vault_dir, &token, 1002)
+            .expect_err("replayed token refuses");
+    assert_eq!(
+        error,
+        FillRunError::AuthorizationUnavailable,
+        "single-use consumption"
+    );
     assert!(!output.exists(), "replay writes nothing");
     let _ = output2;
 }
@@ -260,12 +331,24 @@ fn minted_approval_executes_byte_exactly_and_replay_refuses() {
 fn forged_and_substituted_approvals_refuse_before_any_write() {
     let (vault_dir, output, input, plan, _) = setup("forgery");
     let token = approve_fill_delegated(
-        &plan, &input, &output, &vault_dir, &vault_dir, 1000, &mut approving("approve"),
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        &vault_dir,
+        1000,
+        &mut approving("approve"),
     )
     .unwrap();
     // Forged token.
     let error = execute_fill_delegated(
-        &plan, &input, &output, &vault_dir, &vault_dir, "forged-token", 1001,
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        &vault_dir,
+        "forged-token",
+        1001,
     )
     .expect_err("forgery refuses");
     assert_eq!(error, FillRunError::AuthorizationUnavailable);
@@ -273,22 +356,31 @@ fn forged_and_substituted_approvals_refuse_before_any_write() {
     // Substituted destination: same token, different output path —
     // the digest binding catches it.
     let other = output.with_file_name("other.pdf");
-    let error = execute_fill_delegated(
-        &plan, &input, &other, &vault_dir, &vault_dir, &token, 1001,
-    )
-    .expect_err("destination substitution refuses");
+    let error = execute_fill_delegated(&plan, &input, &other, &vault_dir, &vault_dir, &token, 1001)
+        .expect_err("destination substitution refuses");
     assert_eq!(error, FillRunError::AuthorizationUnavailable);
     assert!(!other.exists());
     // Substituted plan bytes: different plan content altogether.
     let mut wrong_plan = plan.clone();
     wrong_plan[10] ^= 1;
     let error = execute_fill_delegated(
-        &wrong_plan, &input, &output, &vault_dir, &vault_dir, &token, 1001,
+        &wrong_plan,
+        &input,
+        &output,
+        &vault_dir,
+        &vault_dir,
+        &token,
+        1001,
     )
     .expect_err("plan substitution refuses");
     // Either malformed-parse or binding mismatch — never execution.
     assert!(
-        matches!(error, FillRunError::PlanMalformed | FillRunError::AuthorizationUnavailable | FillRunError::InputDrift),
+        matches!(
+            error,
+            FillRunError::PlanMalformed
+                | FillRunError::AuthorizationUnavailable
+                | FillRunError::InputDrift
+        ),
         "substitution refuses distinctly: {error:?}"
     );
 }
@@ -297,19 +389,30 @@ fn forged_and_substituted_approvals_refuse_before_any_write() {
 fn vault_mutation_between_approval_and_execution_voids_the_delegation() {
     let (vault_dir, output, input, plan, _) = setup("vaultdrift");
     let token = approve_fill_delegated(
-        &plan, &input, &output, &vault_dir, &vault_dir, 1000, &mut approving("approve"),
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        &vault_dir,
+        1000,
+        &mut approving("approve"),
     )
     .unwrap();
     // The vault mutates AFTER approval — the exact substitution the
     // revision binding exists to defeat.
     let mut vault = vault::load(&vault_dir).unwrap();
-    vault.set_field(IDENTITY, "person.fullname", "Substituted Value").unwrap();
+    vault
+        .set_field(IDENTITY, "person.fullname", "Substituted Value")
+        .unwrap();
     vault.save().unwrap();
-    let error = execute_fill_delegated(
-        &plan, &input, &output, &vault_dir, &vault_dir, &token, 1001,
-    )
-    .expect_err("vault drift voids the delegation");
-    assert_eq!(error, FillRunError::AuthorizationUnavailable, "revision binding exact");
+    let error =
+        execute_fill_delegated(&plan, &input, &output, &vault_dir, &vault_dir, &token, 1001)
+            .expect_err("vault drift voids the delegation");
+    assert_eq!(
+        error,
+        FillRunError::AuthorizationUnavailable,
+        "revision binding exact"
+    );
     assert!(!output.exists(), "a voided delegation never writes");
 }
 
@@ -317,7 +420,13 @@ fn vault_mutation_between_approval_and_execution_voids_the_delegation() {
 fn declined_delegation_mints_nothing() {
     let (vault_dir, output, input, plan, _) = setup("decline");
     let error = approve_fill_delegated(
-        &plan, &input, &output, &vault_dir, &vault_dir, 1000, &mut approving("no"),
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        &vault_dir,
+        1000,
+        &mut approving("no"),
     )
     .expect_err("decline refuses");
     assert_eq!(error, FillRunError::Declined);
@@ -328,7 +437,6 @@ fn declined_delegation_mints_nothing() {
     .expect_err("no delegation exists");
     assert_eq!(error, FillRunError::AuthorizationUnavailable);
 }
-
 
 // ---- issue #116 acceptance evidence: the approval ceremony contract ----
 
@@ -348,7 +456,14 @@ fn private_confirmation_displays_source_mappings_and_destination() {
         captured = text.to_string();
         Ok("no".to_string())
     };
-    let _ = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut capture_prompt);
+    let _ = run_fill(
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut capture_prompt,
+    );
     // Criterion 1: source, mappings and private destination all display.
     assert!(
         captured.contains(&expected_sha),

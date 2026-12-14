@@ -54,7 +54,13 @@ fn random_bytes(count: usize) -> Result<Vec<u8>, DssError> {
     };
     let mut provider = 0usize;
     let acquired = unsafe {
-        CryptAcquireContextW(&mut provider, std::ptr::null(), std::ptr::null(), PROV_RSA_FULL, 0)
+        CryptAcquireContextW(
+            &mut provider,
+            std::ptr::null(),
+            std::ptr::null(),
+            PROV_RSA_FULL,
+            0,
+        )
     };
     if acquired == 0 {
         return Err(DssError::Entropy);
@@ -107,9 +113,9 @@ pub fn embed_dss(input: &[u8], evidence: &Evidence<'_>) -> Result<Vec<u8>, DssEr
     // Serialize evidence arrays: each blob becomes a stream object
     // carrying raw DER bytes, referenced from the matching array.
     let mut objects: Vec<((u32, u16), Vec<u8>)> = Vec::new();
-    let mut stream_array = |blobs: &[&[u8]],
-                            objects: &mut Vec<((u32, u16), Vec<u8>)>,
-                            allocate: &mut dyn FnMut() -> (u32, u16)|
+    let stream_array = |blobs: &[&[u8]],
+                        objects: &mut Vec<((u32, u16), Vec<u8>)>,
+                        allocate: &mut dyn FnMut() -> (u32, u16)|
      -> String {
         let mut refs = String::from("[");
         for blob in blobs {
@@ -243,8 +249,7 @@ fn serialize_object(object: &Object) -> Result<String, DssError> {
         Object::String(bytes, _) => format!("<{}>", hex_encode(bytes)),
         Object::Reference(id) => format!("{} {} R", id.0, id.1),
         Object::Array(items) => {
-            let inner: Result<Vec<String>, _> =
-                items.iter().map(serialize_object).collect();
+            let inner: Result<Vec<String>, _> = items.iter().map(serialize_object).collect();
             format!("[{}]", inner?.join(" "))
         }
         // Dictionaries and streams inside a catalog are rare and

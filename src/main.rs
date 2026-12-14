@@ -109,7 +109,8 @@ enum Invocation {
         store_pfx: Option<PathBuf>,
         pfx_password: Option<String>,
     },
-    BatchPreview,    BatchExecute {
+    BatchPreview,
+    BatchExecute {
         plan: PathBuf,
         authorize: Option<String>,
         fixture: Option<PathBuf>,
@@ -301,10 +302,16 @@ fn main() -> ExitCode {
                 mapping,
                 plan_out,
             } => form_preview(input, mapping, plan_out, json),
-            Invocation::FormFill { plan, input, output } => form_fill(plan, input, output, json),
-            Invocation::FormFillApprove { plan, input, output } => {
-                form_fill_approve(plan, input, output, json)
-            }
+            Invocation::FormFill {
+                plan,
+                input,
+                output,
+            } => form_fill(plan, input, output, json),
+            Invocation::FormFillApprove {
+                plan,
+                input,
+                output,
+            } => form_fill_approve(plan, input, output, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorRun { checks } => emit(
                 ResultEnvelope::success(
@@ -323,18 +330,18 @@ fn main() -> ExitCode {
                 json,
             ),
         },
-        Err((result, json)) => emit(result, json),
+        Err(boxed) => emit(boxed.0, boxed.1),
     }
 }
 
-fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope, bool)> {
+fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), Box<(ResultEnvelope, bool)>> {
     let json_count = args
         .iter()
         .filter(|arg| arg.as_os_str() == OsStr::new("--json"))
         .count();
     let json = json_count > 0;
     let invalid = |operation: &'static str| {
-        (
+        Box::new((
             ResultEnvelope::failure(
                 operation,
                 SemanticError::new(
@@ -344,7 +351,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
                 ),
             ),
             json,
-        )
+        ))
     };
     if json_count > 1 {
         return Err(invalid("cli"));
@@ -516,28 +523,34 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         } else {
             "crypto-encrypt-preview"
         };
-        return parse_crypto_encrypt(&positional[2..], crypto_encrypt_execute || crypto_encrypt_approve)
-            .map(|invocation| {
-                if crypto_encrypt_approve {
-                    if let Invocation::CryptoEncryptExecute {
-                        input,
-                        recipients,
-                        output,
-                    } = invocation
-                    {
-                        (Invocation::CryptoEncryptApprove {
+        return parse_crypto_encrypt(
+            &positional[2..],
+            crypto_encrypt_execute || crypto_encrypt_approve,
+        )
+        .map(|invocation| {
+            if crypto_encrypt_approve {
+                if let Invocation::CryptoEncryptExecute {
+                    input,
+                    recipients,
+                    output,
+                } = invocation
+                {
+                    (
+                        Invocation::CryptoEncryptApprove {
                             input,
                             recipients,
                             output,
-                        }, json)
-                    } else {
-                        unreachable!("execute parse produces execute shape")
-                    }
+                        },
+                        json,
+                    )
                 } else {
-                    (invocation, json)
+                    unreachable!("execute parse produces execute shape")
                 }
-            })
-            .ok_or_else(|| invalid(operation));
+            } else {
+                (invocation, json)
+            }
+        })
+        .ok_or_else(|| invalid(operation));
     }
     if crypto_decrypt_preview || crypto_decrypt_execute || crypto_decrypt_approve {
         let operation = if crypto_decrypt_execute {
@@ -547,31 +560,34 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         } else {
             "crypto-decrypt-preview"
         };
-        return parse_crypto_decrypt(&positional[2..], crypto_decrypt_execute || crypto_decrypt_approve)
-            .and_then(|invocation| {
-                if crypto_decrypt_approve {
-                    if let Invocation::CryptoDecryptExecute {
-                        input,
-                        output,
-                        store_pfx,
-                        pfx_password,
-                    } = invocation
-                    {
-                        // Approval binds the production pathway only: a
-                        // fixture pathway in the request is invalid input,
-                        // never silently dropped into a different operation.
-                        if store_pfx.is_some() || pfx_password.is_some() {
-                            return None;
-                        }
-                        Some((Invocation::CryptoDecryptApprove { input, output }, json))
-                    } else {
-                        unreachable!("execute parse produces execute shape")
+        return parse_crypto_decrypt(
+            &positional[2..],
+            crypto_decrypt_execute || crypto_decrypt_approve,
+        )
+        .and_then(|invocation| {
+            if crypto_decrypt_approve {
+                if let Invocation::CryptoDecryptExecute {
+                    input,
+                    output,
+                    store_pfx,
+                    pfx_password,
+                } = invocation
+                {
+                    // Approval binds the production pathway only: a
+                    // fixture pathway in the request is invalid input,
+                    // never silently dropped into a different operation.
+                    if store_pfx.is_some() || pfx_password.is_some() {
+                        return None;
                     }
+                    Some((Invocation::CryptoDecryptApprove { input, output }, json))
                 } else {
-                    Some((invocation, json))
+                    unreachable!("execute parse produces execute shape")
                 }
-            })
-            .ok_or_else(|| invalid(operation));
+            } else {
+                Some((invocation, json))
+            }
+        })
+        .ok_or_else(|| invalid(operation));
     }
     if document_preview_command {
         return parse_document_preview(&positional[2..])
@@ -690,9 +706,15 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     {
         return parse_form_fill(&positional[2..])
             .map(|invocation| match invocation {
-                Invocation::FormFill { plan, input, output } => {
-                    Invocation::FormFillApprove { plan, input, output }
-                }
+                Invocation::FormFill {
+                    plan,
+                    input,
+                    output,
+                } => Invocation::FormFillApprove {
+                    plan,
+                    input,
+                    output,
+                },
                 other => other,
             })
             .map(|invocation| (invocation, json))
@@ -711,7 +733,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         && positional[1].as_os_str() == OsStr::new("inspect")
         && !positional[2].to_string_lossy().starts_with('-')
     {
-        return Ok((Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())), json));
+        return Ok((
+            Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())),
+            json,
+        ));
     }
     if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("preview") {
         return parse_doctor_preview(&positional[2..])
@@ -889,7 +914,6 @@ fn parse_crypto_encrypt(args: &[OsString], execute: bool) -> Option<Invocation> 
     }
 }
 
-
 fn parse_batch_execute(args: &[OsString]) -> Option<Invocation> {
     // The manifest file plus the independent authorization digest —
     // the human copies the digest batch preview displayed, proving
@@ -899,7 +923,7 @@ fn parse_batch_execute(args: &[OsString]) -> Option<Invocation> {
     // --fixture each at most once. The fixture is mandatory at the
     // service layer — synthetic execution is fixture-backed or it does
     // not happen, exactly the sign-execute discipline.
-    if args.is_empty() || args.len() % 2 != 0 {
+    if args.is_empty() || !args.len().is_multiple_of(2) {
         return None;
     }
     let mut plan = None;
@@ -1167,7 +1191,11 @@ fn parse_form_fill(args: &[OsString]) -> Option<Invocation> {
         }
         index += 2;
     }
-    Some(Invocation::FormFill { plan: plan?, input: input?, output: output? })
+    Some(Invocation::FormFill {
+        plan: plan?,
+        input: input?,
+        output: output?,
+    })
 }
 
 fn parse_form_preview(args: &[OsString]) -> Option<Invocation> {
@@ -1261,7 +1289,7 @@ fn form_fill_approve(plan: PathBuf, input: PathBuf, output: PathBuf, json: bool)
             ResultEnvelope::success(
                 "form-fill-approve",
                 ResultData::CryptoApprove {
-                    token: token.into(),
+                    token,
                     expires_epoch: now + signet::approvals::APPROVAL_TTL_SECONDS,
                 },
                 &[],
@@ -1338,7 +1366,12 @@ fn form_fill(plan: PathBuf, input: PathBuf, output: PathBuf, json: bool) -> Exit
     }
 }
 
-fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, json: bool) -> ExitCode {
+fn form_preview(
+    input: PathBuf,
+    mapping: PathBuf,
+    plan_out: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
     use signet::form_preview::{parse_mapping, preview_fill};
     let fail = |reason: &'static str| {
         emit(
@@ -1350,7 +1383,9 @@ fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, jso
         )
     };
     let read = |path: &PathBuf| {
-        std::fs::read(path).ok().and_then(|bytes| String::from_utf8(bytes).ok())
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
     };
     let result = (|| {
         let mapping_text = match read(&mapping) {
@@ -1439,7 +1474,12 @@ fn parse_cert_export_approve(args: &[OsString]) -> Option<Invocation> {
 /// absence — then mints a single-use approval binding the fixture
 /// content digest, fingerprint and destination byte-exactly. The token
 /// reaches only the human's result envelope; frames carry nothing else.
-fn cert_export_approve(fixture: PathBuf, fingerprint: String, output: PathBuf, json: bool) -> ExitCode {
+fn cert_export_approve(
+    fixture: PathBuf,
+    fingerprint: String,
+    output: PathBuf,
+    json: bool,
+) -> ExitCode {
     let fail = |reason: &'static str| {
         emit(
             ResultEnvelope::failure(
@@ -1473,7 +1513,7 @@ fn cert_export_approve(fixture: PathBuf, fingerprint: String, output: PathBuf, j
             ResultEnvelope::success(
                 "cert-export-approve",
                 ResultData::CryptoApprove {
-                    token: token.into(),
+                    token,
                     expires_epoch: now + signet::approvals::APPROVAL_TTL_SECONDS,
                 },
                 &[],
@@ -1516,7 +1556,10 @@ fn parse_cert_export_preview(args: &[OsString]) -> Option<Invocation> {
     })
 }
 
-fn export_plan_json(preview: &signet::token::ExportPreview, fixture: &std::path::Path) -> serde_json::Value {
+fn export_plan_json(
+    preview: &signet::token::ExportPreview,
+    fixture: &std::path::Path,
+) -> serde_json::Value {
     serde_json::json!({
         "schema": "signet.cert.export.plan.v1",
         "fixture": fixture.to_string_lossy(),
@@ -1545,7 +1588,7 @@ fn cert_export_preview(
                     SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
                 ),
                 json,
-            )
+            );
         }
     };
     if let Some(destination) = &plan_out {
@@ -1554,7 +1597,10 @@ fn cert_export_preview(
             return emit(
                 ResultEnvelope::failure(
                     "cert-export-preview",
-                    SemanticError::with_code(ErrorKind::InvalidInput, "cert-export-plan-out-publish-failed"),
+                    SemanticError::with_code(
+                        ErrorKind::InvalidInput,
+                        "cert-export-plan-out-publish-failed",
+                    ),
                 ),
                 json,
             );
@@ -1650,7 +1696,10 @@ fn parse_cert_inspect(args: &[OsString]) -> Option<Invocation> {
         }
         index += 2;
     }
-    Some(Invocation::CertInspect { fixture, fingerprint })
+    Some(Invocation::CertInspect {
+        fixture,
+        fingerprint,
+    })
 }
 
 /// Certificate metadata inspection through the synthetic fixture
@@ -1660,19 +1709,24 @@ fn cert_inspect(fixture: Option<PathBuf>, fingerprint: Option<String>, json: boo
     let result = match fixture {
         None => ResultEnvelope::failure(
             "cert-inspect",
-            SemanticError::with_code(ErrorKind::OperationalFailure, "live-token-discovery-unsupported"),
+            SemanticError::with_code(
+                ErrorKind::OperationalFailure,
+                "live-token-discovery-unsupported",
+            ),
         ),
-        Some(fixture) => match signet::token::inspect_certificates_fixture(&fixture, fingerprint.as_deref()) {
-            Ok(inspection) => ResultEnvelope::success(
-                "cert-inspect",
-                ResultData::CertInspection(Box::new(inspection)),
-                &[],
-            ),
-            Err(error) => ResultEnvelope::failure(
-                "cert-inspect",
-                SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
-            ),
-        },
+        Some(fixture) => {
+            match signet::token::inspect_certificates_fixture(&fixture, fingerprint.as_deref()) {
+                Ok(inspection) => ResultEnvelope::success(
+                    "cert-inspect",
+                    ResultData::CertInspection(Box::new(inspection)),
+                    &[],
+                ),
+                Err(error) => ResultEnvelope::failure(
+                    "cert-inspect",
+                    SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
+                ),
+            }
+        }
     };
     emit(result, json)
 }
@@ -1719,11 +1773,13 @@ const CRYPTO_WARNINGS: &[&str] = &[
 ];
 
 fn read_crypto_input(path: &PathBuf) -> Result<Vec<u8>, SemanticError> {
-    let bytes = std::fs::read(path).map_err(|_| {
-        SemanticError::with_code(ErrorKind::IoFailure, "input-read-failed")
-    })?;
+    let bytes = std::fs::read(path)
+        .map_err(|_| SemanticError::with_code(ErrorKind::IoFailure, "input-read-failed"))?;
     if bytes.len() > 64 * 1024 * 1024 {
-        return Err(SemanticError::with_code(ErrorKind::InvalidInput, "envelope-input-oversized"));
+        return Err(SemanticError::with_code(
+            ErrorKind::InvalidInput,
+            "envelope-input-oversized",
+        ));
     }
     Ok(bytes)
 }
@@ -1731,9 +1787,8 @@ fn read_crypto_input(path: &PathBuf) -> Result<Vec<u8>, SemanticError> {
 fn read_recipient_ders(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, SemanticError> {
     let mut ders = Vec::new();
     for path in paths {
-        let der = std::fs::read(path).map_err(|_| {
-            SemanticError::with_code(ErrorKind::IoFailure, "recipient-read-failed")
-        })?;
+        let der = std::fs::read(path)
+            .map_err(|_| SemanticError::with_code(ErrorKind::IoFailure, "recipient-read-failed"))?;
         ders.push(der);
     }
     Ok(ders)
@@ -1792,19 +1847,31 @@ fn crypto_encrypt_approve(
             .map(String::as_str)
             .collect::<Vec<_>>(),
         );
-        let directory = signet::identity::catalog_dir()
-            .map_err(|_| SemanticError::with_code(ErrorKind::OperationalFailure, "approval-registry-unavailable"))?;
+        let directory = signet::identity::catalog_dir().map_err(|_| {
+            SemanticError::with_code(
+                ErrorKind::OperationalFailure,
+                "approval-registry-unavailable",
+            )
+        })?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let token = signet::approvals::mint(&directory, "crypto-encrypt-execute", &digest, now)
-            .map_err(|_| SemanticError::with_code(ErrorKind::OperationalFailure, "approval-registry-unavailable"))?;
+            .map_err(|_| {
+                SemanticError::with_code(
+                    ErrorKind::OperationalFailure,
+                    "approval-registry-unavailable",
+                )
+            })?;
         Ok((token, now + signet::approvals::APPROVAL_TTL_SECONDS))
     })() {
         Ok((token, expires_epoch)) => ResultEnvelope::success(
             "crypto-encrypt-approve",
-            ResultData::CryptoApprove { token, expires_epoch },
+            ResultData::CryptoApprove {
+                token,
+                expires_epoch,
+            },
             &[],
         ),
         Err(error) => ResultEnvelope::failure("crypto-encrypt-approve", error),
@@ -1823,19 +1890,31 @@ fn crypto_decrypt_approve(input: PathBuf, output: PathBuf, json: bool) -> ExitCo
             "crypto-decrypt-execute",
             &[&sha256_hex(&bytes), &output.to_string_lossy()],
         );
-        let directory = signet::identity::catalog_dir()
-            .map_err(|_| SemanticError::with_code(ErrorKind::OperationalFailure, "approval-registry-unavailable"))?;
+        let directory = signet::identity::catalog_dir().map_err(|_| {
+            SemanticError::with_code(
+                ErrorKind::OperationalFailure,
+                "approval-registry-unavailable",
+            )
+        })?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let token = signet::approvals::mint(&directory, "crypto-decrypt-execute", &digest, now)
-            .map_err(|_| SemanticError::with_code(ErrorKind::OperationalFailure, "approval-registry-unavailable"))?;
+            .map_err(|_| {
+                SemanticError::with_code(
+                    ErrorKind::OperationalFailure,
+                    "approval-registry-unavailable",
+                )
+            })?;
         Ok((token, now + signet::approvals::APPROVAL_TTL_SECONDS))
     })() {
         Ok((token, expires_epoch)) => ResultEnvelope::success(
             "crypto-decrypt-approve",
-            ResultData::CryptoApprove { token, expires_epoch },
+            ResultData::CryptoApprove {
+                token,
+                expires_epoch,
+            },
             &[],
         ),
         Err(error) => ResultEnvelope::failure("crypto-decrypt-approve", error),
@@ -1881,7 +1960,10 @@ fn open_decrypt_store(
         };
         let store = unsafe { PFXImportCertStore(&blob, wide.as_ptr(), 0) };
         if store.is_null() {
-            return Err(SemanticError::with_code(ErrorKind::InvalidInput, "pfx-import-failed"));
+            return Err(SemanticError::with_code(
+                ErrorKind::InvalidInput,
+                "pfx-import-failed",
+            ));
         }
         return Ok(store);
     }
@@ -1890,7 +1972,10 @@ fn open_decrypt_store(
     let my: Vec<u16> = "My".encode_utf16().chain(std::iter::once(0)).collect();
     let store = unsafe { CertOpenSystemStoreW(0, my.as_ptr()) };
     if store.is_null() {
-        return Err(SemanticError::with_code(ErrorKind::OperationalFailure, "decrypt-platform-failure"));
+        return Err(SemanticError::with_code(
+            ErrorKind::OperationalFailure,
+            "decrypt-platform-failure",
+        ));
     }
     Ok(store)
 }
@@ -1904,7 +1989,7 @@ fn crypto_decrypt_execute(
 ) -> ExitCode {
     let result = match (|| {
         let bytes = read_crypto_input(&input)?;
-        let mut store = open_decrypt_store(store_pfx, pfx_password)?;
+        let store = open_decrypt_store(store_pfx, pfx_password)?;
         let plaintext = {
             let outcome = signet::cms_decrypt::decrypt_envelope(&bytes, &mut [store]);
             unsafe {
@@ -1914,8 +1999,9 @@ fn crypto_decrypt_execute(
                 SemanticError::with_code(ErrorKind::OperationalFailure, error.reason())
             })?
         };
-        signet::publish::publish_new_file(&output, &plaintext)
-            .map_err(|_| SemanticError::with_code(ErrorKind::OperationBlocked, "destination-exists"))?;
+        signet::publish::publish_new_file(&output, &plaintext).map_err(|_| {
+            SemanticError::with_code(ErrorKind::OperationBlocked, "destination-exists")
+        })?;
         Ok(plaintext.len() as u64)
     })() {
         Ok(byte_length) => ResultEnvelope::success(
@@ -1936,9 +2022,8 @@ fn crypto_encrypt_preview(input: PathBuf, recipients: Vec<PathBuf>, json: bool) 
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        signet::encrypt_preview::preview_encrypt(&content, &ders, captured).map_err(|error| {
-            SemanticError::with_code(ErrorKind::InvalidInput, error.reason())
-        })
+        signet::encrypt_preview::preview_encrypt(&content, &ders, captured)
+            .map_err(|error| SemanticError::with_code(ErrorKind::InvalidInput, error.reason()))
     })() {
         Ok(preview) => ResultEnvelope::success(
             "crypto-encrypt-preview",
@@ -1985,10 +2070,12 @@ fn crypto_encrypt_execute(
                 "duplicate-recipients-block-execution",
             ));
         }
-        let envelope = signet::cms_envelope::envelop_encrypt(&content, &ders)
-            .map_err(|error| SemanticError::with_code(ErrorKind::OperationalFailure, error.reason()))?;
-        signet::publish::publish_new_file(&output, &envelope.bytes)
-            .map_err(|_| SemanticError::with_code(ErrorKind::OperationBlocked, "destination-exists"))?;
+        let envelope = signet::cms_envelope::envelop_encrypt(&content, &ders).map_err(|error| {
+            SemanticError::with_code(ErrorKind::OperationalFailure, error.reason())
+        })?;
+        signet::publish::publish_new_file(&output, &envelope.bytes).map_err(|_| {
+            SemanticError::with_code(ErrorKind::OperationBlocked, "destination-exists")
+        })?;
         Ok((envelope.recipient_count, envelope.bytes.len() as u64))
     })() {
         Ok((recipient_count, byte_length)) => ResultEnvelope::success(
@@ -2130,8 +2217,9 @@ fn batch_execute_verb(
                 ),
                 Err(error) => {
                     let kind = match error {
-                        BatchExecuteError::PlanUnreadable
-                        | BatchExecuteError::ManifestInvalid => ErrorKind::InvalidInput,
+                        BatchExecuteError::PlanUnreadable | BatchExecuteError::ManifestInvalid => {
+                            ErrorKind::InvalidInput
+                        }
                         BatchExecuteError::AuthorizationMissing
                         | BatchExecuteError::AuthorizationMismatch
                         | BatchExecuteError::CertificateUnresolved => ErrorKind::MissingToken,
@@ -2402,7 +2490,7 @@ fn timestamp_approve_verb(plan: PathBuf, json: bool) -> ExitCode {
             ResultEnvelope::success(
                 "timestamp-approve",
                 ResultData::CryptoApprove {
-                    token: token.into(),
+                    token,
                     expires_epoch: now + signet::approvals::APPROVAL_TTL_SECONDS,
                 },
                 &[],
@@ -2466,8 +2554,12 @@ fn timestamp_preview(
         }
         Err(error) => ResultEnvelope::failure(
             "timestamp-preview",
-            SemanticError::new(ErrorKind::InvalidInput, error.reason(), "Timestamp preview input is invalid."),
-        )
+            SemanticError::new(
+                ErrorKind::InvalidInput,
+                error.reason(),
+                "Timestamp preview input is invalid.",
+            ),
+        ),
     };
     emit(result, json)
 }

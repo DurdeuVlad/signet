@@ -7,9 +7,7 @@
 
 #![cfg(windows)]
 
-use signet::timestamp_execute::{
-    ExecuteError, approve_delegated, execute_delegated, execute_plan,
-};
+use signet::timestamp_execute::{ExecuteError, approve_delegated, execute_delegated, execute_plan};
 use signet::timestamp_preview::preview_timestamp_with_authorization;
 
 fn input_file(content: &[u8]) -> std::path::PathBuf {
@@ -58,12 +56,6 @@ fn plan_text(input: &std::path::Path) -> String {
     serde_json::to_string(&plan.expect("executable preview yields a plan")).unwrap()
 }
 
-fn digest_of(text: &str) -> String {
-    signet::plan::CanonicalPlan::validate_text(text, None)
-        .expect("test plans validate")
-        .1
-}
-
 fn approving_prompt(answer: &str) -> impl FnMut(&str) -> Result<String, ExecuteError> + '_ {
     move |_text| Ok(answer.to_string())
 }
@@ -103,8 +95,13 @@ fn minted_approval_consumes_exactly_once_then_replay_refuses() {
     let input = input_file(b"content");
     let text = plan_text(&input);
     let registry = registry_dir("happy");
-    let token = approve_delegated(&text, &registry, 1_000_000_000, &mut approving_prompt("timestamp"))
-        .expect("exact-phrase confirmation mints");
+    let token = approve_delegated(
+        &text,
+        &registry,
+        1_000_000_000,
+        &mut approving_prompt("timestamp"),
+    )
+    .expect("exact-phrase confirmation mints");
     assert_eq!(token.len(), 64, "256-bit hex token");
     // Consumption succeeds — execution then fails ONLY at the
     // transport layer (localhost:1 is closed), proving every ceremony
@@ -140,8 +137,8 @@ fn approval_bound_to_different_plan_refuses() {
     )
     .expect("minting succeeds");
     // Same token, DIFFERENT plan — substitution voids the approval.
-    let error = execute_delegated(&plan_text(&other_input), &token, &registry, 1_000_000_000)
-        .unwrap_err();
+    let error =
+        execute_delegated(&plan_text(&other_input), &token, &registry, 1_000_000_000).unwrap_err();
     assert_eq!(
         error,
         ExecuteError::ApprovalInvalid,

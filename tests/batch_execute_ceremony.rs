@@ -59,7 +59,11 @@ fn write_fixture(dir: &std::path::Path, der_hex: &str) -> PathBuf {
         "key_ids": ["key-1"],
     });
     let path = dir.join("tokens.json");
-    std::fs::write(&path, json!({"schema_version": "1.0", "tokens": [token]}).to_string()).unwrap();
+    std::fs::write(
+        &path,
+        json!({"schema_version": "1.0", "tokens": [token]}).to_string(),
+    )
+    .unwrap();
     path
 }
 
@@ -139,7 +143,10 @@ fn missing_and_mismatched_authorization_refuse() {
     let error = execute_manifest_plan(&text, Some(&wrong), &journal, &fixture).unwrap_err();
     assert_eq!(error, BatchExecuteError::AuthorizationMismatch);
     // Nothing executed: no output file exists after refusal.
-    assert!(!dir.join("output-0.pdf").exists(), "refusal executes nothing");
+    assert!(
+        !dir.join("output-0.pdf").exists(),
+        "refusal executes nothing"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -178,7 +185,11 @@ fn multi_certificate_manifest_refuses_honestly() {
     second["item_id"] = json!("item-1");
     second["certificate_sha256"] = json!(fingerprint(&der(2)));
     second["input_path"] = json!(dir.join("input-1.pdf").to_string_lossy().replace('\\', "/"));
-    second["output_path"] = json!(dir.join("output-1.pdf").to_string_lossy().replace('\\', "/"));
+    second["output_path"] = json!(
+        dir.join("output-1.pdf")
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
     parsed["items"].as_array_mut().unwrap().push(second);
     text = parsed.to_string();
     let digest = manifest_digest(&text).unwrap();
