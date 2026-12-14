@@ -598,11 +598,26 @@ fn sanitized_verify(verify: &PdfVerifyReport) -> serde_json::Value {
             })
         })
         .collect();
+    let endpoints: Vec<serde_json::Value> = verify
+        .endpoints
+        .iter()
+        .take(MAX_OBJECTS)
+        .map(|endpoint| {
+            serde_json::json!({
+                "kind": machine_or_redacted(endpoint.kind),
+                "url": display_or_redacted(&endpoint.url, MAX_DISPLAY_CHARS),
+                "policy": machine_or_redacted(endpoint.policy),
+                "trust": "untrusted",
+                "contacted": false,
+            })
+        })
+        .collect();
     serde_json::json!({
         "sha256": digest_or_redacted(&verify.sha256),
         "byte_length": verify.byte_length,
         "document_integrity": machine_or_redacted(verify.document_integrity),
         "network_mode": "offline",
+        "endpoints": endpoints,
         "signatures": signatures,
     })
 }

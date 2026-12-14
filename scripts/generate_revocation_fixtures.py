@@ -19,7 +19,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.ocsp import OCSPResponseBuilder, OCSPCertStatus
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_MODULE = ROOT / "tests" / "revocation_data" / "mod.rs"
@@ -37,7 +37,8 @@ def cn(common_name):
     return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
 
 
-def make_cert(subject, issuer_name, issuer_key, subject_key, ca, serial):
+def make_cert(subject, issuer_name, issuer_key, subject_key, ca, serial,
+              responder_extensions=False):
     usage = x509.KeyUsage(
         digital_signature=not ca,
         content_commitment=not ca,
@@ -49,7 +50,7 @@ def make_cert(subject, issuer_name, issuer_key, subject_key, ca, serial):
         encipher_only=False,
         decipher_only=False,
     )
-    return (
+    builder = (
         x509.CertificateBuilder()
         .subject_name(cn(subject))
         .issuer_name(issuer_name)
@@ -58,8 +59,27 @@ def make_cert(subject, issuer_name, issuer_key, subject_key, ca, serial):
         .not_valid_before(NOW - DAY)
         .not_valid_after(NOW + 3650 * DAY)
         .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
-        .add_extension(usage, critical=True)
-        .sign(issuer_key, hashes.SHA256()))
+        .add_extension(usage, critical=True))
+    if responder_extensions:
+        # Documentation-domain responder locations: an OCSP AIA entry plus a
+        # CRL distribution point carrying one http URL and one ldap URL so
+        # extraction tests cover both accepted and scheme-rejected disclosure.
+        aia = x509.AuthorityInformationAccess([
+            x509.AccessDescription(
+                AuthorityInformationAccessOID.OCSP,
+                x509.UniformResourceIdentifier("http://ocsp.example.com/")),
+        ])
+        crldp = x509.CRLDistributionPoints([
+            x509.DistributionPoint(
+                full_name=[
+                    x509.UniformResourceIdentifier("http://crl.example.com/ca.crl"),
+                    x509.UniformResourceIdentifier("ldap:///cn=revac,dc=example,dc=com"),
+                ],
+                relative_name=None, reasons=None, crl_issuer=None),
+        ])
+        builder = builder.add_extension(aia, critical=False)
+        builder = builder.add_extension(crldp, critical=False)
+    return builder.sign(issuer_key, hashes.SHA256())
 
 
 def build_pdf(objects):
@@ -167,7 +187,7 @@ def main():
     intermediate = make_cert("Signet Revocation Intermediate", root.subject,
                              root_key, int_key, True, 2002)
     signer = make_cert("Signet Revocation Signer", intermediate.subject,
-                       int_key, signer_key, False, 2003)
+                       int_key, signer_key, False, 2003, responder_extensions=True)
     rogue = make_cert("Signet Rogue Responder", cn("Signet Rogue Responder"),
                       rogue_key, rogue_key, False, 2004)
     # Impersonator copies the intermediate subject name verbatim under an

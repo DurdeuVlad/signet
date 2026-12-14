@@ -1869,6 +1869,52 @@ fn pdf_verify_certificate_chain_verdicts_are_distinct() {
 }
 
 #[test]
+fn pdf_verify_discloses_discovered_endpoints_as_untrusted() {
+    use revocation_data::*;
+    let fixture = new_fixture("pdf-verify-endpoints");
+    let file = fixture.join("revac.pdf");
+    fs::write(&file, hex_bytes(REVAC_PDF)).unwrap();
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(REVAC_ROOT_CA)).unwrap();
+    let crl = fixture.join("good.crl");
+    fs::write(&crl, hex_bytes(CRL_GOOD)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["pdf", "verify-integrity", "--json"])
+        .arg(&file)
+        .arg("--trust-anchor")
+        .arg(&root)
+        .arg("--crl")
+        .arg(&crl)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["data"]["network_mode"], "offline");
+    let endpoints = json["data"]["endpoints"].as_array().unwrap();
+    // The signer certificate carries an OCSP AIA URL and a CRLDP with one
+    // http URL plus one ldap URL; all are disclosed untrusted and uncontacted.
+    let ocsp = endpoints.iter().find(|e| e["kind"] == "ocsp").unwrap();
+    assert_eq!(ocsp["url"], "http://ocsp.example.com/");
+    assert_eq!(ocsp["policy"], "valid-endpoint-untrusted");
+    assert_eq!(ocsp["trust"], "untrusted");
+    assert_eq!(ocsp["contacted"], false);
+    let http_crl = endpoints
+        .iter()
+        .find(|e| e["kind"] == "crl" && e["url"].as_str().unwrap().starts_with("http"))
+        .unwrap();
+    assert_eq!(http_crl["url"], "http://crl.example.com/ca.crl");
+    assert_eq!(http_crl["policy"], "valid-endpoint-untrusted");
+    // The ldap URL is disclosed but flagged scheme-rejected, never contacted.
+    let ldap = endpoints
+        .iter()
+        .find(|e| e["url"].as_str().unwrap().starts_with("ldap"))
+        .unwrap();
+    assert_eq!(ldap["policy"], "rejected-unsupported-scheme");
+    assert_eq!(ldap["contacted"], false);
+    // Offline verification is unaffected by discovery: evidence-based verdict.
+    assert_eq!(json["data"]["document_integrity"], "valid");
+}
+
+#[test]
 fn pdf_verify_revocation_evidence_verdicts_are_distinct() {
     use revocation_data::*;
     let fixture = new_fixture("pdf-verify-revocation");
