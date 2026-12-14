@@ -76,6 +76,15 @@ enum Invocation {
         token: Option<String>,
     },
     PlanValidate(Option<String>),
+    CryptoEncryptPreview {
+        input: PathBuf,
+        recipients: Vec<PathBuf>,
+    },
+    CryptoEncryptExecute {
+        input: PathBuf,
+        recipients: Vec<PathBuf>,
+        output: PathBuf,
+    },
     BatchPreview,
     PdfSignPreview {
         path: PathBuf,
@@ -128,6 +137,14 @@ fn main() -> ExitCode {
             } => token_select(fixture, certificate, token, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
+            Invocation::CryptoEncryptPreview { input, recipients } => {
+                crypto_encrypt_preview(input, recipients, json)
+            }
+            Invocation::CryptoEncryptExecute {
+                input,
+                recipients,
+                output,
+            } => crypto_encrypt_execute(input, recipients, output, json),
             Invocation::PdfSignPreview {
                 path,
                 output,
@@ -250,6 +267,9 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let batch_preview_command = batch && subcommand == Some(OsStr::new("preview"));
     let token_list = first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("list"));
     let doctor = first == Some(OsStr::new("doctor"));
+    let crypto = first == Some(OsStr::new("crypto"));
+    let crypto_encrypt_preview = crypto && subcommand == Some(OsStr::new("encrypt-preview"));
+    let crypto_encrypt_execute = crypto && subcommand == Some(OsStr::new("encrypt-execute"));
     let plan_validate = positional.len() >= 2
         && first == Some(OsStr::new("plan"))
         && positional[1].as_os_str() == OsStr::new("validate");
@@ -267,6 +287,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "pdf-sign-preview"
     } else if batch_preview_command {
         "batch-preview"
+    } else if crypto_encrypt_preview {
+        "crypto-encrypt-preview"
+    } else if crypto_encrypt_execute {
+        "crypto-encrypt-execute"
     } else if document_preview_command {
         "document-preview"
     } else if token_list {
@@ -319,6 +343,16 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     }
     if positional.len() == 2 && batch_preview_command {
         return Ok((Invocation::BatchPreview, json));
+    }
+    if crypto_encrypt_preview || crypto_encrypt_execute {
+        let operation = if crypto_encrypt_execute {
+            "crypto-encrypt-execute"
+        } else {
+            "crypto-encrypt-preview"
+        };
+        return parse_crypto_encrypt(&positional[2..], crypto_encrypt_execute)
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid(operation));
     }
     if document_preview_command {
         return parse_document_preview(&positional[2..])
@@ -457,6 +491,44 @@ fn parse_pdf_sign_execute(args: &[OsString]) -> Option<Invocation> {
     })
 }
 
+fn parse_crypto_encrypt(args: &[OsString], execute: bool) -> Option<Invocation> {
+    let input = args.first()?;
+    if input.to_string_lossy().starts_with('-') {
+        return None;
+    }
+    let mut recipients: Vec<PathBuf> = Vec::new();
+    let mut output = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        let value = args.get(index + 1)?;
+        if value.to_string_lossy().starts_with('-') {
+            return None;
+        }
+        if flag == OsStr::new("--recipient") {
+            recipients.push(PathBuf::from(value));
+        } else if execute && flag == OsStr::new("--output") && output.is_none() {
+            output = Some(PathBuf::from(value));
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    if recipients.is_empty() {
+        return None;
+    }
+    let input = PathBuf::from(input);
+    if execute {
+        Some(Invocation::CryptoEncryptExecute {
+            input,
+            recipients,
+            output: output?,
+        })
+    } else {
+        Some(Invocation::CryptoEncryptPreview { input, recipients })
+    }
+}
+
 fn parse_pdf_sign_preview(args: &[OsString]) -> Option<Invocation> {
     let input = args.first()?;
     if input.to_string_lossy().starts_with('-') {
@@ -582,6 +654,108 @@ fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
             ResultEnvelope::success("inspect-path", ResultData::InspectPath, INSPECT_WARNINGS)
         }
         Err(error) => ResultEnvelope::failure("inspect-path", boundary_error(error)),
+    };
+    emit(result, json)
+}
+
+const CRYPTO_WARNINGS: &[&str] = &[
+    "preview-not-a-signature-or-authorization",
+    "cbc-envelope-integrity-not-provided",
+];
+
+fn read_crypto_input(path: &PathBuf) -> Result<Vec<u8>, SemanticError> {
+    let bytes = std::fs::read(path).map_err(|_| {
+        SemanticError::with_code(ErrorKind::IoFailure, "input-read-failed")
+    })?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err(SemanticError::with_code(ErrorKind::InvalidInput, "envelope-input-oversized"));
+    }
+    Ok(bytes)
+}
+
+fn read_recipient_ders(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, SemanticError> {
+    let mut ders = Vec::new();
+    for path in paths {
+        let der = std::fs::read(path).map_err(|_| {
+            SemanticError::with_code(ErrorKind::IoFailure, "recipient-read-failed")
+        })?;
+        ders.push(der);
+    }
+    Ok(ders)
+}
+
+fn crypto_encrypt_preview(input: PathBuf, recipients: Vec<PathBuf>, json: bool) -> ExitCode {
+    let result = match (|| {
+        let content = read_crypto_input(&input)?;
+        let ders = read_recipient_ders(&recipients)?;
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        signet::encrypt_preview::preview_encrypt(&content, &ders, captured).map_err(|error| {
+            SemanticError::with_code(ErrorKind::InvalidInput, error.reason())
+        })
+    })() {
+        Ok(preview) => ResultEnvelope::success(
+            "crypto-encrypt-preview",
+            ResultData::CryptoEncryptPreview(Box::new(preview)),
+            CRYPTO_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("crypto-encrypt-preview", error),
+    };
+    emit(result, json)
+}
+
+fn crypto_encrypt_execute(
+    input: PathBuf,
+    recipients: Vec<PathBuf>,
+    output: PathBuf,
+    json: bool,
+) -> ExitCode {
+    let result = match (|| {
+        let content = read_crypto_input(&input)?;
+        let ders = read_recipient_ders(&recipients)?;
+        // Re-validate recipients at execution time: a certificate the
+        // preview would flag as expired or encryption-incapable refuses
+        // here — execution never encrypts for a problematic recipient.
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let preview = signet::encrypt_preview::preview_encrypt(&content, &ders, captured)
+            .map_err(|error| SemanticError::with_code(ErrorKind::InvalidInput, error.reason()))?;
+        for recipient in &preview.recipients {
+            if !recipient.usage_problems.is_empty()
+                || recipient.validity_at_capture != "valid"
+                || recipient.encryption_usage == "incapable"
+            {
+                return Err(SemanticError::with_code(
+                    ErrorKind::OperationBlocked,
+                    "recipient-problems-block-execution",
+                ));
+            }
+        }
+        if !preview.duplicates_rejected.is_empty() {
+            return Err(SemanticError::with_code(
+                ErrorKind::OperationBlocked,
+                "duplicate-recipients-block-execution",
+            ));
+        }
+        let envelope = signet::cms_envelope::envelop_encrypt(&content, &ders)
+            .map_err(|error| SemanticError::with_code(ErrorKind::OperationalFailure, error.reason()))?;
+        signet::publish::publish_new_file(&output, &envelope.bytes)
+            .map_err(|_| SemanticError::with_code(ErrorKind::OperationBlocked, "destination-exists"))?;
+        Ok((envelope.recipient_count, envelope.bytes.len() as u64))
+    })() {
+        Ok((recipient_count, byte_length)) => ResultEnvelope::success(
+            "crypto-encrypt-execute",
+            ResultData::CryptoEncryptExecute {
+                recipient_count,
+                byte_length,
+            },
+            CRYPTO_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("crypto-encrypt-execute", error),
     };
     emit(result, json)
 }

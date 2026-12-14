@@ -15,6 +15,8 @@ pub const REDACTED_VALUE: &str = "[redacted]";
 const OPERATIONS: &[&str] = &[
     "batch-preview",
     "cli",
+    "crypto-encrypt-execute",
+    "crypto-encrypt-preview",
     "document-preview",
     "doctor-preview",
     "file-hash",
@@ -35,6 +37,7 @@ const OPERATIONS: &[&str] = &[
 ];
 
 const WARNINGS: &[&str] = &[
+    "cbc-envelope-integrity-not-provided",
     "catalog-hints-not-authorization",
     "certificate-metadata-not-trust-evidence",
     "certificate-trust-not-checked",
@@ -73,6 +76,17 @@ const REASONS: &[&str] = &[
     "device-object",
     "device-or-verbatim-namespace",
     "destination-exists",
+    "duplicate-recipients-block-execution",
+    "encrypt-input-unreadable",
+    "envelope-input-oversized",
+    "envelope-malformed",
+    "envelope-no-recipients",
+    "envelope-platform-failure",
+    "envelope-recipient-certificate-malformed",
+    "input-read-failed",
+    "recipient-certificate-malformed",
+    "recipient-problems-block-execution",
+    "recipient-read-failed",
     "duplicate-input-identity",
     "duplicate-item-id",
     "duplicate-name",
