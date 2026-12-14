@@ -1,3 +1,4 @@
+pub mod install_recovery;
 pub mod launcher;
 pub mod staging;
 pub mod auth;
