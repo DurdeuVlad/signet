@@ -77,7 +77,13 @@ pub fn preview_plan(text: &str) -> Result<PdfSignPreview, PdfSignPreviewError> {
 }
 
 fn placement(plan: &CanonicalPlan) -> Result<Option<PlacementPreview>, PdfSignPreviewError> {
-    match plan.parameters.as_slice() {
+    // field_name is optional metadata binding the chosen field; strip it
+    // before the structural geometry match.
+    let parameters = match plan.parameters.as_slice() {
+        [field, rest @ ..] if field.name == "field_name" => rest,
+        rest => rest,
+    };
+    match parameters {
         [mode] if mode.name == "mode" && mode.value == "invisible" => Ok(None),
         [mode, page, count, height, width, rect]
             if mode.name == "mode"
@@ -175,4 +181,224 @@ fn parse_units(text: &str) -> Option<u64> {
     };
     let units = whole.checked_mul(UNIT_SCALE)?.checked_add(fraction_value)?;
     (units <= MAX_USER_SPACE_UNITS * UNIT_SCALE).then_some(units)
+}
+// ---------------------------------------------------------------------------
+// Document-inspecting preview (issue 02.01)
+// ---------------------------------------------------------------------------
+
+use std::path::Path;
+
+use crate::pdf_parse::{PdfParseError, inspect_path};
+use crate::pdf_preview::{DocumentPreviewError, preview_document};
+use crate::plan::is_sha256_hex;
+
+/// Input-independent facts the preview establishes by inspecting the actual
+/// source document, plus the canonical unsigned plan binding them. The
+/// preview performs no token, network or write activity; the only file read
+/// is the explicitly supplied input path (plus the read-only output
+/// collision probe, both inside the local filesystem boundary).
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
+pub struct DocumentSignPreview {
+    pub input_sha256: String,
+    pub input_bytes: u64,
+    pub existing_signatures: u32,
+    pub field_name: String,
+    pub certificate_sha256: String,
+    pub output_identity: String,
+    pub output_collision: &'static str,
+    pub placement: Option<PlacementPreview>,
+    pub plan_canonical_json: String,
+    pub plan_sha256: String,
+    pub validation: &'static str,
+    pub plan_executable: bool,
+    pub preview_not_signed: bool,
+    pub certificate_resolved: bool,
+    pub preview_token_access: bool,
+    pub preview_network_access: bool,
+    pub preview_persistent_write: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignPreviewError {
+    Pdf(&'static str),
+    InvalidCertificate,
+    InvalidPlacement,
+    InvalidPage,
+    GeometryUnsupported,
+    MissingPlacement,
+    UnexpectedPlacement,
+}
+
+impl SignPreviewError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Pdf(reason) => reason,
+            Self::InvalidCertificate => "invalid-certificate-fingerprint",
+            Self::InvalidPlacement => "invalid-signature-placement",
+            Self::InvalidPage => "invalid-preview-page",
+            Self::GeometryUnsupported => "pdf-page-geometry-unsupported",
+            Self::MissingPlacement => "visible-mode-requires-page-and-rect",
+            Self::UnexpectedPlacement => "invisible-mode-rejects-geometry",
+        }
+    }
+}
+
+fn pdf_kind(error: &PdfParseError) -> SignPreviewError {
+    SignPreviewError::Pdf(error.reason())
+}
+
+/// Inspect the actual input document and produce the canonical unsigned
+/// plan. `page`/`rect` must both be present (visible mode) or both absent
+/// (invisible mode); geometry is validated against the real crop box of the
+/// target page, not caller-declared dimensions.
+pub fn preview_signing(
+    input: &Path,
+    output_identity: &str,
+    certificate_sha256: &str,
+    page: Option<u32>,
+    rect: Option<&str>,
+    expires_at_epoch: u32,
+) -> Result<DocumentSignPreview, SignPreviewError> {
+    if !is_sha256_hex(certificate_sha256) {
+        return Err(SignPreviewError::InvalidCertificate);
+    }
+    if page.is_some() != rect.is_some() {
+        return Err(if page.is_some() {
+            SignPreviewError::MissingPlacement
+        } else {
+            SignPreviewError::UnexpectedPlacement
+        });
+    }
+    let inspection = inspect_path(input).map_err(|error| pdf_kind(&error))?;
+    // Fail closed: encrypted, malformed or structurally unsupported input
+    // never produces a plan.
+    let report = inspection.parse.map_err(|error| pdf_kind(&error))?;
+    let names: Vec<String> = report
+        .signature_fields
+        .iter()
+        .filter_map(|field| field.name.clone())
+        .collect();
+    let field_name = default_field_name(&names);
+    let visible = page.is_some();
+    let mut parameters = vec![
+        param("field_name", &field_name),
+        param("mode", if visible { "visible" } else { "invisible" }),
+    ];
+    let placement = if visible {
+        let page = page.unwrap();
+        let rect = rect.unwrap();
+        let preview = preview_document(input, page, Some(rect)).map_err(|error| match error {
+            DocumentPreviewError::Pdf(error) => pdf_kind(&error),
+            DocumentPreviewError::InvalidPage => SignPreviewError::InvalidPage,
+            DocumentPreviewError::GeometryUnsupported => SignPreviewError::GeometryUnsupported,
+            DocumentPreviewError::InvalidPlacement => SignPreviewError::InvalidPlacement,
+        })?;
+        let rect_units = preview.placement_rect_millionths.unwrap();
+        parameters.push(param("page", &page.to_string()));
+        parameters.push(param("page_count", &preview.page_count.to_string()));
+        parameters.push(param(
+            "page_height",
+            &units_text(preview.crop_box_millionths[3] - preview.crop_box_millionths[1]),
+        ));
+        parameters.push(param(
+            "page_width",
+            &units_text(preview.crop_box_millionths[2] - preview.crop_box_millionths[0]),
+        ));
+        parameters.push(param("rect", rect));
+        Some(PlacementPreview {
+            page,
+            declared_page_count: preview.page_count,
+            rect_millionths: rect_units,
+            coordinate_space: COORDINATE_SPACE,
+            unit: UNIT,
+            rotation_transform: ROTATION_TRANSFORM,
+        })
+    } else {
+        None
+    };
+    let output_collision = match crate::local_boundary::open_read_only(Path::new(output_identity)) {
+        Ok(_) => "exists",
+        Err(_) => "absent-or-unreadable",
+    };
+    let plan = CanonicalPlan {
+        certificate_sha256: certificate_sha256.to_string(),
+        expected_side_effects: vec![
+            "audit-record".into(),
+            "read-input".into(),
+            "token-use".into(),
+            "write-output".into(),
+        ],
+        expires_at_epoch,
+        input_identity: input.to_string_lossy().into_owned(),
+        input_sha256: inspection.sha256.clone(),
+        operation: "pdf-sign".into(),
+        output_identity: output_identity.to_string(),
+        parameters,
+        policy_network: "offline".into(),
+        policy_trust: "unverified".into(),
+        schema_version: crate::plan::PLAN_SCHEMA_VERSION.into(),
+    };
+    // Serialize through validation so the emitted text is exactly the
+    // canonical form execute will revalidate.
+    let text = serde_json::to_string(&plan).map_err(|_| SignPreviewError::InvalidPlacement)?;
+    let (canonical, digest) = CanonicalPlan::validate_text(&text, None)
+        .map_err(|_| SignPreviewError::InvalidPlacement)?;
+    Ok(DocumentSignPreview {
+        input_sha256: inspection.sha256,
+        input_bytes: inspection.byte_length,
+        existing_signatures: report
+            .signature_fields
+            .iter()
+            .filter(|field| field.filled)
+            .count() as u32,
+        field_name,
+        certificate_sha256: certificate_sha256.to_string(),
+        output_identity: output_identity.to_string(),
+        output_collision,
+        placement,
+        plan_canonical_json: canonical,
+        plan_sha256: digest,
+        validation: "document-inspected-plan-metadata",
+        plan_executable: false,
+        preview_not_signed: true,
+        certificate_resolved: false,
+        preview_token_access: false,
+        preview_network_access: false,
+        preview_persistent_write: false,
+    })
+}
+
+fn param(name: &str, value: &str) -> crate::plan::Parameter {
+    crate::plan::Parameter {
+        name: name.into(),
+        value: value.into(),
+    }
+}
+
+/// Lowest positive N whose SignetSignature-N field name is unused, per the
+/// spec's default field-naming rule.
+pub fn default_field_name(existing: &[String]) -> String {
+    for index in 1u32.. {
+        let candidate = format!("SignetSignature-{index}");
+        if !existing.iter().any(|name| name == &candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// Render millionths as the canonical decimal unit text the plan parameter
+/// schema accepts (up to 6 fraction digits, trailing zeros trimmed).
+fn units_text(millionths: i64) -> String {
+    let millionths = millionths.max(0) as u64;
+    let whole = millionths / UNIT_SCALE;
+    let fraction = millionths % UNIT_SCALE;
+    if fraction == 0 {
+        return whole.to_string();
+    }
+    let mut digits = format!("{fraction:06}");
+    while digits.ends_with('0') {
+        digits.pop();
+    }
+    format!("{whole}.{digits}")
 }
