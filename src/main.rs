@@ -639,23 +639,15 @@ fn verify_pdf_path(
     online: bool,
     json: bool,
 ) -> ExitCode {
-    let anchors: Vec<Vec<u8>> = anchor_paths
-        .iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .filter_map(|bytes| signet::certchain::decode_anchor(&bytes))
-        .collect();
-    let crls: Vec<Vec<u8>> = crl_paths
-        .iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .filter(|bytes| bytes.first() == Some(&0x30) && bytes.len() > 8)
-        .collect();
-    let ocsps: Vec<Vec<u8>> = ocsp_paths
-        .iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .filter(|bytes| bytes.first() == Some(&0x30) && bytes.len() > 8)
-        .collect();
+    let evidence = signet::envelopes::load_evidence(&anchor_paths, &crl_paths, &ocsp_paths);
     emit(
-        signet::envelopes::pdf_verify_envelope(&path, &anchors, &crls, &ocsps, online),
+        signet::envelopes::pdf_verify_envelope(
+            &path,
+            &evidence.anchors,
+            &evidence.crls,
+            &evidence.ocsps,
+            online,
+        ),
         json,
     )
 }
