@@ -67,25 +67,33 @@ fn inject_overlay(
     let Some(&page_id) = pages.get(&page) else {
         return Err(PreviewImageError::InvalidPage);
     };
-    let (width, height) = page_dimensions(document, page_id)?;
+    let [x0, y0, x1, y1] = page_crop_box(document, page_id)?;
+    let width = x1 - x0;
     let font_id = ensure_banner_font(document);
     // Opaque banner across the top edge in unrotated user space: yellow
     // fill, dark red frame, dark red warning text. Vector-only operators —
     // no transparency state, no font embedding, nothing executable.
-    let top = height - BANNER_HEIGHT;
+    // Absolute coordinates: the banner hugs the crop box's real top edge
+    // regardless of where the origin sits — a nonzero or negative-origin
+    // page must never push the warning off-canvas.
+    let top = y1 - BANNER_HEIGHT;
+    let left = x0;
     // Fit the banner inside the page width: Helvetica-Bold capitals average
     // about 0.68 em, so the font size shrinks on narrow pages within a
     // legibility floor.
     let font_size = (width * 0.88 / (BANNER_TEXT.len() as f64 * 0.68)).clamp(6.0, 12.0);
     let text_width_estimate = BANNER_TEXT.len() as f64 * 0.68 * font_size;
-    let text_x = ((width - text_width_estimate) / 2.0).max(2.0);
+    let text_x = left + ((width - text_width_estimate) / 2.0).max(2.0);
     let text_y = top + (BANNER_HEIGHT - font_size) / 2.0 + 2.0;
     let mut operators = format!(
-        "q\n1 1 0.55 rg\n0 {top:.2} {width:.2} {BANNER_HEIGHT:.2} re f\n\
-         0.55 0 0 RG 2 w\n0 {top:.2} {width:.2} {BANNER_HEIGHT:.2} re S\n\
+        "q\n1 1 0.55 rg\n{left:.2} {top:.2} {width:.2} {BANNER_HEIGHT:.2} re f\n\
+         0.55 0 0 RG 2 w\n{left:.2} {top:.2} {width:.2} {BANNER_HEIGHT:.2} re S\n\
          BT /OVLYF {font_size:.1} Tf 0.55 0 0 rg {text_x:.2} {text_y:.2} Td ({BANNER_TEXT}) Tj ET\n",
     );
     if let Some([x, y, rect_width, rect_height]) = placement_units {
+        // The contract coordinate space is crop-box lower-left — translate
+        // into absolute user space by the crop origin.
+        let (x, y) = (x + x0, y + y0);
         operators.push_str(&format!(
             "0 0.35 1 RG 2.5 w\n{x:.2} {y:.2} {rect_width:.2} {rect_height:.2} re S\n"
         ));
@@ -125,6 +133,18 @@ fn inject_overlay(
         }
         effective.unwrap_or_else(|| dictionary! {})
     };
+    // The font dictionary must also be fully resolved before the mutable
+    // borrow: an indirect `/Font 5 0 R` is routine in real generators, and
+    // treating it as absent would discard every original font.
+    let existing_fonts = match existing_resources.get(b"Font").ok().cloned() {
+        Some(Object::Dictionary(existing)) => existing,
+        Some(Object::Reference(reference)) => document
+            .get_dictionary(reference)
+            .ok()
+            .cloned()
+            .unwrap_or_else(|| dictionary! {}),
+        _ => dictionary! {},
+    };
     let stream = Stream::new(dictionary! {}, operators.into_bytes());
     let stream_id = document.add_object(Object::Stream(stream));
     let page_dictionary = document
@@ -152,10 +172,7 @@ fn inject_overlay(
     // resources: every key the original content streams need keeps
     // resolving exactly as before, and /OVLYF joins them.
     let mut resources = existing_resources;
-    let mut fonts = match resources.get(b"Font").ok().cloned() {
-        Some(Object::Dictionary(existing)) => existing,
-        _ => dictionary! {},
-    };
+    let mut fonts = existing_fonts;
     fonts.set("OVLYF", Object::Reference(font_id));
     resources.set("Font", Object::Dictionary(fonts));
     page_dictionary.set("Resources", Object::Dictionary(resources));
@@ -171,33 +188,35 @@ fn ensure_banner_font(document: &mut Document) -> (u32, u16) {
     }))
 }
 
-/// Media box dimensions of the page in user units — the overlay coordinate
-/// frame. Rotation is intentionally not applied: the banner rotates with
-/// the page content, which keeps it parallel to what it marks.
-fn page_dimensions(
-    document: &Document,
-    page_id: (u32, u16),
-) -> Result<(f64, f64), PreviewImageError> {
-    let page = document
-        .get_dictionary(page_id)
-        .map_err(|_| PreviewImageError::InputUnsupported)?;
-    let media = page
-        .get(b"MediaBox")
-        .or_else(|_| page.get(b"CropBox"))
-        .map_err(|_| PreviewImageError::InputUnsupported)?;
-    let values = match media {
-        Object::Reference(reference) => {
-            let object = document
-                .get_object(*reference)
-                .map_err(|_| PreviewImageError::InputUnsupported)?;
-            object
-                .as_array()
-                .map_err(|_| PreviewImageError::InputUnsupported)?
-                .clone()
+/// The page crop box in absolute user units — the overlay coordinate frame.
+/// Rotation is intentionally not applied: the banner rotates with the page
+/// content, which keeps it parallel to what it marks. MediaBox/CropBox are
+/// inheritable page attributes and resolve through the parent chain exactly
+/// like the metadata path — without this, routine real-world shapes (the
+/// box living on the /Pages root) diverge between metadata and rendering.
+fn page_crop_box(document: &Document, page_id: (u32, u16)) -> Result<[f64; 4], PreviewImageError> {
+    let inherited = |key: &[u8]| -> Option<Object> {
+        let mut current = page_id;
+        for _ in 0..64 {
+            let dictionary = document.get_dictionary(current).ok()?;
+            if let Ok(object) = dictionary.get(key) {
+                return Some(match object.clone() {
+                    Object::Reference(reference) => document.get_object(reference).ok()?.clone(),
+                    other => other,
+                });
+            }
+            let parent = dictionary.get(b"Parent").ok()?.as_reference().ok()?;
+            current = parent;
         }
-        Object::Array(values) => values.clone(),
-        _ => return Err(PreviewImageError::InputUnsupported),
+        None
     };
+    let media = inherited(b"MediaBox")
+        .or_else(|| inherited(b"CropBox"))
+        .ok_or(PreviewImageError::InputUnsupported)?;
+    let values = media
+        .as_array()
+        .map_err(|_| PreviewImageError::InputUnsupported)?
+        .clone();
     if values.len() != 4 {
         return Err(PreviewImageError::InputUnsupported);
     }
@@ -209,10 +228,14 @@ fn page_dimensions(
         }
     };
     let numbers: Vec<f64> = values.iter().filter_map(number).collect();
-    if numbers.len() != 4 {
+    if numbers.len() != 4
+        || !numbers.iter().all(|value| value.is_finite())
+        || numbers[2] - numbers[0] <= 0.0
+        || numbers[3] - numbers[1] <= 0.0
+    {
         return Err(PreviewImageError::InputUnsupported);
     }
-    Ok((numbers[2] - numbers[0], numbers[3] - numbers[1]))
+    Ok([numbers[0], numbers[1], numbers[2], numbers[3]])
 }
 
 /// Outcome of an explicitly requested preview-image publication.
