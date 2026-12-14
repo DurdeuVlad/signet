@@ -88,6 +88,15 @@ enum Invocation {
     CryptoDecryptPreview {
         input: PathBuf,
     },
+    CryptoEncryptApprove {
+        input: PathBuf,
+        recipients: Vec<PathBuf>,
+        output: PathBuf,
+    },
+    CryptoDecryptApprove {
+        input: PathBuf,
+        output: PathBuf,
+    },
     CryptoDecryptExecute {
         input: PathBuf,
         output: PathBuf,
@@ -155,6 +164,14 @@ fn main() -> ExitCode {
                 output,
             } => crypto_encrypt_execute(input, recipients, output, json),
             Invocation::CryptoDecryptPreview { input } => crypto_decrypt_preview(input, json),
+            Invocation::CryptoEncryptApprove {
+                input,
+                recipients,
+                output,
+            } => crypto_encrypt_approve(input, recipients, output, json),
+            Invocation::CryptoDecryptApprove { input, output } => {
+                crypto_decrypt_approve(input, output, json)
+            }
             Invocation::CryptoDecryptExecute {
                 input,
                 output,
@@ -288,6 +305,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let crypto_encrypt_execute = crypto && subcommand == Some(OsStr::new("encrypt-execute"));
     let crypto_decrypt_preview = crypto && subcommand == Some(OsStr::new("decrypt-preview"));
     let crypto_decrypt_execute = crypto && subcommand == Some(OsStr::new("decrypt-execute"));
+    let crypto_encrypt_approve = crypto && subcommand == Some(OsStr::new("encrypt-approve"));
+    let crypto_decrypt_approve = crypto && subcommand == Some(OsStr::new("decrypt-approve"));
     let plan_validate = positional.len() >= 2
         && first == Some(OsStr::new("plan"))
         && positional[1].as_os_str() == OsStr::new("validate");
@@ -313,6 +332,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "crypto-decrypt-preview"
     } else if crypto_decrypt_execute {
         "crypto-decrypt-execute"
+    } else if crypto_encrypt_approve {
+        "crypto-encrypt-approve"
+    } else if crypto_decrypt_approve {
+        "crypto-decrypt-approve"
     } else if document_preview_command {
         "document-preview"
     } else if token_list {
@@ -366,24 +389,69 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     if positional.len() == 2 && batch_preview_command {
         return Ok((Invocation::BatchPreview, json));
     }
-    if crypto_encrypt_preview || crypto_encrypt_execute {
+    if crypto_encrypt_preview || crypto_encrypt_execute || crypto_encrypt_approve {
         let operation = if crypto_encrypt_execute {
             "crypto-encrypt-execute"
+        } else if crypto_encrypt_approve {
+            "crypto-encrypt-approve"
         } else {
             "crypto-encrypt-preview"
         };
-        return parse_crypto_encrypt(&positional[2..], crypto_encrypt_execute)
-            .map(|invocation| (invocation, json))
+        return parse_crypto_encrypt(&positional[2..], crypto_encrypt_execute || crypto_encrypt_approve)
+            .map(|invocation| {
+                if crypto_encrypt_approve {
+                    if let Invocation::CryptoEncryptExecute {
+                        input,
+                        recipients,
+                        output,
+                    } = invocation
+                    {
+                        (Invocation::CryptoEncryptApprove {
+                            input,
+                            recipients,
+                            output,
+                        }, json)
+                    } else {
+                        unreachable!("execute parse produces execute shape")
+                    }
+                } else {
+                    (invocation, json)
+                }
+            })
             .ok_or_else(|| invalid(operation));
     }
-    if crypto_decrypt_preview || crypto_decrypt_execute {
+    if crypto_decrypt_preview || crypto_decrypt_execute || crypto_decrypt_approve {
         let operation = if crypto_decrypt_execute {
             "crypto-decrypt-execute"
+        } else if crypto_decrypt_approve {
+            "crypto-decrypt-approve"
         } else {
             "crypto-decrypt-preview"
         };
-        return parse_crypto_decrypt(&positional[2..], crypto_decrypt_execute)
-            .map(|invocation| (invocation, json))
+        return parse_crypto_decrypt(&positional[2..], crypto_decrypt_execute || crypto_decrypt_approve)
+            .and_then(|invocation| {
+                if crypto_decrypt_approve {
+                    if let Invocation::CryptoDecryptExecute {
+                        input,
+                        output,
+                        store_pfx,
+                        pfx_password,
+                    } = invocation
+                    {
+                        // Approval binds the production pathway only: a
+                        // fixture pathway in the request is invalid input,
+                        // never silently dropped into a different operation.
+                        if store_pfx.is_some() || pfx_password.is_some() {
+                            return None;
+                        }
+                        Some((Invocation::CryptoDecryptApprove { input, output }, json))
+                    } else {
+                        unreachable!("execute parse produces execute shape")
+                    }
+                } else {
+                    Some((invocation, json))
+                }
+            })
             .ok_or_else(|| invalid(operation));
     }
     if document_preview_command {
@@ -762,6 +830,110 @@ fn read_recipient_ders(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, SemanticError>
         ders.push(der);
     }
     Ok(ders)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+/// Validate exactly as execute would, then mint the approval token the
+/// human hands to the agent. Validation failure means no token exists
+/// for invalid operations — approval never blesses a broken operation.
+fn crypto_encrypt_approve(
+    input: PathBuf,
+    recipients: Vec<PathBuf>,
+    output: PathBuf,
+    json: bool,
+) -> ExitCode {
+    let result = match (|| {
+        let content = read_crypto_input(&input)?;
+        let ders = read_recipient_ders(&recipients)?;
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let preview = signet::encrypt_preview::preview_encrypt(&content, &ders, captured)
+            .map_err(|error| SemanticError::with_code(ErrorKind::InvalidInput, error.reason()))?;
+        for recipient in &preview.recipients {
+            if !recipient.usage_problems.is_empty()
+                || recipient.validity_at_capture != "valid"
+                || recipient.encryption_usage == "incapable"
+            {
+                return Err(SemanticError::with_code(
+                    ErrorKind::OperationBlocked,
+                    "recipient-problems-block-execution",
+                ));
+            }
+        }
+        if !preview.duplicates_rejected.is_empty() {
+            return Err(SemanticError::with_code(
+                ErrorKind::OperationBlocked,
+                "duplicate-recipients-block-execution",
+            ));
+        }
+        let mut recipient_digests: Vec<String> = ders.iter().map(|d| sha256_hex(d)).collect();
+        recipient_digests.sort();
+        let digest = signet::approvals::param_digest(
+            "crypto-encrypt-execute",
+            &[
+                sha256_hex(&content),
+                output.to_string_lossy().into_owned(),
+                recipient_digests.join(","),
+            ]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        );
+        let directory = signet::identity::catalog_dir()
+            .map_err(|_| SemanticError::with_code(ErrorKind::OperationalFailure, "approval-registry-unavailable"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let token = signet::approvals::mint(&directory, "crypto-encrypt-execute", &digest, now)
+            .map_err(|_| SemanticError::with_code(ErrorKind::OperationalFailure, "approval-registry-unavailable"))?;
+        Ok((token, now + signet::approvals::APPROVAL_TTL_SECONDS))
+    })() {
+        Ok((token, expires_epoch)) => ResultEnvelope::success(
+            "crypto-encrypt-approve",
+            ResultData::CryptoApprove { token, expires_epoch },
+            &[],
+        ),
+        Err(error) => ResultEnvelope::failure("crypto-encrypt-approve", error),
+    };
+    emit(result, json)
+}
+
+fn crypto_decrypt_approve(input: PathBuf, output: PathBuf, json: bool) -> ExitCode {
+    let result = match (|| {
+        let bytes = read_crypto_input(&input)?;
+        // The envelope must parse as enveloped data — approval never
+        // blesses a malformed operation.
+        signet::encrypt_preview::preview_envelope(&bytes)
+            .map_err(|error| SemanticError::with_code(ErrorKind::InvalidInput, error.reason()))?;
+        let digest = signet::approvals::param_digest(
+            "crypto-decrypt-execute",
+            &[&sha256_hex(&bytes), &output.to_string_lossy()],
+        );
+        let directory = signet::identity::catalog_dir()
+            .map_err(|_| SemanticError::with_code(ErrorKind::OperationalFailure, "approval-registry-unavailable"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let token = signet::approvals::mint(&directory, "crypto-decrypt-execute", &digest, now)
+            .map_err(|_| SemanticError::with_code(ErrorKind::OperationalFailure, "approval-registry-unavailable"))?;
+        Ok((token, now + signet::approvals::APPROVAL_TTL_SECONDS))
+    })() {
+        Ok((token, expires_epoch)) => ResultEnvelope::success(
+            "crypto-decrypt-approve",
+            ResultData::CryptoApprove { token, expires_epoch },
+            &[],
+        ),
+        Err(error) => ResultEnvelope::failure("crypto-decrypt-approve", error),
+    };
+    emit(result, json)
 }
 
 fn crypto_decrypt_preview(input: PathBuf, json: bool) -> ExitCode {

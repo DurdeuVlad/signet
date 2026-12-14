@@ -159,6 +159,10 @@ pub enum ResultData {
     CryptoDecryptExecute {
         byte_length: u64,
     },
+    CryptoApprove {
+        token: String,
+        expires_epoch: i64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -407,6 +411,11 @@ plaintext_obtained={}",
                 write!(output, "
 byte_length={byte_length}").expect("writing to a string")
             }
+            ResultData::CryptoApprove { token, expires_epoch } => {
+                write!(output, "
+token={token}
+expires_epoch={expires_epoch}").expect("writing to a string")
+            }
             ResultData::TokenSelect(report) => write!(
                 output,
                 "\nselection={}",
@@ -539,6 +548,9 @@ byte_length={byte_length}").expect("writing to a string")
             }
             ResultData::CryptoDecryptExecute { byte_length } => {
                 format!("{{\"byte_length\":{byte_length}}}")
+            }
+            ResultData::CryptoApprove { token, expires_epoch } => {
+                format!("{{\"token\":{},\"expires_epoch\":{expires_epoch}}}", json_string(token))
             }
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")

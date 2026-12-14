@@ -15,8 +15,10 @@ pub const REDACTED_VALUE: &str = "[redacted]";
 const OPERATIONS: &[&str] = &[
     "batch-preview",
     "cli",
+    "crypto-decrypt-approve",
     "crypto-decrypt-execute",
     "crypto-decrypt-preview",
+    "crypto-encrypt-approve",
     "crypto-encrypt-execute",
     "crypto-encrypt-preview",
     "document-preview",
@@ -86,6 +88,7 @@ const REASONS: &[&str] = &[
     "envelope-platform-failure",
     "envelope-recipient-certificate-malformed",
     "input-read-failed",
+    "approval-registry-unavailable",
     "decrypt-envelope-malformed",
     "decrypt-no-matching-key",
     "decrypt-platform-failure",
