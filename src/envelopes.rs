@@ -1,4 +1,4 @@
-//! Shared envelope construction for pdf inspect and verify operations.
+//! Shared envelope construction for pdf inspect, verify and sign operations.
 //!
 //! The CLI and the MCP adapter must produce identical semantic results for
 //! identical inputs, so both compose envelopes through these builders rather
@@ -188,4 +188,90 @@ pub fn pdf_verify_envelope(
             }
         }
     }
+}
+
+pub const PDF_SIGN_PREVIEW_WARNINGS: &[&str] = &[
+    "preview-not-a-signature-or-authorization",
+    "source-certificate-and-token-not-accessed",
+    "declared-page-geometry-not-pdf-verified",
+    "rotation-cropbox-and-userunit-not-evaluated",
+];
+
+/// Build the exact pdf-sign preview envelope the CLI emits: same service,
+/// same warnings, same error mapping.
+pub fn pdf_sign_preview_envelope(
+    path: &Path,
+    output: &str,
+    certificate: &str,
+    page: Option<u32>,
+    rect: Option<&str>,
+    expires_at_epoch: u32,
+) -> ResultEnvelope {
+    use crate::pdf_sign::preview_signing;
+    match preview_signing(path, output, certificate, page, rect, expires_at_epoch) {
+        Ok(preview) => ResultEnvelope::success(
+            "pdf-sign-preview",
+            ResultData::DocumentSignPreview(Box::new(preview)),
+            PDF_SIGN_PREVIEW_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("pdf-sign-preview", sign_preview_error(error)),
+    }
+}
+
+fn sign_preview_error(error: crate::pdf_sign::SignPreviewError) -> SemanticError {
+    use crate::pdf_sign::SignPreviewError::*;
+    if let Pdf(error) = error {
+        return pdf_error(error);
+    }
+    let (kind, message) = match error {
+        InvalidCertificate => (
+            ErrorKind::InvalidInput,
+            "Certificate fingerprint is invalid.",
+        ),
+        InvalidPlacement | InvalidPage | GeometryUnsupported | MissingPlacement
+        | UnexpectedPlacement => (
+            ErrorKind::InvalidInput,
+            "Signature placement is invalid or unsupported.",
+        ),
+        _ => (ErrorKind::OperationBlocked, "PDF signing preview failed."),
+    };
+    SemanticError::new(kind, error.reason(), message)
+}
+
+/// Build the exact pdf-sign execute envelope the CLI emits: full
+/// validation, then the honest signing-unsupported terminal state until
+/// a backend exists. Never a fabricated signature.
+pub fn pdf_sign_execute_envelope(
+    plan_text: &str,
+    authorization: Option<&str>,
+    fixture: Option<&Path>,
+    now_epoch: u32,
+) -> ResultEnvelope {
+    use crate::sign_execute::validate_execution;
+    match validate_execution(plan_text, authorization, fixture, now_epoch) {
+        Ok(_report) => ResultEnvelope::failure(
+            "pdf-sign-execute",
+            SemanticError::new(
+                ErrorKind::OperationalFailure,
+                crate::sign_execute::ExecuteError::SigningUnsupported.reason(),
+                "Live signing is unsupported in this environment.",
+            ),
+        ),
+        Err(error) => ResultEnvelope::failure("pdf-sign-execute", execute_error(error)),
+    }
+}
+
+fn execute_error(error: crate::sign_execute::ExecuteError) -> SemanticError {
+    use crate::sign_execute::ExecuteError::*;
+    if let Pdf(inner) = error {
+        return pdf_error(inner);
+    }
+    let kind = match error {
+        Plan(_) | UnsupportedOperation => ErrorKind::InvalidInput,
+        MissingAuthorization | AuthorizationMismatch | CertificateUnresolved => {
+            ErrorKind::MissingToken
+        }
+        _ => ErrorKind::OperationBlocked,
+    };
+    SemanticError::new(kind, error.reason(), "PDF signing execution failed.")
 }

@@ -42,12 +42,6 @@ const BATCH_PREVIEW_WARNINGS: &[&str] = &[
     "digest-not-authorization",
     "physical-locality-and-os-network-unverified",
 ];
-const PDF_SIGN_PREVIEW_WARNINGS: &[&str] = &[
-    "preview-not-a-signature-or-authorization",
-    "source-certificate-and-token-not-accessed",
-    "declared-page-geometry-not-pdf-verified",
-    "rotation-cropbox-and-userunit-not-evaluated",
-];
 const DOCTOR_WARNINGS: &[&str] = &[
     "checks-proposed-not-run",
     "network-destinations-require-separate-authorization",
@@ -834,22 +828,17 @@ fn pdf_sign_preview(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as u32 + 900)
         .unwrap_or(0);
-    let result = match signet::pdf_sign::preview_signing(
-        &path,
-        &output,
-        &certificate,
-        page,
-        rect.as_deref(),
-        expires,
-    ) {
-        Ok(preview) => ResultEnvelope::success(
-            "pdf-sign-preview",
-            ResultData::DocumentSignPreview(Box::new(preview)),
-            PDF_SIGN_PREVIEW_WARNINGS,
+    emit(
+        signet::envelopes::pdf_sign_preview_envelope(
+            &path,
+            &output,
+            &certificate,
+            page,
+            rect.as_deref(),
+            expires,
         ),
-        Err(error) => ResultEnvelope::failure("pdf-sign-preview", sign_preview_error(error)),
-    };
-    emit(result, json)
+        json,
+    )
 }
 
 fn token_select(
@@ -890,32 +879,28 @@ fn pdf_sign_execute(
     fixture: Option<PathBuf>,
     json: bool,
 ) -> ExitCode {
-    use signet::sign_execute::{ExecuteError, validate_execution};
-    let result = match signet::sign_execute::read_plan_file(&plan) {
-        Err(error) => ResultEnvelope::failure("pdf-sign-execute", plan_file_error(error)),
-        Ok(text) => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_secs() as u32)
-                .unwrap_or(0);
-            match validate_execution(&text, authorize.as_deref(), fixture.as_deref(), now) {
-                Ok(_report) => {
-                    // Validation passed but no signing backend exists: the
-                    // operation is blocked honestly, never a fabricated signature.
-                    ResultEnvelope::failure(
-                        "pdf-sign-execute",
-                        SemanticError::new(
-                            ErrorKind::OperationalFailure,
-                            ExecuteError::SigningUnsupported.reason(),
-                            "Live signing is unsupported in this environment.",
-                        ),
-                    )
-                }
-                Err(error) => ResultEnvelope::failure("pdf-sign-execute", execute_error(error)),
-            }
+    let text = match signet::sign_execute::read_plan_file(&plan) {
+        Err(error) => {
+            return emit(
+                ResultEnvelope::failure("pdf-sign-execute", plan_file_error(error)),
+                json,
+            );
         }
+        Ok(text) => text,
     };
-    emit(result, json)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as u32)
+        .unwrap_or(0);
+    emit(
+        signet::envelopes::pdf_sign_execute_envelope(
+            &text,
+            authorize.as_deref(),
+            fixture.as_deref(),
+            now,
+        ),
+        json,
+    )
 }
 
 fn plan_file_error(error: signet::sign_execute::PlanFileError) -> SemanticError {
@@ -927,40 +912,6 @@ fn plan_file_error(error: signet::sign_execute::PlanFileError) -> SemanticError 
     }
 }
 
-fn execute_error(error: signet::sign_execute::ExecuteError) -> SemanticError {
-    use signet::sign_execute::ExecuteError::*;
-    if let Pdf(inner) = error {
-        return pdf_error(inner);
-    }
-    let kind = match error {
-        Plan(_) | UnsupportedOperation => ErrorKind::InvalidInput,
-        MissingAuthorization | AuthorizationMismatch | CertificateUnresolved => {
-            ErrorKind::MissingToken
-        }
-        _ => ErrorKind::OperationBlocked,
-    };
-    SemanticError::new(kind, error.reason(), "PDF signing execution failed.")
-}
-
-fn sign_preview_error(error: signet::pdf_sign::SignPreviewError) -> SemanticError {
-    use signet::pdf_sign::SignPreviewError::*;
-    if let Pdf(error) = error {
-        return pdf_error(error);
-    }
-    let (kind, message) = match error {
-        InvalidCertificate => (
-            ErrorKind::InvalidInput,
-            "Certificate fingerprint is invalid.",
-        ),
-        InvalidPlacement | InvalidPage | GeometryUnsupported | MissingPlacement
-        | UnexpectedPlacement => (
-            ErrorKind::InvalidInput,
-            "Signature placement is invalid or unsupported.",
-        ),
-        Pdf(_) => unreachable!(),
-    };
-    SemanticError::new(kind, error.reason(), message)
-}
 fn read_plan_stdin() -> Result<String, SemanticError> {
     let mut bytes = Vec::new();
     std::io::stdin()

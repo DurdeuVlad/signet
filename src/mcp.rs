@@ -9,7 +9,7 @@ const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
 const TOOL_NAME: &str = "signet_describe_contracts";
 const SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
-const SUMMARY: &str = "Signet MCP 2026-07-28 exposes static discovery plus two invocable verification tools. pdf_verify_inspect and pdf_verify_run accept an absolute local PDF path and return the same envelope as the CLI: unauthenticated metadata inspection or offline-first signature verification (chain, CRL/OCSP evidence) with optional online CRL retrieval only when explicitly requested. Inputs pass the local filesystem boundary; SIGNET_MCP_ALLOWED_ROOTS may confine scope. CLI-only operations remain inspect-path, file-hash, pdf-parse-check, document-preview, pdf-sign-preview, batch-preview, token-list, identity-list, identity-setup, doctor-preview, and plan-validate; token-list is fixture-backed test discovery, not live token access. Signing, visual signature rendering, plan execution, live token, credential operations, and document-content disclosure are not implemented. Annotations are not authorization.";
+const SUMMARY: &str = "Signet MCP 2026-07-28 exposes static discovery plus two invocable verification tools. pdf_verify_inspect and pdf_verify_run accept an absolute local PDF path and return the same envelope as the CLI: unauthenticated metadata inspection or offline-first signature verification (chain, CRL/OCSP evidence) with optional online CRL retrieval only when explicitly requested. Inputs pass the local filesystem boundary; SIGNET_MCP_ALLOWED_ROOTS may confine scope. CLI-only operations remain inspect-path, file-hash, pdf-parse-check, document-preview, pdf-sign-preview, batch-preview, token-list, identity-list, identity-setup, doctor-preview, and plan-validate; token-list is fixture-backed test discovery, not live token access. pdf_sign_preview and pdf_sign_execute delegate to the exact CLI services: preview is offline inspection with a canonical plan, execute revalidates plan, authorization digest, expiry, input, certificate and output before reporting the honest backend state. Visual signature rendering, live token signing, credential operations and document-content disclosure are not implemented. Annotations are not authorization.";
 // (uri, name, title, embedded text); resources are compile-time static data.
 const RESOURCES: &[(&str, &str, &str, &str)] = &[
     (
@@ -233,7 +233,7 @@ fn discover_result() -> Value {
     json!({
         "supportedVersions": [MCP_PROTOCOL_VERSION],
         "capabilities": {"tools": {}, "resources": {}},
-        "instructions": "Signet exposes discovery metadata, skill resources and the pdf_verify_inspect/pdf_verify_run verification tools whose results match the CLI envelope. Other CLI operations are not invocable through MCP, and annotations are not authorization."
+        "instructions": "Signet exposes discovery metadata, skill resources and the pdf_verify_inspect/pdf_verify_run/pdf_sign_preview/pdf_sign_execute tools whose results match the CLI envelope exactly. Other CLI operations are not invocable through MCP, and annotations are not authorization."
     })
 }
 
@@ -277,6 +277,40 @@ fn tool_definitions() -> Value {
                 }
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
+        },
+        {
+            "name": "pdf_sign_preview",
+            "title": "Preview invisible PDF signing offline",
+            "description": "Inspect the exact input document and return the same envelope as the CLI pdf-sign preview: input hash, existing signatures, allocated field name, output identity, collision state and the canonical unsigned plan with digest. No token, network, secret or write access; the plan digest is not authorization. Arguments: path (absolute local PDF), output (absolute destination path), certificate (SHA-256 fingerprint hex). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "output", "certificate"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "output": {"type": "string", "maxLength": 1024},
+                    "certificate": {"type": "string", "maxLength": 128}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "pdf_sign_execute",
+            "title": "Execute an authorized PDF signing plan",
+            "description": "Revalidate the exact canonical plan, its expiry, the caller-supplied authorization digest, input bytes, certificate binding and output collision — every rejection happens before any signing access — then return the same envelope as the CLI execute. The plan digest echo binds user intent to exact plan bytes; it is not host-enforced approval, and the server cannot verify one. Arguments: plan (object, the canonical plan), authorization (string, the plan digest), optional fixture (absolute local fixture path). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["plan", "authorization"],
+                "properties": {
+                    "plan": {"type": "object"},
+                    "authorization": {"type": "string", "maxLength": 128},
+                    "fixture": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
         }
     ])
 }
@@ -329,6 +363,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
+    }
+    if matches!(name, "pdf_sign_preview" | "pdf_sign_execute") {
+        return call_sign_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -409,6 +446,116 @@ fn call_verify_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Valu
     };
     // The envelope JSON is the exact CLI semantic result; operational
     // outcomes including invalid/indeterminate are results, not tool errors.
+    success_response(
+        id,
+        json!({
+            "content": [{"type": "text", "text": envelope.render_json()}],
+            "isError": false,
+        }),
+        false,
+    )
+}
+
+/// Execute pdf_sign_preview/pdf_sign_execute through the exact envelope
+/// builders the CLI uses. Argument shapes are strict; plan objects are
+/// re-canonicalized through validation rather than trusted as text.
+fn call_sign_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if name == "pdf_sign_preview" {
+        let mut path = None;
+        let mut output = None;
+        let mut certificate = None;
+        for (key, value) in arguments {
+            if !matches!(key.as_str(), "path" | "output" | "certificate") {
+                return invalid_params(id, "unexpected-argument");
+            }
+            let Some(text) = value.as_str().filter(|t| !t.is_empty() && t.len() <= 1024) else {
+                return invalid_params(id, "invalid-string-argument");
+            };
+            match key.as_str() {
+                "path" => path = Some(text.to_string()),
+                "output" => output = Some(text.to_string()),
+                _ if text.len() <= 128 => certificate = Some(text.to_string()),
+                _ => return invalid_params(id, "invalid-certificate"),
+            }
+        }
+        let (Some(path), Some(output), Some(certificate)) = (path, output, certificate) else {
+            return invalid_params(id, "missing-required-argument");
+        };
+        if !scope_permits(std::path::Path::new(&path)) {
+            return invalid_params(id, "path-out-of-scope");
+        }
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as u32 + 900)
+            .unwrap_or(0);
+        let envelope = crate::envelopes::pdf_sign_preview_envelope(
+            std::path::Path::new(&path),
+            &output,
+            &certificate,
+            None,
+            None,
+            expires,
+        );
+        return success_response(
+            id,
+            json!({
+                "content": [{"type": "text", "text": envelope.render_json()}],
+                "isError": false,
+            }),
+            false,
+        );
+    }
+    // pdf_sign_execute: plan is an object — re-serialize then revalidate
+    // through the canonical path, never trusting client text shape.
+    let mut plan_value = None;
+    let mut authorization = None;
+    let mut fixture = None;
+    for (key, value) in arguments {
+        match key.as_str() {
+            "plan" if value.is_object() => plan_value = Some(value.clone()),
+            "plan" => return invalid_params(id, "invalid-plan-object"),
+            "authorization" => {
+                let Some(text) = value.as_str().filter(|t| !t.is_empty() && t.len() <= 128) else {
+                    return invalid_params(id, "invalid-authorization");
+                };
+                authorization = Some(text.to_string());
+            }
+            "fixture" => {
+                let Some(text) = value.as_str().filter(|t| !t.is_empty() && t.len() <= 1024) else {
+                    return invalid_params(id, "invalid-fixture-path");
+                };
+                fixture = Some(text.to_string());
+            }
+            _ => return invalid_params(id, "unexpected-argument"),
+        }
+    }
+    let (Some(plan_value), Some(authorization)) = (plan_value, authorization) else {
+        return invalid_params(id, "missing-required-argument");
+    };
+    let Ok(plan_text) = serde_json::to_string(&plan_value) else {
+        return invalid_params(id, "invalid-plan-object");
+    };
+    if plan_text.len() > crate::plan::MAX_PLAN_BYTES {
+        return invalid_params(id, "plan-too-large");
+    }
+    if let Some(fixture) = &fixture {
+        if !scope_permits(std::path::Path::new(fixture)) {
+            return invalid_params(id, "path-out-of-scope");
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as u32)
+        .unwrap_or(0);
+    let envelope = crate::envelopes::pdf_sign_execute_envelope(
+        &plan_text,
+        Some(&authorization),
+        fixture.as_deref().map(std::path::Path::new),
+        now,
+    );
     success_response(
         id,
         json!({
