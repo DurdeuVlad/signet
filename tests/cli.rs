@@ -1869,6 +1869,106 @@ fn pdf_verify_certificate_chain_verdicts_are_distinct() {
 }
 
 #[test]
+fn pdf_verify_online_retrieval_fetches_crl_evidence_end_to_end() {
+    use revocation_data::*;
+    use std::sync::{Arc, Mutex};
+    let fixture = new_fixture("pdf-verify-online");
+    let file = fixture.join("revac.pdf");
+    fs::write(&file, hex_bytes(REVAC_PDF)).unwrap();
+    let root = fixture.join("root.der");
+    fs::write(&root, hex_bytes(REVAC_ROOT_CA)).unwrap();
+    let crl_bytes = hex_bytes(CRL_GOOD);
+    // Harness-backed fetcher serving the valid CRL for any requested URL,
+    // recording exactly which URLs were requested.
+    let requested: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = requested.clone();
+    let serve = move |url: &str| -> Result<Vec<u8>, &'static str> {
+        log.lock().unwrap().push(url.to_string());
+        Ok(crl_bytes.clone())
+    };
+    let report = signet::pdf_verify::verify_path_with_fetcher(
+        &file,
+        &[hex_bytes(REVAC_ROOT_CA)],
+        &[],
+        &[],
+        Some(&serve),
+    )
+    .unwrap();
+    // Evidence retrieved from the disclosed CRL endpoint joins validation:
+    // the document reaches full-valid without any locally supplied CRL.
+    assert_eq!(report.document_integrity, "valid");
+    assert!(report.online);
+    let requests = requested.lock().unwrap();
+    assert_eq!(
+        requests.as_slice(),
+        ["http://crl.example.com/ca.crl".to_string()].as_slice(),
+        "{requests:?}"
+    );
+    let crl_endpoint = report
+        .endpoints
+        .iter()
+        .find(|e| e.url == "http://crl.example.com/ca.crl")
+        .unwrap();
+    assert_eq!(crl_endpoint.retrieval, Some("fetched"));
+    // The https-less ldap endpoint is never attempted; OCSP endpoints are
+    // disclosure-only in this slice.
+    let ldap = report
+        .endpoints
+        .iter()
+        .find(|e| e.url.starts_with("ldap"))
+        .unwrap();
+    assert_eq!(ldap.retrieval, Some("skipped-url-rejected"));
+    let ocsp = report.endpoints.iter().find(|e| e.kind == "ocsp").unwrap();
+    assert_eq!(ocsp.retrieval, Some("skipped-ocsp-unsupported"));
+}
+
+#[test]
+fn pdf_verify_offline_mode_makes_zero_network_requests() {
+    use revocation_data::*;
+    use std::sync::{Arc, Mutex};
+    let fixture = new_fixture("pdf-verify-offline-zero");
+    let file = fixture.join("revac.pdf");
+    fs::write(&file, hex_bytes(REVAC_PDF)).unwrap();
+    // Differential evidence over the injectable provider seam: the same
+    // input, same anchors, no local CRL evidence. Offline mode must not
+    // produce the valid verdict the online run reaches, because it cannot
+    // fetch — and endpoint disclosures must carry no retrieval outcome.
+    let offline =
+        signet::pdf_verify::verify_path(&file, &[hex_bytes(REVAC_ROOT_CA)], &[], &[]).unwrap();
+    assert_eq!(offline.document_integrity, "indeterminate");
+    assert!(!offline.online);
+    assert!(offline.endpoints.iter().all(|e| e.retrieval.is_none()));
+    assert_eq!(offline.signatures[0].revocation, "unknown");
+    // The recording provider proves the injection seam itself is live: when
+    // present, it IS consulted; therefore its absence offline is meaningful.
+    let requested: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = requested.clone();
+    let recorder = move |url: &str| -> Result<Vec<u8>, &'static str> {
+        log.lock().unwrap().push(url.to_string());
+        Err("harness-no-evidence")
+    };
+    let online = signet::pdf_verify::verify_path_with_fetcher(
+        &file,
+        &[hex_bytes(REVAC_ROOT_CA)],
+        &[],
+        &[],
+        Some(&recorder),
+    )
+    .unwrap();
+    assert!(
+        !requested.lock().unwrap().is_empty(),
+        "online mode must consult the provider"
+    );
+    assert_eq!(online.document_integrity, "indeterminate");
+    let crl_endpoint = online
+        .endpoints
+        .iter()
+        .find(|e| e.url == "http://crl.example.com/ca.crl")
+        .unwrap();
+    assert_eq!(crl_endpoint.retrieval, Some("harness-no-evidence"));
+}
+
+#[test]
 fn pdf_verify_discloses_discovered_endpoints_as_untrusted() {
     use revocation_data::*;
     let fixture = new_fixture("pdf-verify-endpoints");

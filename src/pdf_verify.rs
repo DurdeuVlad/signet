@@ -21,6 +21,7 @@ pub struct PdfVerifyReport {
     pub sha256: String,
     pub byte_length: u64,
     pub document_integrity: &'static str,
+    pub online: bool,
     pub signatures: Vec<SignatureVerifyReport>,
     pub endpoints: Vec<DiscoveredEndpoint>,
 }
@@ -32,6 +33,9 @@ pub struct DiscoveredEndpoint {
     pub kind: &'static str,
     pub url: String,
     pub policy: &'static str,
+    /// Retrieval outcome when online mode attempted evidence fetch:
+    /// `fetched`, `skipped-*` or a stable error reason. None when offline.
+    pub retrieval: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,9 +55,81 @@ pub fn verify_path(
     crls: &[Vec<u8>],
     ocsps: &[Vec<u8>],
 ) -> Result<PdfVerifyReport, PdfParseError> {
+    verify_path_with_fetcher(path, anchors, crls, ocsps, None)
+}
+
+/// Injected evidence retriever: maps a validated endpoint URL to fetched
+/// bytes or a stable rejection reason. The only network capability in
+/// verification; offline mode passes None.
+pub type EvidenceFetcher<'a> = dyn Fn(&str) -> Result<Vec<u8>, &'static str> + 'a;
+
+/// Verify with optional online evidence retrieval. The fetcher is the only
+/// network capability: offline mode passes None and performs zero network
+/// activity; production online mode injects the policy-enforcing HTTP client;
+/// tests inject recording or harness-backed closures. Retrieved CRL bytes
+/// join caller-supplied evidence under the same cryptographic validation.
+pub fn verify_path_with_fetcher(
+    path: &Path,
+    anchors: &[Vec<u8>],
+    crls: &[Vec<u8>],
+    ocsps: &[Vec<u8>],
+    fetcher: Option<&EvidenceFetcher<'_>>,
+) -> Result<PdfVerifyReport, PdfParseError> {
     let bytes = read_path(path)?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let (parsed, _) = parse_bytes(&bytes)?;
+    // Online pass: harvest CRL endpoints from certificate extensions and
+    // retrieve evidence before evaluation. HTTPS endpoints are disclosed as
+    // skipped; parse-rejected endpoints are never attempted.
+    let mut outcomes: Vec<(String, &'static str)> = Vec::new();
+    let mut fetched: Vec<Vec<u8>> = Vec::new();
+    if let Some(fetch) = fetcher {
+        let mut seen_urls = std::collections::HashSet::new();
+        for field in parsed.signature_fields.iter().filter(|field| field.filled) {
+            let Some(byte_range) = field.byte_range.as_deref() else {
+                continue;
+            };
+            let Some(ranges) = Ranges::new(bytes.len(), byte_range) else {
+                continue;
+            };
+            let Some(cms) = cms_extract(&bytes, &ranges, field) else {
+                continue;
+            };
+            let Some((signer, embedded)) = crate::certchain::signer_and_certificates(&cms) else {
+                continue;
+            };
+            for certificate in std::iter::once(&signer).chain(embedded.iter()) {
+                for discovered in crate::revurls::extract_responder_urls(certificate) {
+                    if !seen_urls.insert((discovered.kind, discovered.url.clone())) {
+                        continue;
+                    }
+                    if discovered.kind != "crl" {
+                        // OCSP network retrieval needs request construction
+                        // (RFC 6960); disclosed but not attempted this slice.
+                        outcomes.push((discovered.url, "skipped-ocsp-unsupported"));
+                        continue;
+                    }
+                    let outcome = if discovered.endpoint.is_none() {
+                        "skipped-url-rejected"
+                    } else if discovered.endpoint.as_ref().is_some_and(|e| e.tls) {
+                        "skipped-https-unsupported"
+                    } else {
+                        match fetch(&discovered.url) {
+                            Ok(bytes) => {
+                                fetched.push(bytes);
+                                "fetched"
+                            }
+                            Err(reason) => reason,
+                        }
+                    };
+                    outcomes.push((discovered.url, outcome));
+                }
+            }
+        }
+    }
+    let mut all_crls = crls.to_vec();
+    all_crls.extend(fetched);
+    let crls = all_crls.as_slice();
     let mut endpoints = Vec::new();
     let signatures = if parsed.signature_state == "indeterminate" {
         Vec::new()
@@ -67,11 +143,18 @@ pub fn verify_path(
     };
     let mut seen = std::collections::HashSet::new();
     endpoints.retain(|endpoint| seen.insert((endpoint.kind, endpoint.url.clone())));
+    for endpoint in &mut endpoints {
+        endpoint.retrieval = outcomes
+            .iter()
+            .find(|(url, _)| *url == endpoint.url)
+            .map(|(_, outcome)| *outcome);
+    }
     endpoints.truncate(64);
     Ok(PdfVerifyReport {
         sha256,
         byte_length: bytes.len() as u64,
         document_integrity: aggregate(&parsed, &signatures),
+        online: fetcher.is_some(),
         signatures,
         endpoints,
     })
@@ -162,6 +245,7 @@ fn verify_signature(
                         kind: discovered.kind,
                         url: discovered.url,
                         policy,
+                        retrieval: None,
                     });
                 }
             }
