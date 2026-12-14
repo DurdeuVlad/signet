@@ -3,6 +3,8 @@ use std::fmt::Write;
 use crate::{
     batch_preview::BatchPreview,
     diagnostics::{DoctorPreview, DoctorRun},
+    form_inspect::FormInspection,
+    form_preview::FormPreview,
     identity::IdentityEntry,
     output_safety::{
         MAX_DISPLAY_CHARS, MAX_WARNINGS, digest_or_redacted, display_or_redacted,
@@ -135,6 +137,8 @@ pub enum ResultData {
     },
     DoctorPreview(Box<DoctorPreview>),
     DoctorRun(Box<DoctorRun>),
+    FormInspection(Box<FormInspection>, String),
+    FormPreview(Box<FormPreview>),
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
     TokenSelect(Box<SelectionReport>),
@@ -370,6 +374,72 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(report).expect("selection serialization")
             )
             .expect("writing to a string"),
+            ResultData::FormPreview(preview) => {
+                write!(
+                    output,
+                    "
+input_sha256={}
+identity_ref={}
+identity_existence={}
+all_eligible={}
+fit={}
+output_policy={}
+vault_unlocked={}
+values_resolved={}
+persistent_write={}
+side_effects={}",
+                    machine_or_redacted(&preview.input_sha256),
+                    display_or_redacted(&preview.identity_ref, 80),
+                    machine_or_redacted(preview.identity_existence),
+                    preview.all_eligible,
+                    machine_or_redacted(preview.fit),
+                    machine_or_redacted(preview.output_policy),
+                    preview.vault_unlocked,
+                    preview.values_resolved,
+                    preview.persistent_write,
+                    machine_or_redacted(preview.side_effects),
+                )
+                .expect("writing to a string");
+                for (index, entry) in preview.mappings.iter().take(128).enumerate() {
+                    let number = index + 1;
+                    write!(
+                        output,
+                        "
+mapping.{number}.target={}
+mapping.{number}.value_ref={}
+mapping.{number}.eligibility={}",
+                        display_or_redacted(&entry.target, 140),
+                        machine_or_redacted(&entry.value_ref),
+                        machine_or_redacted(entry.eligibility),
+                    )
+                    .expect("writing to a string");
+                }
+            }
+            ResultData::FormInspection(inspection, sha256) => {
+                write!(
+                    output,
+                    "\ninput_sha256={}\nhas_acroform={}\nneed_appearances={}\nxfa_present={}\nvalues_read={}",
+                    machine_or_redacted(sha256),
+                    inspection.has_acroform,
+                    inspection.need_appearances,
+                    inspection.xfa_present,
+                    inspection.values_read
+                )
+                .expect("writing to a string");
+                for (index, field) in inspection.fields.iter().take(256).enumerate() {
+                    let number = index + 1;
+                    write!(
+                        output,
+                        "\nfield.{number}.name={}\nfield.{number}.type={}\nfield.{number}.has_value={}\nfield.{number}.read_only={}\nfield.{number}.required={}",
+                        display_or_redacted(&field.name, 80),
+                        machine_or_redacted(&field.field_type),
+                        field.has_value,
+                        field.read_only,
+                        field.required,
+                    )
+                    .expect("writing to a string");
+                }
+            }
             ResultData::DoctorRun(run) => {
                 write!(
                     output,
@@ -527,6 +597,28 @@ limit_bytes={limit_bytes}"
             }
             ResultData::TokenSelect(report) => {
                 serde_json::to_string(report).expect("selection serialization")
+            }
+            ResultData::FormPreview(preview) => {
+                let mut clean = preview.clone();
+                for entry in &mut clean.mappings {
+                    entry.target = display_or_redacted(&entry.target, 140).to_string();
+                    entry.value_ref = machine_or_redacted(&entry.value_ref).to_string();
+                    entry.eligibility = machine_or_redacted(entry.eligibility);
+                }
+                clean.identity_ref = display_or_redacted(&clean.identity_ref, 80).to_string();
+                serde_json::to_string(&clean).expect("preview serialization")
+            }
+            ResultData::FormInspection(inspection, sha256) => {
+                let mut clean = inspection.clone();
+                for field in &mut clean.fields {
+                    field.name = display_or_redacted(&field.name, 80).to_string();
+                    field.field_type = machine_or_redacted(&field.field_type).to_string();
+                }
+                format!(
+                    "{{\"input_sha256\":{},\"inspection\":{}}}",
+                    json_string(machine_or_redacted(sha256)),
+                    serde_json::to_string(&clean).expect("inspection serialization")
+                )
             }
             ResultData::DoctorRun(run) => {
                 serde_json::to_string(&sanitized_run(run)).expect("run serialization")
@@ -725,7 +817,6 @@ fn bounded_byte_range(field: &SignatureFieldReport) -> Option<&[u64]> {
         .as_deref()
         .filter(|range| range.len() <= MAX_BYTE_RANGE_VALUES)
 }
-
 
 fn sanitized_run(run: &DoctorRun) -> DoctorRun {
     let mut clean = run.clone();
