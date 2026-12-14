@@ -3,6 +3,7 @@ pub mod batch_journal;
 pub mod batch_preview;
 pub mod certchain;
 pub mod cms_inspect;
+pub mod cms_preview;
 pub mod cms_sign;
 pub mod cms_verify;
 pub mod diagnostics;
