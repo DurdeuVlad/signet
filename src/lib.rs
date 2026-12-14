@@ -1,3 +1,4 @@
+pub mod cms_decrypt;
 pub mod cms_envelope;
 pub mod auth;
 pub mod batch_journal;
