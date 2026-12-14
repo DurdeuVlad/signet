@@ -81,7 +81,7 @@ pub fn verify_path_with_fetcher(
     // Online pass: harvest CRL endpoints from certificate extensions and
     // retrieve evidence before evaluation. HTTPS endpoints are disclosed as
     // skipped; parse-rejected endpoints are never attempted.
-    let mut outcomes: Vec<(String, &'static str)> = Vec::new();
+    let mut outcomes: Vec<(&'static str, String, &'static str)> = Vec::new();
     let mut fetched: Vec<Vec<u8>> = Vec::new();
     // Fetch budget: attacker-controlled certificates can embed many unique
     // URLs; cap attempts so verification stays time- and traffic-bounded.
@@ -110,7 +110,7 @@ pub fn verify_path_with_fetcher(
                     if discovered.kind != "crl" {
                         // OCSP network retrieval needs request construction
                         // (RFC 6960); disclosed but not attempted this slice.
-                        outcomes.push((discovered.url, "skipped-ocsp-unsupported"));
+                        outcomes.push((discovered.kind, discovered.url, "skipped-ocsp-unsupported"));
                         continue;
                     }
                     let outcome = if discovered.endpoint.is_none() {
@@ -129,7 +129,7 @@ pub fn verify_path_with_fetcher(
                             Err(reason) => reason,
                         }
                     };
-                    outcomes.push((discovered.url, outcome));
+                    outcomes.push((discovered.kind, discovered.url, outcome));
                 }
             }
         }
@@ -153,8 +153,8 @@ pub fn verify_path_with_fetcher(
     for endpoint in &mut endpoints {
         endpoint.retrieval = outcomes
             .iter()
-            .find(|(url, _)| *url == endpoint.url)
-            .map(|(_, outcome)| *outcome);
+            .find(|(kind, url, _)| *kind == endpoint.kind && *url == endpoint.url)
+            .map(|(_, _, outcome)| *outcome);
     }
     endpoints.truncate(64);
     Ok(PdfVerifyReport {
