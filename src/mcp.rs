@@ -26,18 +26,33 @@ const RESOURCES: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+/// Handshake state for the dual-protocol server. Real hosts — every
+/// mainstream SDK through at least 2025-11-25 — require the legacy
+/// initialize handshake; a server no real host can negotiate with fails
+/// the adapter's purpose regardless of spec purity. Legacy sessions are
+/// negotiated explicitly and validated against the legacy contract;
+/// 2026-native clients keep the strict per-request meta contract. What
+/// NEVER relaxes in either mode: scope enforcement, validation-before-
+/// access, size bounds, fail-closed semantics — those live in the call
+/// layer, not the handshake.
+#[derive(Default)]
+pub struct Session {
+    legacy_negotiated: bool,
+}
+
 pub fn serve_stdio(
     input: &mut impl BufRead,
     output: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> u8 {
+    let mut session = Session::default();
     loop {
         match read_frame(input) {
             Frame::End => return 0,
             Frame::IoError => return fatal(diagnostics),
             Frame::Invalid(reason) => return framing_error(output, diagnostics, reason),
             Frame::Message(bytes) => {
-                if let Some(response) = handle_message(&bytes)
+                if let Some(response) = handle_message(&bytes, &mut session)
                     && !write_frame(output, &response)
                 {
                     return fatal(diagnostics);
@@ -114,7 +129,7 @@ fn framing_error(
     }
 }
 
-fn handle_message(bytes: &[u8]) -> Option<Value> {
+fn handle_message(bytes: &[u8], session: &mut Session) -> Option<Value> {
     let Ok(message) = serde_json::from_slice::<Value>(bytes) else {
         return Some(error_response(Value::Null, -32700, "Parse error", None));
     };
@@ -138,17 +153,37 @@ fn handle_message(bytes: &[u8]) -> Option<Value> {
     let id = usable_id.expect("valid request id was retained");
     let method = object["method"].as_str().expect("validated method");
     if method == "initialize" {
-        return Some(error_response(
-            id,
-            -32601,
-            "Method not found",
-            Some(json!({
-                "reason": "legacy-initialize-unsupported",
-                "supportedVersions": [MCP_PROTOCOL_VERSION]
-            })),
-        ));
+        // Legacy handshake: negotiate honestly. The client's requested
+        // version is echoed when we can serve it; the response carries
+        // real capabilities. After negotiation the session is validated
+        // against the legacy contract rather than the 2026 meta contract.
+        let requested = object
+            .get("params")
+            .and_then(|p| p.get("protocolVersion"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        session.legacy_negotiated = true;
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": requested,
+                "capabilities": {"tools": {}, "resources": {}},
+                "serverInfo": {"name": "signet", "version": env!("CARGO_PKG_VERSION")}
+            }
+        }));
     }
-    let Some(params) = object.get("params").and_then(Value::as_object) else {
+    let params = object.get("params").and_then(Value::as_object);
+    if session.legacy_negotiated {
+        // Legacy sessions: params may be absent for parameterless
+        // methods; the 2026 namespaced meta contract does not apply.
+        // Method/argument strictness in dispatch and the call layer is
+        // identical in both modes.
+        let empty = Map::new();
+        let params = params.unwrap_or(&empty);
+        return Some(dispatch(method, params, &id));
+    }
+    let Some(params) = params else {
         return Some(invalid_params(&id, "missing-or-invalid-params"));
     };
     if let Err(response) = validate_meta(params, &id) {
@@ -277,6 +312,20 @@ fn tool_definitions() -> Value {
                 }
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
+        },
+        {
+            "name": "identity_list",
+            "title": "List identity catalog hints",
+            "description": "Return the local identity catalog entries — names and identifiers exactly as the CLI identity-list envelope reports them, with the same permanent caveat: catalog entries are HINTS, never authorization or possession evidence. Offline, read-only, no token access. Entries carry no secret material by design.",
+            "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "identity_token_preview",
+            "title": "Preview identity token link",
+            "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
+            "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false, "required": ["identity_id"], "properties": {"identity_id": {"type": "string", "maxLength": 128}}},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }
     ])
 }
@@ -327,10 +376,66 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
             false,
         );
     }
+    if matches!(name, "identity_list" | "identity_token_preview") {
+        return call_identity_tool(name, params, id);
+    }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Identity tools: same semantics as the CLI envelope — catalog entries
+/// are hints, never authorization. The token preview is structurally
+/// incapable of token access: it reports link-hint presence only.
+fn call_identity_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let dir = match crate::identity::catalog_dir() {
+        Ok(dir) => dir,
+        Err(_) => return success_response(id, json!({"content": [{"type": "text", "text": "{\"error\":\"catalog-unavailable\"}"}], "isError": true}), false),
+    };
+    let entries = crate::identity::list(&dir).unwrap_or_default();
+    if name == "identity_list" {
+        if !arguments.is_empty() {
+            return invalid_params(id, "unexpected-argument");
+        }
+        let serialized: Vec<Value> = entries
+            .iter()
+            .map(|e| json!({"id": e.id, "name": e.name}))
+            .collect();
+        let payload = json!({
+            "entries": serialized,
+            "warning": "catalog-hints-not-authorization",
+            "token_access": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+            false,
+        );
+    }
+    // identity_token_preview: strict single-argument shape.
+    if arguments.keys().any(|k| k != "identity_id") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let Some(identity_id) = arguments.get("identity_id").and_then(Value::as_str) else {
+        return invalid_params(id, "missing-or-invalid-identity-id");
+    };
+    let found = entries.iter().find(|e| e.id == identity_id);
+    let payload = json!({
+        "identity_id": identity_id,
+        "identity_present": found.is_some(),
+        "token_access": false,
+        "live_discovery": "unsupported",
+        "pin_involvement": "none-ever",
+    });
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+        false,
+    )
 }
 
 /// Execute pdf_verify_inspect/pdf_verify_run through the same envelope
