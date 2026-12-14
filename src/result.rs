@@ -3,6 +3,7 @@ use std::fmt::Write;
 use crate::{
     batch_preview::BatchPreview,
     diagnostics::DoctorPreview,
+    form_inspect::FormInspection,
     identity::IdentityEntry,
     output_safety::{
         MAX_DISPLAY_CHARS, MAX_WARNINGS, digest_or_redacted, display_or_redacted,
@@ -134,6 +135,7 @@ pub enum ResultData {
         limit_bytes: u64,
     },
     DoctorPreview(Box<DoctorPreview>),
+    FormInspection(Box<FormInspection>, String),
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
     TokenSelect(Box<SelectionReport>),
@@ -369,6 +371,31 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(report).expect("selection serialization")
             )
             .expect("writing to a string"),
+            ResultData::FormInspection(inspection, sha256) => {
+                write!(
+                    output,
+                    "\ninput_sha256={}\nhas_acroform={}\nneed_appearances={}\nxfa_present={}\nvalues_read={}",
+                    machine_or_redacted(sha256),
+                    inspection.has_acroform,
+                    inspection.need_appearances,
+                    inspection.xfa_present,
+                    inspection.values_read
+                )
+                .expect("writing to a string");
+                for (index, field) in inspection.fields.iter().take(256).enumerate() {
+                    let number = index + 1;
+                    write!(
+                        output,
+                        "\nfield.{number}.name={}\nfield.{number}.type={}\nfield.{number}.has_value={}\nfield.{number}.read_only={}\nfield.{number}.required={}",
+                        display_or_redacted(&field.name, 80),
+                        machine_or_redacted(&field.field_type),
+                        field.has_value,
+                        field.read_only,
+                        field.required,
+                    )
+                    .expect("writing to a string");
+                }
+            }
             ResultData::DoctorPreview(preview) => {
                 write!(
                     output,
@@ -488,6 +515,18 @@ limit_bytes={limit_bytes}"
             }
             ResultData::TokenSelect(report) => {
                 serde_json::to_string(report).expect("selection serialization")
+            }
+            ResultData::FormInspection(inspection, sha256) => {
+                let mut clean = inspection.clone();
+                for field in &mut clean.fields {
+                    field.name = display_or_redacted(&field.name, 80).to_string();
+                    field.field_type = machine_or_redacted(&field.field_type).to_string();
+                }
+                format!(
+                    "{{\"input_sha256\":{},\"inspection\":{}}}",
+                    json_string(machine_or_redacted(sha256)),
+                    serde_json::to_string(&clean).expect("inspection serialization")
+                )
             }
             ResultData::DoctorPreview(preview) => {
                 serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
