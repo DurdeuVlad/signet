@@ -95,6 +95,8 @@ fn numeric_host_smuggling_is_rejected() {
     for form in [
         "http://2130706433/",
         "http://0x7f000001/",
+        "http://0X7F000001/",
+        "http://0x7f.1/",
         "http://0177.0.0.1/",
         "http://127.1/",
     ] {
@@ -142,6 +144,10 @@ fn ipv4_special_use_ranges_are_rejected() {
         [8, 8, 8, 8],
         [1, 1, 1, 1],
         [100, 128, 0, 1],
+        [100, 63, 255, 255],
+        [172, 15, 255, 255],
+        [192, 0, 1, 1],
+        [192, 167, 255, 255],
         [172, 32, 0, 1],
         [203, 0, 114, 1],
     ] {
@@ -157,12 +163,18 @@ fn ipv6_special_use_ranges_are_rejected() {
         "::1",
         "fe80::1",
         "fe80::dead:beef",
+        "febf::ffff",
         "fc00::1",
         "fd00::1234",
         "ff02::1",
         "2001:db8::1",
         "2001:db8:ffff::1",
         "100::1",
+        "2002:7f00:1::",
+        "2001::1",
+        "2001:2::1",
+        "3fff::1",
+        "64:ff9b:1::1",
     ];
     for text in rejected {
         let ip: Ipv6Addr = text.parse().unwrap();

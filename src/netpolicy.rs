@@ -136,6 +136,7 @@ fn valid_host_name(host: &str) -> bool {
         label.bytes().all(|b| b.is_ascii_digit())
             || label
                 .strip_prefix("0x")
+                .or_else(|| label.strip_prefix("0X"))
                 .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
     };
     if trimmed.split('.').all(numericish) {
@@ -196,6 +197,9 @@ pub fn ipv6_publicly_routable(ip: std::net::Ipv6Addr) -> bool {
     }
     if seg[0] == 0x2001 && seg[1] == 0x0db8 {
         return false; // 2001:db8::/32 documentation
+    }
+    if (seg[0] == 0x2001 && seg[1] == 0x0002) || (seg[0] == 0x3fff && seg[1] < 0x1000) {
+        return false; // benchmarking 2001:2::/48; documentation 3fff::/20
     }
     if seg[0] == 0x2002 || (seg[0] == 0x2001 && seg[1] == 0) {
         return false; // 6to4/Teredo transition space embeds IPv4 opaquely
