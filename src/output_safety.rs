@@ -28,6 +28,7 @@ const OPERATIONS: &[&str] = &[
     "pdf-verify-integrity",
     "plan-validate",
     "token-list",
+    "token-select",
     "version",
 ];
 
@@ -118,6 +119,11 @@ const REASONS: &[&str] = &[
     "relative-open-unsupported",
     "reparse-point",
     "sharing-violation",
+    "certificate-ambiguous",
+    "certificate-not-found",
+    "invalid-selection-criteria",
+    "key-association-ambiguous-or-missing",
+    "token-selector-unknown",
     "token-ambiguous",
     "token-fixture-invalid",
     "token-not-found",
@@ -146,6 +152,7 @@ const MESSAGES: &[&str] = &[
     "Input changed while reading.",
     "Input exceeds the 64 MiB size limit.",
     "Input hashing failed.",
+    "Token selection failed.",
     "Input or output failed.",
     "Invalid identity name.",
     "Invalid input path.",

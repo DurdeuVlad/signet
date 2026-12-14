@@ -248,3 +248,118 @@ fn clean_machines(values: Vec<String>) -> Vec<String> {
         .map(|value| machine_or_redacted(&value).to_string())
         .collect()
 }
+// ---------------------------------------------------------------------------
+// Certificate selection (issue 08.02)
+// ---------------------------------------------------------------------------
+
+/// Outcome of selecting exactly one token/certificate pair. The selection
+/// binds token identity and certificate fingerprint; no login is performed
+/// and no object handle persists — fixture discovery is a closed read, so
+/// there is nothing to persist.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SelectionReport {
+    pub selection_state: &'static str,
+    pub token_selector: String,
+    pub token_label: String,
+    pub certificate_fingerprint: String,
+    pub key_capability: &'static str,
+    pub login_used: bool,
+    pub object_handle_persisted: bool,
+    pub private_key_exported: bool,
+}
+
+#[derive(Debug)]
+pub enum SelectionError {
+    Discovery(TokenError),
+    InvalidCriteria,
+    CertificateNotFound,
+    AmbiguousCertificate,
+    TokenNotFound,
+    KeyAssociationRejected,
+}
+
+impl SelectionError {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Discovery(error) => match error {
+                TokenError::Open(error) => error.reason,
+                TokenError::ReadFailed => "token-fixture-unreadable",
+                TokenError::InvalidFixture => "token-fixture-invalid",
+                TokenError::NoToken => "token-not-found",
+                TokenError::AmbiguousToken => "token-ambiguous",
+            },
+            Self::InvalidCriteria => "invalid-selection-criteria",
+            Self::CertificateNotFound => "certificate-not-found",
+            Self::AmbiguousCertificate => "certificate-ambiguous",
+            Self::TokenNotFound => "token-selector-unknown",
+            Self::KeyAssociationRejected => "key-association-ambiguous-or-missing",
+        }
+    }
+}
+
+fn sha256_hex_shape(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Select exactly one token/certificate pair satisfying the caller's
+/// explicit criteria: certificate SHA-256 fingerprint, optionally narrowed
+/// by token selector. Duplicate fingerprints across tokens are ambiguous
+/// unless the selector distinguishes them; a missing or duplicate key
+/// association rejects the selection rather than choosing anything.
+pub fn select_fixture(
+    path: &Path,
+    certificate_sha256: &str,
+    token_selector: Option<&str>,
+) -> Result<SelectionReport, SelectionError> {
+    if !sha256_hex_shape(certificate_sha256) {
+        return Err(SelectionError::InvalidCriteria);
+    }
+    if token_selector.is_some_and(|selector| !sha256_hex_shape(selector)) {
+        return Err(SelectionError::InvalidCriteria);
+    }
+    let discovery = discover_fixture(path).map_err(SelectionError::Discovery)?;
+    let mut matches: Vec<(&TokenReport, &CertificateReport)> = Vec::new();
+    for token in &discovery.tokens {
+        for certificate in &token.certificates {
+            if certificate.fingerprint == certificate_sha256 {
+                matches.push((token, certificate));
+            }
+        }
+    }
+    if let Some(selector) = token_selector {
+        if !discovery
+            .tokens
+            .iter()
+            .any(|token| token.selector == selector)
+        {
+            return Err(SelectionError::TokenNotFound);
+        }
+        matches.retain(|(token, _)| token.selector == selector);
+    }
+    let [(token, certificate)] = matches.as_slice() else {
+        return Err(if matches.is_empty() {
+            SelectionError::CertificateNotFound
+        } else {
+            SelectionError::AmbiguousCertificate
+        });
+    };
+    // The key association must be unambiguous: present exactly once.
+    // `absent` means no corresponding key exists; `unknown` means the
+    // certificate carries no key id or the id is duplicated on the token.
+    if certificate.key_capability != "present" {
+        return Err(SelectionError::KeyAssociationRejected);
+    }
+    Ok(SelectionReport {
+        selection_state: "unique",
+        token_selector: token.selector.clone(),
+        token_label: token.label.clone(),
+        certificate_fingerprint: certificate.fingerprint.clone(),
+        key_capability: certificate.key_capability,
+        login_used: false,
+        object_handle_persisted: false,
+        private_key_exported: false,
+    })
+}

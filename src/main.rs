@@ -69,6 +69,11 @@ enum Invocation {
     IdentityList,
     IdentitySetup,
     TokenList(Option<PathBuf>),
+    TokenSelect {
+        fixture: PathBuf,
+        certificate: String,
+        token: Option<String>,
+    },
     PlanValidate(Option<String>),
     BatchPreview,
     PdfSignPreview {
@@ -108,6 +113,11 @@ fn main() -> ExitCode {
             Invocation::IdentityList => identity_list(json),
             Invocation::IdentitySetup => identity_setup(json),
             Invocation::TokenList(path) => token_list(path, json),
+            Invocation::TokenSelect {
+                fixture,
+                certificate,
+                token,
+            } => token_select(fixture, certificate, token, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
             Invocation::PdfSignPreview {
@@ -304,6 +314,13 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("pdf-sign-preview"));
     }
+    let token_select =
+        first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("select"));
+    if token_select {
+        return parse_token_select(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("token-select"));
+    }
     if token_list {
         if positional.len() == 2 {
             return Ok((Invocation::TokenList(None), json));
@@ -351,6 +368,36 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         }
     }
     Err(invalid(operation))
+}
+
+fn parse_token_select(args: &[OsString]) -> Option<Invocation> {
+    let mut fixture = None;
+    let mut certificate = None;
+    let mut token = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        let value = args.get(index + 1)?;
+        if value.to_string_lossy().starts_with('-') {
+            return None;
+        }
+        let text = value.to_str()?;
+        if flag == OsStr::new("--fixture") && fixture.is_none() {
+            fixture = Some(PathBuf::from(value));
+        } else if flag == OsStr::new("--certificate") && certificate.is_none() {
+            certificate = Some(text.to_string());
+        } else if flag == OsStr::new("--token") && token.is_none() {
+            token = Some(text.to_string());
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    Some(Invocation::TokenSelect {
+        fixture: fixture?,
+        certificate: certificate?,
+        token,
+    })
 }
 
 fn parse_pdf_sign_preview(args: &[OsString]) -> Option<Invocation> {
@@ -645,6 +692,38 @@ fn pdf_sign_preview(
             PDF_SIGN_PREVIEW_WARNINGS,
         ),
         Err(error) => ResultEnvelope::failure("pdf-sign-preview", sign_preview_error(error)),
+    };
+    emit(result, json)
+}
+
+fn token_select(
+    fixture: PathBuf,
+    certificate: String,
+    token: Option<String>,
+    json: bool,
+) -> ExitCode {
+    use signet::token::{SelectionError, select_fixture};
+    let result = match select_fixture(&fixture, &certificate, token.as_deref()) {
+        Ok(report) => ResultEnvelope::success(
+            "token-select",
+            ResultData::TokenSelect(Box::new(report)),
+            TOKEN_WARNINGS,
+        ),
+        Err(error) => {
+            let semantic = match error {
+                // Discovery failures keep their boundary/I-O/input semantics,
+                // identical to token-list.
+                SelectionError::Discovery(inner) => token_error(inner),
+                other => {
+                    let kind = match other {
+                        SelectionError::InvalidCriteria => ErrorKind::InvalidInput,
+                        _ => ErrorKind::OperationBlocked,
+                    };
+                    SemanticError::new(kind, other.reason(), "Token selection failed.")
+                }
+            };
+            ResultEnvelope::failure("token-select", semantic)
+        }
     };
     emit(result, json)
 }
