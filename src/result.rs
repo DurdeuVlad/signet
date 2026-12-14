@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use crate::{
     batch_preview::BatchPreview,
-    diagnostics::DoctorPreview,
+    diagnostics::{DoctorPreview, DoctorRun},
     identity::IdentityEntry,
     output_safety::{
         MAX_DISPLAY_CHARS, MAX_WARNINGS, digest_or_redacted, display_or_redacted,
@@ -134,6 +134,7 @@ pub enum ResultData {
         limit_bytes: u64,
     },
     DoctorPreview(Box<DoctorPreview>),
+    DoctorRun(Box<DoctorRun>),
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
     TokenSelect(Box<SelectionReport>),
@@ -369,6 +370,44 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(report).expect("selection serialization")
             )
             .expect("writing to a string"),
+            ResultData::DoctorRun(run) => {
+                write!(
+                    output,
+                    "\nevaluation_time_utc={}\nchecks_run={}\nnetwork_mode={}\nnetwork_contact={}\ntoken_access={}\ntoken_login={}\nbrowser_launch={}\npersistent_write={}",
+                    display_or_redacted(&run.evaluation_time_utc, 64),
+                    run.checks_run,
+                    machine_or_redacted(run.network_mode),
+                    run.network_contact,
+                    run.token_access,
+                    run.token_login,
+                    run.browser_launch,
+                    run.persistent_write
+                )
+                .expect("writing to a string");
+                for (index, check) in run.results.iter().enumerate() {
+                    let number = index + 1;
+                    write!(
+                        output,
+                        "\ncheck.{number}.id={}\ncheck.{number}.kind={}\ncheck.{number}.status={}\ncheck.{number}.reason={}\ncheck.{number}.elapsed_millis={}\ncheck.{number}.next_step={}",
+                        machine_or_redacted(&check.id),
+                        machine_or_redacted(check.kind),
+                        machine_or_redacted(check.status),
+                        machine_or_redacted(check.reason),
+                        check.elapsed_millis,
+                        display_or_redacted(check.next_step, MAX_DISPLAY_CHARS),
+                    )
+                    .expect("writing to a string");
+                    for (obs_index, observation) in check.observations.iter().take(8).enumerate() {
+                        write!(
+                            output,
+                            "\ncheck.{number}.observation.{}={}",
+                            obs_index + 1,
+                            display_or_redacted(observation, MAX_DISPLAY_CHARS),
+                        )
+                        .expect("writing to a string");
+                    }
+                }
+            }
             ResultData::DoctorPreview(preview) => {
                 write!(
                     output,
@@ -488,6 +527,9 @@ limit_bytes={limit_bytes}"
             }
             ResultData::TokenSelect(report) => {
                 serde_json::to_string(report).expect("selection serialization")
+            }
+            ResultData::DoctorRun(run) => {
+                serde_json::to_string(&sanitized_run(run)).expect("run serialization")
             }
             ResultData::DoctorPreview(preview) => {
                 serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
@@ -682,6 +724,27 @@ fn bounded_byte_range(field: &SignatureFieldReport) -> Option<&[u64]> {
         .byte_range
         .as_deref()
         .filter(|range| range.len() <= MAX_BYTE_RANGE_VALUES)
+}
+
+
+fn sanitized_run(run: &DoctorRun) -> DoctorRun {
+    let mut clean = run.clone();
+    clean.network_mode = machine_or_redacted(clean.network_mode);
+    clean.evaluation_time_utc = display_or_redacted(&clean.evaluation_time_utc, 64).to_string();
+    for check in &mut clean.results {
+        check.id = machine_or_redacted(&check.id).to_string();
+        check.kind = machine_or_redacted(check.kind);
+        check.status = machine_or_redacted(check.status);
+        check.reason = machine_or_redacted(check.reason);
+        check.next_step = display_or_redacted(check.next_step, MAX_DISPLAY_CHARS);
+        check.observations = check
+            .observations
+            .iter()
+            .take(8)
+            .map(|o| display_or_redacted(o, MAX_DISPLAY_CHARS).to_string())
+            .collect();
+    }
+    clean
 }
 
 fn sanitized_preview(preview: &DoctorPreview) -> DoctorPreview {
