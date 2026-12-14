@@ -81,11 +81,11 @@ pub(crate) fn load_document(path: &Path) -> Result<(String, Document), PdfParseE
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     parse_bytes(&bytes).map(|(_, document)| (sha256, document))
 }
-pub(crate) fn read_path(path: &Path) -> Result<Vec<u8>, PdfParseError> {
+pub fn read_path(path: &Path) -> Result<Vec<u8>, PdfParseError> {
     let file = open_read_only_excluding_writers(path).map_err(PdfParseError::Open)?;
     read_bounded(&file)
 }
-pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<(PdfParseReport, Document), PdfParseError> {
+pub fn parse_bytes(bytes: &[u8]) -> Result<(PdfParseReport, Document), PdfParseError> {
     if !supported_version(bytes) {
         return Err(PdfParseError::Unsupported);
     }
