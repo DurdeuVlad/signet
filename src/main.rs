@@ -710,28 +710,19 @@ fn token_select(
             TOKEN_WARNINGS,
         ),
         Err(error) => {
-            let kind = match &error {
-                SelectionError::Discovery(signet::token::TokenError::Open(_)) => {
-                    return emit(
-                        ResultEnvelope::failure(
-                            "token-select",
-                            match error {
-                                SelectionError::Discovery(signet::token::TokenError::Open(
-                                    inner,
-                                )) => boundary_error(inner),
-                                _ => unreachable!(),
-                            },
-                        ),
-                        json,
-                    );
+            let semantic = match error {
+                // Discovery failures keep their boundary/I-O/input semantics,
+                // identical to token-list.
+                SelectionError::Discovery(inner) => token_error(inner),
+                other => {
+                    let kind = match other {
+                        SelectionError::InvalidCriteria => ErrorKind::InvalidInput,
+                        _ => ErrorKind::OperationBlocked,
+                    };
+                    SemanticError::new(kind, other.reason(), "Token selection failed.")
                 }
-                SelectionError::InvalidCriteria => ErrorKind::InvalidInput,
-                _ => ErrorKind::OperationBlocked,
             };
-            ResultEnvelope::failure(
-                "token-select",
-                SemanticError::new(kind, error.reason(), "Token selection failed."),
-            )
+            ResultEnvelope::failure("token-select", semantic)
         }
     };
     emit(result, json)
