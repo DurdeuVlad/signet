@@ -13,7 +13,7 @@ use crate::{
     pdf_preview::DocumentPreview,
     pdf_sign::{DocumentSignPreview, PdfSignPreview},
     pdf_verify::PdfVerifyReport,
-    token::DiscoveryReport,
+    token::{DiscoveryReport, SelectionReport},
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
@@ -136,6 +136,7 @@ pub enum ResultData {
     DoctorPreview(Box<DoctorPreview>),
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
+    TokenSelect(Box<SelectionReport>),
     Plan {
         digest: Box<str>,
     },
@@ -362,6 +363,12 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(report).expect("token serialization")
             )
             .expect("writing to a string"),
+            ResultData::TokenSelect(report) => write!(
+                output,
+                "\nselection={}",
+                serde_json::to_string(report).expect("selection serialization")
+            )
+            .expect("writing to a string"),
             ResultData::DoctorPreview(preview) => {
                 write!(
                     output,
@@ -478,6 +485,9 @@ limit_bytes={limit_bytes}"
             ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
+            }
+            ResultData::TokenSelect(report) => {
+                serde_json::to_string(report).expect("selection serialization")
             }
             ResultData::DoctorPreview(preview) => {
                 serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
