@@ -98,9 +98,12 @@ fn decode(bytes: &[u8]) -> Result<VaultContent, VaultError> {
     let Some(framed) = bytes.strip_prefix(MAGIC.as_slice()) else {
         return Err(VaultError::Corrupt);
     };
-    let plaintext = unprotect(framed)?;
-    let content: VaultContent =
-        serde_json::from_slice(&plaintext).map_err(|_| VaultError::Corrupt)?;
+    let mut plaintext = unprotect(framed)?;
+    let parsed = serde_json::from_slice::<VaultContent>(&plaintext);
+    for byte in plaintext.iter_mut() {
+        *byte = 0;
+    }
+    let content = parsed.map_err(|_| VaultError::Corrupt)?;
     if content.schema_version != "1.0"
         || content.identities.len() > 256
         || content
@@ -177,6 +180,15 @@ impl Vault {
     pub fn save(&mut self) -> Result<(), VaultError> {
         self.content.revision = self.content.revision.saturating_add(1);
         let mut plaintext = serde_json::to_vec(&self.content).map_err(|_| VaultError::TooLarge)?;
+        // The write cap must match the read cap with room for DPAPI
+        // inflation: a vault that saves but can never load again is
+        // effective data loss, so reject before replacing anything.
+        if plaintext.len() > MAX_VAULT_BYTES as usize / 2 {
+            for byte in plaintext.iter_mut() {
+                *byte = 0;
+            }
+            return Err(VaultError::TooLarge);
+        }
         let result = protect(&plaintext);
         for byte in plaintext.iter_mut() {
             *byte = 0;
@@ -209,15 +221,37 @@ fn valid_key(key: &str) -> bool {
 /// same verified primitive the catalog writer uses — here replacement is
 /// intended, unlike publish's no-overwrite contract.
 fn write_atomic(directory: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
     let temporary = directory.join(VAULT_TEMP);
     std::fs::create_dir_all(directory).map_err(|_| VaultError::Io)?;
+    // An existing vault that fails boundary validation (reparse point,
+    // device, non-local) must never be replaced through the link.
+    match crate::local_boundary::open_read_only(&vault_path(directory)) {
+        Ok(_) => {}
+        Err(error) if error.reason == "path-not-found" => {}
+        Err(_) => return Err(VaultError::Io),
+    }
     {
+        // Exclusive, reparse-pinned temporary — the catalog writer's exact
+        // discipline: a pre-planted junction must not redirect the write.
         let mut file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&temporary)
             .map_err(|_| VaultError::Io)?;
+        let attributes = file
+            .metadata()
+            .map_err(|_| VaultError::Io)?
+            .file_attributes();
+        if attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return Err(VaultError::Io);
+        }
         file.write_all(bytes).map_err(|_| VaultError::Io)?;
         file.sync_all().map_err(|_| VaultError::Io)?;
     }
@@ -324,6 +358,7 @@ fn dpapi(protecting: bool, input: &[u8]) -> Result<Vec<u8>, VaultError> {
     let bytes =
         unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
     unsafe {
+        std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
         windows_sys::Win32::Foundation::LocalFree(output.pbData as *mut core::ffi::c_void);
     }
     Ok(bytes)
@@ -343,11 +378,11 @@ fn unprotect(_ciphertext: &[u8]) -> Result<Vec<u8>, VaultError> {
 // reparse points; a sharing violation maps to Busy.
 #[cfg(target_os = "windows")]
 pub(crate) fn lock_file(directory: &Path) -> Result<File, VaultError> {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let path = directory.join("identity-vault.lock");
     std::fs::create_dir_all(directory).map_err(|_| VaultError::Io)?;
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -360,5 +395,16 @@ pub(crate) fn lock_file(directory: &Path) -> Result<File, VaultError> {
             } else {
                 VaultError::Io
             }
-        })
+        })?;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let attributes = file
+        .metadata()
+        .map_err(|_| VaultError::Io)?
+        .file_attributes();
+    if attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(VaultError::Io);
+    }
+    Ok(file)
 }
