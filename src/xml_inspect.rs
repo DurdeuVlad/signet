@@ -115,13 +115,13 @@ pub fn inspect_target(xml: &[u8], target_id: &str) -> Result<XmlTargetInspection
         }
         // XMLDSig Reference URIs — namespace-agnostic local-name match,
         // since inspection reports structure, not profile conformance.
-        if node.tag_name().name() == "Reference" {
-            if let Some(uri) = node.attribute("URI") {
-                if let Some(fragment) = uri.strip_prefix('#') {
-                    reference_targets.push(fragment.to_string());
-                } else {
-                    return Err(XmlInspectError::ExternalReference);
-                }
+        if node.tag_name().name() == "Reference"
+            && let Some(uri) = node.attribute("URI")
+        {
+            if let Some(fragment) = uri.strip_prefix('#') {
+                reference_targets.push(fragment.to_string());
+            } else {
+                return Err(XmlInspectError::ExternalReference);
             }
         }
     }
