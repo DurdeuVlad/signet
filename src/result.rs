@@ -2,7 +2,9 @@ use std::fmt::Write;
 
 use crate::{
     batch_preview::BatchPreview,
-    diagnostics::DoctorPreview,
+    diagnostics::{DoctorPreview, DoctorRun},
+    form_inspect::FormInspection,
+    form_preview::FormPreview,
     identity::IdentityEntry,
     output_safety::{
         MAX_DISPLAY_CHARS, MAX_WARNINGS, digest_or_redacted, display_or_redacted,
@@ -13,7 +15,7 @@ use crate::{
     pdf_preview::DocumentPreview,
     pdf_sign::{DocumentSignPreview, PdfSignPreview},
     pdf_verify::PdfVerifyReport,
-    token::{DiscoveryReport, SelectionReport},
+    token::{CertInspection, DiscoveryReport, ExportPreview, SelectionReport},
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
@@ -134,6 +136,16 @@ pub enum ResultData {
         limit_bytes: u64,
     },
     DoctorPreview(Box<DoctorPreview>),
+    DoctorRun(Box<DoctorRun>),
+    CertInspection(Box<CertInspection>),
+    CertExportPreview(Box<ExportPreview>, bool),
+    CertExport {
+        fingerprint: Box<str>,
+        output: Box<str>,
+        byte_length: usize,
+    },
+    FormInspection(Box<FormInspection>, String),
+    FormPreview(Box<FormPreview>),
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
     TokenSelect(Box<SelectionReport>),
@@ -151,6 +163,19 @@ pub enum ResultData {
     },
     PdfInspect(Box<PdfInspectData>),
     PdfVerify(Box<PdfVerifyReport>),
+    CryptoEncryptPreview(Box<crate::encrypt_preview::EncryptPreview>),
+    CryptoEncryptExecute {
+        recipient_count: u32,
+        byte_length: u64,
+    },
+    CryptoDecryptPreview(Box<crate::encrypt_preview::EnvelopePreview>),
+    CryptoDecryptExecute {
+        byte_length: u64,
+    },
+    CryptoApprove {
+        token: String,
+        expires_epoch: i64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -358,10 +383,113 @@ limit_bytes={limit_bytes}"
                 )
                 .expect("writing to a string");
             }
+            ResultData::CertExportPreview(preview, plan_written) => {
+                write!(
+                    output,
+                    "\nfingerprint={}\ncertificate_type={}\nder_byte_length={}\noutput={}\ndestination_absent={}\nplan_written={}\ncertificate_written=false",
+                    machine_or_redacted(&preview.fingerprint),
+                    display_or_redacted(&preview.certificate_type, 80),
+                    preview.der_byte_length,
+                    display_or_redacted(&preview.output, MAX_DISPLAY_CHARS),
+                    preview.destination_absent,
+                    plan_written,
+                )
+                .expect("writing to a string");
+            }
+            ResultData::CertExport {
+                fingerprint,
+                output: destination,
+                byte_length,
+            } => {
+                write!(
+                    output,
+                    "\nfingerprint={}\noutput={}\nbyte_length={}\npublic_only=true",
+                    machine_or_redacted(fingerprint.as_ref()),
+                    display_or_redacted(destination, MAX_DISPLAY_CHARS),
+                    byte_length,
+                )
+                .expect("writing to a string");
+            }
+            ResultData::CertInspection(inspection) => {
+                write!(
+                    output,
+                    "\ndiscovery_state={}\nlogin_used={}\ntoken_count={}\ncertificate_count={}",
+                    machine_or_redacted(inspection.discovery_state),
+                    inspection.login_used,
+                    inspection.token_count,
+                    inspection.certificate_count,
+                )
+                .expect("writing to a string");
+                for (index, certificate) in inspection.certificates.iter().enumerate() {
+                    let number = index + 1;
+                    write!(
+                        output,
+                        "\ncert.{number}.fingerprint={}\ncert.{number}.type={}\ncert.{number}.issuer={}\ncert.{number}.not_before={}\ncert.{number}.not_after={}\ncert.{number}.key_capability={}\ncert.{number}.token_selector={}",
+                        machine_or_redacted(&certificate.fingerprint),
+                        display_or_redacted(&certificate.certificate_type, 80),
+                        display_or_redacted(&certificate.issuer, MAX_DISPLAY_CHARS),
+                        display_or_redacted(&certificate.not_before, 64),
+                        display_or_redacted(&certificate.not_after, 64),
+                        machine_or_redacted(certificate.key_capability),
+                        machine_or_redacted(&certificate.token_selector),
+                    )
+                    .expect("writing to a string");
+                }
+            }
             ResultData::TokenList(report) => write!(
                 output,
                 "\ndiscovery={}",
                 serde_json::to_string(report).expect("token serialization")
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoEncryptPreview(preview) => write!(
+                output,
+                "
+input_sha256={}
+input_len={}
+recipients={}
+algorithm_proposal={}
+integrity={}",
+                preview.input_sha256,
+                preview.input_len,
+                preview.recipients.len(),
+                preview.algorithm_proposal,
+                preview.integrity_note
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoEncryptExecute {
+                recipient_count,
+                byte_length,
+            } => write!(
+                output,
+                "
+recipients={recipient_count}
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoDecryptPreview(preview) => write!(
+                output,
+                "
+recipients={}
+key_availability={}
+plaintext_obtained={}",
+                preview.recipient_count, preview.key_availability, preview.plaintext_obtained
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoDecryptExecute { byte_length } => write!(
+                output,
+                "
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoApprove {
+                token,
+                expires_epoch,
+            } => write!(
+                output,
+                "
+token={token}
+expires_epoch={expires_epoch}"
             )
             .expect("writing to a string"),
             ResultData::TokenSelect(report) => write!(
@@ -370,12 +498,80 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(report).expect("selection serialization")
             )
             .expect("writing to a string"),
+            ResultData::FormPreview(preview) => {
+                write!(
+                    output,
+                    "
+input_sha256={}
+identity_ref={}
+identity_existence={}
+all_eligible={}
+fit={}
+output_policy={}
+vault_unlocked={}
+values_resolved={}
+persistent_write={}
+side_effects={}",
+                    machine_or_redacted(&preview.input_sha256),
+                    display_or_redacted(&preview.identity_ref, 80),
+                    machine_or_redacted(preview.identity_existence),
+                    preview.all_eligible,
+                    machine_or_redacted(preview.fit),
+                    machine_or_redacted(preview.output_policy),
+                    preview.vault_unlocked,
+                    preview.values_resolved,
+                    preview.persistent_write,
+                    machine_or_redacted(preview.side_effects),
+                )
+                .expect("writing to a string");
+                for (index, entry) in preview.mappings.iter().take(128).enumerate() {
+                    let number = index + 1;
+mapping.{number}.target={}
+mapping.{number}.value_ref={}
+mapping.{number}.eligibility={}",
+                        display_or_redacted(&entry.target, 140),
+                        machine_or_redacted(&entry.value_ref),
+                        machine_or_redacted(entry.eligibility),
+                }
+            ResultData::FormInspection(inspection, sha256) => {
+                    "\ninput_sha256={}\nhas_acroform={}\nneed_appearances={}\nxfa_present={}\nvalues_read={}",
+                    machine_or_redacted(sha256),
+                    inspection.has_acroform,
+                    inspection.need_appearances,
+                    inspection.xfa_present,
+                    inspection.values_read
+                for (index, field) in inspection.fields.iter().take(256).enumerate() {
+                        "\nfield.{number}.name={}\nfield.{number}.type={}\nfield.{number}.has_value={}\nfield.{number}.read_only={}\nfield.{number}.required={}",
+                        display_or_redacted(&field.name, 80),
+                        machine_or_redacted(&field.field_type),
+                        field.has_value,
+                        field.read_only,
+                        field.required,
+            ResultData::DoctorRun(run) => {
+                    "\nevaluation_time_utc={}\nchecks_run={}\nnetwork_mode={}\nnetwork_contact={}\ntoken_access={}\ntoken_login={}\nbrowser_launch={}\npersistent_write={}",
+                    display_or_redacted(&run.evaluation_time_utc, 64),
+                    run.checks_run,
+                    machine_or_redacted(run.network_mode),
+                    run.network_contact,
+                    run.token_access,
+                    run.token_login,
+                    run.browser_launch,
+                    run.persistent_write
+                for (index, check) in run.results.iter().enumerate() {
+                        "\ncheck.{number}.id={}\ncheck.{number}.kind={}\ncheck.{number}.status={}\ncheck.{number}.reason={}\ncheck.{number}.elapsed_millis={}\ncheck.{number}.next_step={}",
+                        machine_or_redacted(&check.id),
+                        machine_or_redacted(check.kind),
+                        machine_or_redacted(check.status),
+                        machine_or_redacted(check.reason),
+                        check.elapsed_millis,
+                        display_or_redacted(check.next_step, MAX_DISPLAY_CHARS),
+                    for (obs_index, observation) in check.observations.iter().take(8).enumerate() {
+                            "\ncheck.{number}.observation.{}={}",
+                            obs_index + 1,
+                            display_or_redacted(observation, MAX_DISPLAY_CHARS),
             ResultData::TokenExport(report) => write!(
-                output,
-                "
 export={}",
                 serde_json::to_string(report).expect("export serialization")
-            )
             .expect("writing to a string"),
             ResultData::DoctorPreview(preview) => {
                 write!(
@@ -491,12 +687,77 @@ export={}",
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
             ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
+            ResultData::CertExportPreview(preview, plan_written) => {
+                serde_json::to_string(&serde_json::json!({
+                    "preview": preview,
+                    "plan_written": plan_written,
+                    "certificate_written": false,
+                }))
+                .expect("preview serialization")
+            }
+            ResultData::CertExport {
+                fingerprint,
+                output,
+                byte_length,
+            } => serde_json::to_string(&serde_json::json!({
+                "fingerprint": fingerprint,
+                "output": output,
+                "byte_length": byte_length,
+                "public_only": true,
+            }))
+            .expect("export serialization"),
+            ResultData::CertInspection(inspection) => {
+                serde_json::to_string(inspection).expect("inspection serialization")
+            }
+            ResultData::CryptoEncryptPreview(preview) => {
+                serde_json::to_string(preview).expect("crypto preview serialization")
+            }
+            ResultData::CryptoEncryptExecute {
+                recipient_count,
+                byte_length,
+            } => format!("{{\"recipient_count\":{recipient_count},\"byte_length\":{byte_length}}}"),
+            ResultData::CryptoDecryptPreview(preview) => {
+                serde_json::to_string(preview).expect("decrypt preview serialization")
+            }
+            ResultData::CryptoDecryptExecute { byte_length } => {
+                format!("{{\"byte_length\":{byte_length}}}")
+            }
+            ResultData::CryptoApprove {
+                token,
+                expires_epoch,
+            } => {
+                format!(
+                    "{{\"token\":{},\"expires_epoch\":{expires_epoch}}}",
+                    json_string(token)
+                )
+            }
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
             }
             ResultData::TokenSelect(report) => {
                 serde_json::to_string(report).expect("selection serialization")
             }
+            ResultData::FormPreview(preview) => {
+                let mut clean = preview.clone();
+                for entry in &mut clean.mappings {
+                    entry.target = display_or_redacted(&entry.target, 140).to_string();
+                    entry.value_ref = machine_or_redacted(&entry.value_ref).to_string();
+                    entry.eligibility = machine_or_redacted(entry.eligibility);
+                }
+                clean.identity_ref = display_or_redacted(&clean.identity_ref, 80).to_string();
+                serde_json::to_string(&clean).expect("preview serialization")
+            ResultData::FormInspection(inspection, sha256) => {
+                let mut clean = inspection.clone();
+                for field in &mut clean.fields {
+                    field.name = display_or_redacted(&field.name, 80).to_string();
+                    field.field_type = machine_or_redacted(&field.field_type).to_string();
+                format!(
+                    "{{\"input_sha256\":{},\"inspection\":{}}}",
+                    json_string(machine_or_redacted(sha256)),
+                    serde_json::to_string(&clean).expect("inspection serialization")
+                )
+            ResultData::DoctorRun(run) => {
+                serde_json::to_string(&sanitized_run(run)).expect("run serialization")
             ResultData::TokenExport(report) => {
                 serde_json::to_string(report).expect("export serialization")
             }
@@ -693,6 +954,26 @@ fn bounded_byte_range(field: &SignatureFieldReport) -> Option<&[u64]> {
         .byte_range
         .as_deref()
         .filter(|range| range.len() <= MAX_BYTE_RANGE_VALUES)
+}
+
+fn sanitized_run(run: &DoctorRun) -> DoctorRun {
+    let mut clean = run.clone();
+    clean.network_mode = machine_or_redacted(clean.network_mode);
+    clean.evaluation_time_utc = display_or_redacted(&clean.evaluation_time_utc, 64).to_string();
+    for check in &mut clean.results {
+        check.id = machine_or_redacted(&check.id).to_string();
+        check.kind = machine_or_redacted(check.kind);
+        check.status = machine_or_redacted(check.status);
+        check.reason = machine_or_redacted(check.reason);
+        check.next_step = display_or_redacted(check.next_step, MAX_DISPLAY_CHARS);
+        check.observations = check
+            .observations
+            .iter()
+            .take(8)
+            .map(|o| display_or_redacted(o, MAX_DISPLAY_CHARS).to_string())
+            .collect();
+    }
+    clean
 }
 
 fn sanitized_preview(preview: &DoctorPreview) -> DoctorPreview {

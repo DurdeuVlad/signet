@@ -314,6 +314,97 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
         },
         {
+            "name": "token_inspect",
+            "title": "Discover synthetic token metadata without login",
+            "description": "Exact CLI token-list semantics over an explicit synthetic fixture: redacted manufacturer/model, opaque selectors, certificate public metadata. Never logs in; live discovery is unimplemented and honestly unsupported. Arguments: fixture. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fixture"],
+                "properties": {
+                    "fixture": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "certificate_inspect",
+            "title": "Inspect certificate metadata from a synthetic token fixture",
+            "description": "Exact CLI cert-inspect semantics: certificate type, fingerprint, issuer, validity, key usage and key capability across fixture tokens. Optional fingerprint filter is exact-match; cross-token duplicates reject ambiguous. Public metadata only — never a login, never a write. Arguments: fixture; optional fingerprint. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fixture"],
+                "properties": {
+                    "fixture": {"type": "string", "maxLength": 1024},
+                    "fingerprint": {"type": "string", "maxLength": 64}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "form_inspect",
+            "title": "Inspect PDF AcroForm structure without reading values",
+            "description": "Exact CLI form-inspect semantics: offline read-only structural mapping of AcroForm fields — names, types, flags, presence — with input SHA-256. Never returns field values, never unlocks the identity vault, writes nothing. Arguments: path. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "form_preview",
+            "title": "Validate an identity mapping against a form without resolving values",
+            "description": "Exact CLI form-preview semantics: validates a reference-to-target mapping as untrusted data against the inspected form — per-target eligibility, fit unknown, identity existence unknown-until-private-execute. Never unlocks the vault, never resolves values. Optional plan_out publishes the canonical fill plan atomically without overwrite. Arguments: input, mapping; optional plan_out. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["input", "mapping"],
+                "properties": {
+                    "input": {"type": "string", "maxLength": 1024},
+                    "mapping": {"type": "string", "maxLength": 1024},
+                    "plan_out": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "doctor_preview",
+            "title": "List proposed offline diagnostics without running them",
+            "description": "Exact CLI doctor-preview semantics: proposed checks with descriptions, data disclosure and side effects — nothing executes, no network, no token, no writes. Arguments: optional checks (comma-separated ids). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "checks": {"type": "string", "maxLength": 256}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "doctor_run",
+            "title": "Execute selected read-only offline diagnostic checks",
+            "description": "Exact CLI doctor-run semantics: executes only the selected read-only local checks with one UTC evaluation time, per-check status/reason/elapsed/next-step. Offline by construction — network opt-in is unimplemented and rejects as an unexpected argument; no token login, no writes, no repair. Arguments: optional checks (comma-separated ids). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "checks": {"type": "string", "maxLength": 256}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
             "name": "document_preview",
             "title": "Preview a PDF document page with optional raster artifact",
             "description": "Read-only metadata preview of one PDF page: digest, geometry, placement validation and honesty flags — the exact CLI document-preview semantics. When preview_out is supplied, additionally rasterizes the page with the unsigned-preview overlay and publishes atomically without overwrite (persistent_write reported true). No network, no token access, document content grants no authority. Arguments: path, page (1-based); optional rect, preview_out. No other properties accepted.",
@@ -328,6 +419,70 @@ fn tool_definitions() -> Value {
                     "rect": {"type": "string", "maxLength": 128},
                     "preview_out": {"type": "string", "maxLength": 1024}
                 }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "crypto_encrypt_execute",
+            "title": "Execute approved encryption for recipients",
+            "description": "Encrypt the input for recipient certificates and publish no-overwrite — ONLY with a valid interactive approval token binding exactly these parameters. The token originates from the human running crypto encrypt-approve in the CLI; forged, stale, replayed or parameter-mismatched approval fails before any execution. Arguments: path, recipients (1-16 DER paths), output (absolute destination), approval (64-char hex token). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "recipients", "output", "approval"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "recipients": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "maxLength": 1024}},
+                    "output": {"type": "string", "maxLength": 1024},
+                    "approval": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+                }
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "crypto_decrypt_execute",
+            "title": "Execute approved envelope decryption",
+            "description": "Decrypt an envelope through the current-user store and publish no-overwrite — ONLY with a valid interactive approval token binding exactly these parameters. Plaintext writes nowhere else. Forged, stale, replayed or mismatched approval fails before any key access. Arguments: path (envelope), output (absolute destination), approval (64-char hex token). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "output", "approval"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "output": {"type": "string", "maxLength": 1024},
+                    "approval": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+                }
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "crypto_encrypt_preview",
+            "title": "Preview encryption for recipient certificates",
+            "description": "Analyze an input file and recipient certificate DER files offline: per-recipient encryption capability, validity and duplicate detection plus the honest algorithm proposal. Performs nothing: no writes, no network, no token or key access. Arguments: path (absolute input path), recipients (array of absolute certificate DER paths, 1-16). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "recipients"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "recipients": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "maxLength": 1024}}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "crypto_decrypt_preview",
+            "title": "Inspect an encrypted envelope structure",
+            "description": "Inspect a CMS envelope offline: recipient count and structural shape. Plaintext is never obtained and key availability is never probed — preview performs no token, key, network or write access. Arguments: path (absolute envelope path). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string", "maxLength": 1024}}
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         },
@@ -400,10 +555,616 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     if name == "document_preview" {
         return call_document_preview_tool(params, id);
     }
+    if name == "token_inspect" {
+        return call_token_inspect_tool(params, id);
+    }
+    if name == "certificate_inspect" {
+        return call_certificate_inspect_tool(params, id);
+    }
+    if name == "form_inspect" {
+        return call_form_inspect_tool(params, id);
+    }
+    if name == "form_preview" {
+        return call_form_preview_tool(params, id);
+    }
+    if name == "doctor_preview" {
+        return call_doctor_preview_tool(params, id);
+    }
+    if name == "doctor_run" {
+        return call_doctor_run_tool(params, id);
+    }
+    if matches!(name, "crypto_encrypt_preview" | "crypto_decrypt_preview") {
+        return call_crypto_preview_tool(name, params, id);
+    }
+    if matches!(name, "crypto_encrypt_execute" | "crypto_decrypt_execute") {
+        return call_crypto_execute_tool(name, params, id);
+    }
+    /// Crypto execute tools: the approval ceremony enforced at the agent
+    /// boundary. Ordering is exact: cheap validation first (arguments,
+    /// scope, destination availability, recipient revalidation), THEN
+    /// approval consumption — atomic, single-use — THEN execution through
+    /// the shared service. Every rejection before consumption leaves the
+    /// token unburned; consumption delegates exactly once.
+    fn call_crypto_execute_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+        use sha2::Digest as _;
+        let Some(Value::Object(arguments)) = params.get("arguments") else {
+            return invalid_params(id, "invalid-tool-arguments");
+        };
+        let fail = |reason: &str| {
+            let payload = json!({"error": reason});
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+                false,
+            )
+        };
+        let read_path_arg = |key: &str| -> Result<String, Value> {
+            match arguments.get(key) {
+                Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => {
+                    if scope_permits(std::path::Path::new(value)) {
+                        Ok(value.clone())
+                    } else {
+                        Err(invalid_params(id, "path-out-of-scope"))
+                    }
+                }
+                _ => Err(invalid_params(id, "missing-or-invalid-path")),
+            }
+        };
+        let input_path = match read_path_arg("path") {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let output_path = match read_path_arg("output") {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let approval = match arguments.get("approval") {
+            Some(Value::String(value))
+                if value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()) =>
+            {
+                value.clone()
+            }
+            _ => return fail("approval-missing-or-malformed"),
+        };
+        let input = match std::fs::read(&input_path) {
+            Ok(bytes) if bytes.len() <= 64 * 1024 * 1024 => bytes,
+            _ => return fail("input-read-failed"),
+        };
+        if std::path::Path::new(&output_path).exists() {
+            return fail("destination-exists");
+        }
+        let (operation, digest, ders) = if name == "crypto_encrypt_execute" {
+            if arguments
+                .keys()
+                .any(|k| !matches!(k.as_str(), "path" | "recipients" | "output" | "approval"))
+            {
+                return invalid_params(id, "unexpected-argument");
+            }
+            let recipients = match arguments.get("recipients") {
+                Some(Value::Array(items)) if !items.is_empty() && items.len() <= 16 => items,
+                _ => return invalid_params(id, "missing-or-invalid-recipients"),
+            };
+            let mut ders = Vec::new();
+            for item in recipients {
+                let Some(cert_path) = item.as_str().filter(|s| !s.is_empty() && s.len() <= 1024)
+                else {
+                    return invalid_params(id, "missing-or-invalid-recipient-path");
+                };
+                if !scope_permits(std::path::Path::new(cert_path)) {
+                    return invalid_params(id, "path-out-of-scope");
+                }
+                match std::fs::read(cert_path) {
+                    Ok(der) if !der.is_empty() && der.len() <= 16 * 1024 => ders.push(der),
+                    _ => return fail("recipient-read-failed"),
+                }
+            }
+            // Recipient revalidation exactly as the CLI execute performs:
+            // approval never blesses a recipient the preview would flag.
+            let captured = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            match crate::encrypt_preview::preview_encrypt(&input, &ders, captured) {
+                Ok(preview) => {
+                    let problematic = preview.recipients.iter().any(|r| {
+                        !r.usage_problems.is_empty()
+                            || r.validity_at_capture != "valid"
+                            || r.encryption_usage == "incapable"
+                    });
+                    if problematic || !preview.duplicates_rejected.is_empty() {
+                        return fail("recipient-problems-block-execution");
+                    }
+                }
+                Err(error) => return fail(error.reason()),
+            }
+            let mut recipient_digests: Vec<String> = ders
+                .iter()
+                .map(|d| format!("{:x}", sha2::Sha256::digest(d)))
+                .collect();
+            recipient_digests.sort();
+            let digest = crate::approvals::param_digest(
+                "crypto-encrypt-execute",
+                &[
+                    format!("{:x}", sha2::Sha256::digest(&input)),
+                    output_path.clone(),
+                    recipient_digests.join(","),
+                ]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            );
+            ("crypto-encrypt-execute", digest, ders)
+        } else {
+            if arguments
+                .keys()
+                .any(|k| !matches!(k.as_str(), "path" | "output" | "approval"))
+            {
+                return invalid_params(id, "unexpected-argument");
+            }
+            let digest = crate::approvals::param_digest(
+                "crypto-decrypt-execute",
+                &[&format!("{:x}", sha2::Sha256::digest(&input)), &output_path],
+            );
+            ("crypto-decrypt-execute", digest, Vec::new())
+        };
+        // THE CEREMONY: consume exactly once — before any execution machinery
+        // runs. Missing, forged, stale, replayed or mismatched approvals all
+        // reject here; nothing executes without consumption succeeding.
+        let directory = match crate::identity::catalog_dir() {
+            Ok(dir) => dir,
+            Err(_) => return fail("approval-registry-unavailable"),
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Err(error) =
+            crate::approvals::consume(&directory, &approval, operation, &digest, now)
+        {
+            let reason = match error {
+                crate::approvals::ApprovalError::ApprovalInvalid => "approval-invalid",
+                crate::approvals::ApprovalError::BindingMismatch => "approval-binding-mismatch",
+                _ => "approval-registry-unavailable",
+            };
+            return fail(reason);
+        }
+        // Consumed — delegation happens exactly once, through the shared service.
+        if name == "crypto_encrypt_execute" {
+            match crate::cms_envelope::envelop_encrypt(&input, &ders) {
+                Ok(envelope) => {
+                    if crate::publish::publish_new_file(
+                        std::path::Path::new(&output_path),
+                        &envelope.bytes,
+                    )
+                    .is_err()
+                    {
+                        return fail("destination-exists");
+                    }
+                    let payload = json!({"recipient_count": envelope.recipient_count, "byte_length": envelope.bytes.len(), "integrity": envelope.integrity});
+                    return success_response(
+                        id,
+                        json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                        false,
+                    );
+                }
+                Err(error) => return fail(error.reason()),
+            }
+        }
+        // decrypt: production user store only — keys never leave their store.
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Security::Cryptography::{
+                CertCloseStore, CertOpenSystemStoreW,
+            };
+            let my: Vec<u16> = "My".encode_utf16().chain(std::iter::once(0)).collect();
+            let store = unsafe { CertOpenSystemStoreW(0, my.as_ptr()) };
+            if store.is_null() {
+                return fail("decrypt-platform-failure");
+            }
+            let outcome = crate::cms_decrypt::decrypt_envelope(&input, &mut [store]);
+            unsafe { CertCloseStore(store, 0) };
+            match outcome {
+                Ok(plaintext) => {
+                    if crate::publish::publish_new_file(
+                        std::path::Path::new(&output_path),
+                        &plaintext,
+                    )
+                    .is_err()
+                    {
+                        return fail("destination-exists");
+                    }
+                    let payload = json!({"byte_length": plaintext.len()});
+                    success_response(
+                        id,
+                        json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                        false,
+                    )
+                }
+                Err(error) => fail(error.reason()),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            fail("authorization-unavailable")
+        }
+    }
+
+    /// Crypto preview tools: same service machinery as the CLI verbs —
+    /// preview performs nothing: no writes, no network, no key or token
+    /// access. Every path passes scope enforcement before any filesystem
+    /// touch; inputs are size-bounded exactly as the CLI bounds them.
+    fn call_crypto_preview_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+        let Some(Value::Object(arguments)) = params.get("arguments") else {
+            return invalid_params(id, "invalid-tool-arguments");
+        };
+        let path = match arguments.get("path") {
+            Some(Value::String(path)) if !path.is_empty() && path.len() <= 1024 => path.clone(),
+            _ => return invalid_params(id, "missing-or-invalid-path"),
+        };
+        if !scope_permits(std::path::Path::new(&path)) {
+            return invalid_params(id, "path-out-of-scope");
+        }
+        let fail = |reason: &str| {
+            let payload = json!({"error": reason});
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+                false,
+            )
+        };
+        let input = match std::fs::read(&path) {
+            Ok(bytes) if bytes.len() <= 64 * 1024 * 1024 => bytes,
+            _ => return fail("input-read-failed"),
+        };
+        if name == "crypto_decrypt_preview" {
+            if arguments.keys().any(|k| k != "path") {
+                return invalid_params(id, "unexpected-argument");
+            }
+            return match crate::encrypt_preview::preview_envelope(&input) {
+                Ok(preview) => {
+                    let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+                    success_response(
+                        id,
+                        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                        false,
+                    )
+                }
+                Err(error) => fail(error.reason()),
+            };
+        }
+        // crypto_encrypt_preview: strict recipients array, every element an
+        // in-scope absolute path, each certificate size-bounded.
+        let recipients = match arguments.get("recipients") {
+            Some(Value::Array(items)) if !items.is_empty() && items.len() <= 16 => items,
+            _ => return invalid_params(id, "missing-or-invalid-recipients"),
+        };
+        if arguments.keys().any(|k| k != "path" && k != "recipients") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        let mut ders = Vec::new();
+        for item in recipients {
+            let Some(cert_path) = item.as_str().filter(|s| !s.is_empty() && s.len() <= 1024) else {
+                return invalid_params(id, "missing-or-invalid-recipient-path");
+            };
+            if !scope_permits(std::path::Path::new(cert_path)) {
+                return invalid_params(id, "path-out-of-scope");
+            }
+            match std::fs::read(cert_path) {
+                Ok(der) if !der.is_empty() && der.len() <= 16 * 1024 => ders.push(der),
+                _ => return fail("recipient-read-failed"),
+            }
+        }
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        match crate::encrypt_preview::preview_encrypt(&input, &ders, captured) {
+            Ok(preview) => {
+                let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
+            }
+            Err(error) => fail(error.reason()),
+        }
+    }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Token/certificate inspection through the agent surface: exact CLI
+/// semantics over explicit synthetic fixtures. Live discovery stays
+/// honestly unsupported; no PIN surface exists here or ever.
+fn call_token_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let fixture = match arguments.get("fixture") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-fixture"),
+    };
+    if arguments.keys().any(|k| k != "fixture") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&fixture)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    match crate::token::discover_fixture(std::path::Path::new(&fixture)) {
+        Ok(report) => {
+            let text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                false,
+            )
+        }
+        Err(_) => fail("token-discovery-failed"),
+    }
+}
+
+fn call_certificate_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let fixture = match arguments.get("fixture") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-fixture"),
+    };
+    let fingerprint = match arguments.get("fingerprint") {
+        None => None,
+        Some(Value::String(value)) if value.len() == 64 => Some(value.clone()),
+        _ => return invalid_params(id, "missing-or-invalid-fingerprint"),
+    };
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "fixture" | "fingerprint"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&fixture)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    match crate::token::inspect_certificates_fixture(
+        std::path::Path::new(&fixture),
+        fingerprint.as_deref(),
+    ) {
+        Ok(inspection) => {
+            let text = serde_json::to_string(&inspection).unwrap_or_else(|_| "{}".into());
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+/// Form tools within the identity privacy boundary: structural
+/// inspection and reference-mapping preview — never vault access,
+/// never values, never a filled document. plan-out writes only
+/// through the atomic no-overwrite publisher to a scoped destination.
+fn call_form_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if arguments.keys().any(|k| k != "path") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let bytes = match crate::pdf_parse::read_path(std::path::Path::new(&path)) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("input-read-failed"),
+    };
+    use sha2::Digest as _;
+    let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let (_, document) = match crate::pdf_parse::parse_bytes(&bytes) {
+        Ok(parsed) => parsed,
+        Err(_) => return fail("form-inspect-unsupported"),
+    };
+    match crate::form_inspect::inspect_forms(&document) {
+        Ok(inspection) => {
+            let payload = json!({
+                "input_sha256": sha256,
+                "inspection": serde_json::to_value(&inspection).unwrap_or(json!({})),
+                "values_read": false,
+                "vault_unlocked": false
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+fn call_form_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let input = match arguments.get("input") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-input"),
+    };
+    let mapping = match arguments.get("mapping") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-mapping"),
+    };
+    let plan_out = match arguments.get("plan_out") {
+        None => None,
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => {
+            if !scope_permits_new_file(std::path::Path::new(value)) {
+                return invalid_params(id, "path-out-of-scope");
+            }
+            Some(value.clone())
+        }
+        _ => return invalid_params(id, "missing-or-invalid-plan-out"),
+    };
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "input" | "mapping" | "plan_out"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&input))
+        || !scope_permits(std::path::Path::new(&mapping))
+    {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let mapping_text = match std::fs::read_to_string(&mapping) {
+        Ok(text) => text,
+        Err(_) => return fail("mapping-unreadable"),
+    };
+    let validated = match crate::form_preview::parse_mapping(&mapping_text) {
+        Ok(validated) => validated,
+        Err(error) => return fail(error.reason()),
+    };
+    let bytes = match crate::pdf_parse::read_path(std::path::Path::new(&input)) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("input-read-failed"),
+    };
+    use sha2::Digest as _;
+    let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let (_, document) = match crate::pdf_parse::parse_bytes(&bytes) {
+        Ok(parsed) => parsed,
+        Err(_) => return fail("preview-input-unsupported"),
+    };
+    let inspection = match crate::form_inspect::inspect_forms(&document) {
+        Ok(inspection) => inspection,
+        Err(error) => return fail(error.reason()),
+    };
+    let mut preview = crate::form_preview::preview_fill(sha256, &inspection, &validated);
+    if let Some(destination) = plan_out {
+        let canonical = json!({
+            "schema": "signet.form.fill.plan.v1",
+            "input_sha256": preview.input_sha256,
+            "identity_ref": preview.identity_ref,
+            "mappings": validated.entries.iter().map(|(target, value_ref)| {
+                json!({"target": target, "value_ref": value_ref})
+            }).collect::<Vec<_>>(),
+        });
+        match crate::publish::publish_new_file(
+            std::path::Path::new(&destination),
+            canonical.to_string().as_bytes(),
+        ) {
+            Ok(()) => preview.persistent_write = true,
+            Err(_) => return fail("plan-out-publish-failed"),
+        }
+    }
+    let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
+}
+
+/// Diagnostic tools: exact CLI semantics. Both are read-only — no
+/// approval ceremony applies because neither signing, writing, token
+/// use nor network access can occur: offline is structural in the run
+/// machinery, and preview executes nothing at all. There is no fix or
+/// repair tool and none may be invented.
+fn call_doctor_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let checks = match parse_doctor_checks(arguments, id) {
+        Ok(checks) => checks,
+        Err(response) => return response,
+    };
+    if arguments.keys().any(|k| k != "checks") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let preview = crate::diagnostics::preview(&checks, Vec::new());
+    let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
+}
+
+fn call_doctor_run_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let checks = match parse_doctor_checks(arguments, id) {
+        Ok(checks) => checks,
+        Err(response) => return response,
+    };
+    if arguments.keys().any(|k| k != "checks") {
+        // Strictness matters most for "online": the network opt-in has
+        // no implementation, so it must reject as an unexpected
+        // argument rather than be silently ignored.
+        return invalid_params(id, "unexpected-argument");
+    }
+    let run = crate::diagnostics::run(&checks);
+    let text = serde_json::to_string(&run).unwrap_or_else(|_| "{}".into());
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
+}
+
+fn parse_doctor_checks(
+    arguments: &Map<String, Value>,
+    id: &Value,
+) -> Result<Vec<crate::diagnostics::LocalCheck>, Value> {
+    match arguments.get("checks") {
+        None => Ok(crate::diagnostics::DEFAULT_CHECKS.to_vec()),
+        Some(Value::String(list)) if !list.is_empty() && list.len() <= 256 => {
+            match crate::diagnostics::LocalCheck::parse_list(list) {
+                Some(checks) => Ok(checks),
+                None => Err(invalid_params(id, "unknown-check-name")),
+            }
+        }
+        Some(_) => Err(invalid_params(id, "missing-or-invalid-checks")),
+    }
 }
 
 /// Document preview through MCP: the exact CLI contract — metadata
