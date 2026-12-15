@@ -63,7 +63,13 @@ fn inventory_is_read_only_with_strict_schemas() {
     // (pdf_sign_execute et al.) legitimately exist but are structurally
     // authorization-unavailable — proven behaviorally in
     // mcp_execute_authorization. What must never exist is a RAW capability.
-    for forbidden in ["raw_sign", "key_export", "pin_enter", "pin_verify", "token_sign"] {
+    for forbidden in [
+        "raw_sign",
+        "key_export",
+        "pin_enter",
+        "pin_verify",
+        "token_sign",
+    ] {
         assert!(
             !stdout.contains(forbidden),
             "no {forbidden} capability exposed"
@@ -71,8 +77,13 @@ fn inventory_is_read_only_with_strict_schemas() {
     }
     // Every exposed execute-shaped tool must carry the authorization
     // honesty contract — never silent execution authority.
-    for execute_tool in ["pdf_sign_execute", "xml_execute", "certificate_export_execute",
-                         "timestamp_execute", "cms_execute"] {
+    for execute_tool in [
+        "pdf_sign_execute",
+        "xml_execute",
+        "certificate_export_execute",
+        "timestamp_execute",
+        "cms_execute",
+    ] {
         if stdout.contains(execute_tool) {
             assert!(
                 stdout.contains("authorization") || stdout.contains("approval"),
