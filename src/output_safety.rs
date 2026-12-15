@@ -19,6 +19,7 @@ const OPERATIONS: &[&str] = &[
     "crypto-encrypt-preview",
     "document-preview",
     "doctor-preview",
+    "doctor-run",
     "file-hash",
     "help",
     "identity-list",

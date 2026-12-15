@@ -129,6 +129,9 @@ enum Invocation {
         checks: Vec<LocalCheck>,
         targets: Vec<NetworkTarget>,
     },
+    DoctorRun {
+        checks: Vec<LocalCheck>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -197,6 +200,14 @@ fn main() -> ExitCode {
                 verify_pdf_path(path, anchors, crls, ocsps, online, json)
             }
             Invocation::McpServe => mcp_serve(),
+            Invocation::DoctorRun { checks } => emit(
+                ResultEnvelope::success(
+                    "doctor-run",
+                    ResultData::DoctorRun(Box::new(diagnostics::run(&checks))),
+                    DOCTOR_WARNINGS,
+                ),
+                json,
+            ),
             Invocation::DoctorPreview { checks, targets } => emit(
                 ResultEnvelope::success(
                     "doctor-preview",
@@ -323,6 +334,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "document-preview"
     } else if token_list {
         "token-list"
+    } else if doctor && positional.get(1).map(|p| p.as_os_str()) == Some(OsStr::new("run")) {
+        "doctor-run"
     } else if doctor {
         "doctor-preview"
     } else if plan_validate {
@@ -440,6 +453,11 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             command if command == OsStr::new("setup") => Ok((Invocation::IdentitySetup, json)),
             _ => Err(invalid(operation)),
         };
+    }
+    if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("run") {
+        return parse_doctor_run(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("doctor-run"));
     }
     if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("preview") {
         return parse_doctor_preview(&positional[2..])
@@ -720,6 +738,28 @@ fn parse_document_preview(args: &[OsString]) -> Option<Invocation> {
         page,
         rect,
         preview_out,
+    })
+}
+
+fn parse_doctor_run(args: &[OsString]) -> Option<Invocation> {
+    let mut checks = None;
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--checks" && index + 1 < args.len() {
+            checks = Some(LocalCheck::parse_list(args[index + 1].to_str()?)?);
+            index += 2;
+        } else if args[index] == "--offline" {
+            index += 1;
+        } else if args[index] == "--online" {
+            // Network diagnostic probes are a later slice: refuse the
+            // opt-in honestly rather than silently ignoring it.
+            return None;
+        } else {
+            return None;
+        }
+    }
+    Some(Invocation::DoctorRun {
+        checks: checks.unwrap_or_else(|| DEFAULT_CHECKS.to_vec()),
     })
 }
 
