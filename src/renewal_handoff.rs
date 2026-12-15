@@ -108,3 +108,19 @@ pub fn execute_handoff(
         certificate_replaced: false,
     })
 }
+
+/// Provenance-honest provider instructions display: no verified guidance
+/// exists until independently retrieved and verified, so the display is
+/// the source-of-truth pointer plus honest absence — never fabricated
+/// currency.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct InstructionsDisplay {
+    pub provider_source_url: &'static str,
+    pub verified_guidance_available: bool,
+    pub retrieval_date: &'static str,
+    pub stale_information: bool,
+    pub verify_at_source: bool,
+    pub endpoint_disclosed: bool,
+    pub online_lookup: &'static str,
+    pub nothing_sensitive_sent: bool,
+}
