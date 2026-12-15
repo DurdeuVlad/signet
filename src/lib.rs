@@ -63,4 +63,6 @@ pub mod token;
 pub mod token_auth;
 pub mod vault;
 pub mod x509;
+pub mod xml_c14n;
 pub mod xml_inspect;
+pub mod xml_sign;
