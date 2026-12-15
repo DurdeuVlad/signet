@@ -4,7 +4,7 @@
 //! overwrites the original; leading zeroes survive (ID01/ID10).
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn dir_for(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("signet-vaultacc-{label}-{}", std::process::id()));
@@ -12,11 +12,7 @@ fn dir_for(label: &str) -> PathBuf {
     dir
 }
 
-fn cli_with_stdin(
-    args: &[&str],
-    stdin_bytes: &[u8],
-    catalog_dir: &PathBuf,
-) -> (String, String, i32) {
+fn cli_with_stdin(args: &[&str], stdin_bytes: &[u8], catalog_dir: &Path) -> (String, String, i32) {
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_signet"))
         .args(args)
         .env("SIGNET_TEST_CATALOG_DIR", catalog_dir)
