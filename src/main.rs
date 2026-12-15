@@ -374,7 +374,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         && positional[1].as_os_str() == OsStr::new("inspect")
         && !positional[2].to_string_lossy().starts_with('-')
     {
-        return Ok((Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())), json));
+        return Ok((
+            Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())),
+            json,
+        ));
     }
     if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("preview") {
         return parse_doctor_preview(&positional[2..])
