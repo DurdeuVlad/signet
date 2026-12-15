@@ -664,11 +664,13 @@ const CRYPTO_WARNINGS: &[&str] = &[
 ];
 
 fn read_crypto_input(path: &PathBuf) -> Result<Vec<u8>, SemanticError> {
-    let bytes = std::fs::read(path).map_err(|_| {
-        SemanticError::with_code(ErrorKind::IoFailure, "input-read-failed")
-    })?;
+    let bytes = std::fs::read(path)
+        .map_err(|_| SemanticError::with_code(ErrorKind::IoFailure, "input-read-failed"))?;
     if bytes.len() > 64 * 1024 * 1024 {
-        return Err(SemanticError::with_code(ErrorKind::InvalidInput, "envelope-input-oversized"));
+        return Err(SemanticError::with_code(
+            ErrorKind::InvalidInput,
+            "envelope-input-oversized",
+        ));
     }
     Ok(bytes)
 }
@@ -676,9 +678,8 @@ fn read_crypto_input(path: &PathBuf) -> Result<Vec<u8>, SemanticError> {
 fn read_recipient_ders(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, SemanticError> {
     let mut ders = Vec::new();
     for path in paths {
-        let der = std::fs::read(path).map_err(|_| {
-            SemanticError::with_code(ErrorKind::IoFailure, "recipient-read-failed")
-        })?;
+        let der = std::fs::read(path)
+            .map_err(|_| SemanticError::with_code(ErrorKind::IoFailure, "recipient-read-failed"))?;
         ders.push(der);
     }
     Ok(ders)
@@ -692,9 +693,8 @@ fn crypto_encrypt_preview(input: PathBuf, recipients: Vec<PathBuf>, json: bool) 
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        signet::encrypt_preview::preview_encrypt(&content, &ders, captured).map_err(|error| {
-            SemanticError::with_code(ErrorKind::InvalidInput, error.reason())
-        })
+        signet::encrypt_preview::preview_encrypt(&content, &ders, captured)
+            .map_err(|error| SemanticError::with_code(ErrorKind::InvalidInput, error.reason()))
     })() {
         Ok(preview) => ResultEnvelope::success(
             "crypto-encrypt-preview",
@@ -741,10 +741,12 @@ fn crypto_encrypt_execute(
                 "duplicate-recipients-block-execution",
             ));
         }
-        let envelope = signet::cms_envelope::envelop_encrypt(&content, &ders)
-            .map_err(|error| SemanticError::with_code(ErrorKind::OperationalFailure, error.reason()))?;
-        signet::publish::publish_new_file(&output, &envelope.bytes)
-            .map_err(|_| SemanticError::with_code(ErrorKind::OperationBlocked, "destination-exists"))?;
+        let envelope = signet::cms_envelope::envelop_encrypt(&content, &ders).map_err(|error| {
+            SemanticError::with_code(ErrorKind::OperationalFailure, error.reason())
+        })?;
+        signet::publish::publish_new_file(&output, &envelope.bytes).map_err(|_| {
+            SemanticError::with_code(ErrorKind::OperationBlocked, "destination-exists")
+        })?;
         Ok((envelope.recipient_count, envelope.bytes.len() as u64))
     })() {
         Ok((recipient_count, byte_length)) => ResultEnvelope::success(
