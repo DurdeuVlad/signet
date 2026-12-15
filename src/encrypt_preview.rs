@@ -74,10 +74,12 @@ fn filetime_to_epoch(high: u32, low: u32) -> i64 {
 /// Key usage bits from the certificate through the platform decoder.
 /// Returns None when the extension is absent (unconstrained) vs Some
 /// bitmask when present.
-fn certificate_key_usage(context: *const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT) -> Option<Option<u32>> {
+fn certificate_key_usage(
+    context: *const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT,
+) -> Option<Option<u32>> {
     use windows_sys::Win32::Security::Cryptography::{
-        CertGetEnhancedKeyUsage, X509_KEY_USAGE, CryptDecodeObject, X509_ASN_ENCODING,
-        CRYPT_BIT_BLOB,
+        CRYPT_BIT_BLOB, CertGetEnhancedKeyUsage, CryptDecodeObject, X509_ASN_ENCODING,
+        X509_KEY_USAGE,
     };
     // First try the key usage extension directly.
     let info = unsafe { &*(*context).pCertInfo };
@@ -133,9 +135,7 @@ fn certificate_key_usage(context: *const windows_sys::Win32::Security::Cryptogra
     }
     let usage = unsafe { &*(buffer.as_ptr() as *const CRYPT_BIT_BLOB) };
     // Convert the bitstring bytes to u32 flags.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(usage.pbData, usage.cbData as usize)
-    };
+    let bytes = unsafe { std::slice::from_raw_parts(usage.pbData, usage.cbData as usize) };
     let mut flags = 0u32;
     for (index, byte) in bytes.iter().enumerate() {
         flags |= (*byte as u32) << (index * 8);
@@ -148,7 +148,10 @@ const KEY_ENCIPHERMENT: u32 = 0x20;
 const DATA_ENCIPHERMENT: u32 = 0x10;
 
 /// Analyze one recipient certificate for encryption selection.
-pub fn analyze_recipient(der: &[u8], captured_at_epoch: i64) -> Result<RecipientReport, EncryptPreviewError> {
+pub fn analyze_recipient(
+    der: &[u8],
+    captured_at_epoch: i64,
+) -> Result<RecipientReport, EncryptPreviewError> {
     use sha2::Digest as _;
     use windows_sys::Win32::Security::Cryptography::{
         CertCreateCertificateContext, CertFreeCertificateContext, PKCS_7_ASN_ENCODING,
@@ -169,20 +172,26 @@ pub fn analyze_recipient(der: &[u8], captured_at_epoch: i64) -> Result<Recipient
     }
     let report = (|| {
         let info = unsafe { &*(*context).pCertInfo };
-        let not_before = filetime_to_epoch(info.NotBefore.dwHighDateTime, info.NotBefore.dwLowDateTime);
-        let not_after = filetime_to_epoch(info.NotAfter.dwHighDateTime, info.NotAfter.dwLowDateTime);
+        let not_before =
+            filetime_to_epoch(info.NotBefore.dwHighDateTime, info.NotBefore.dwLowDateTime);
+        let not_after =
+            filetime_to_epoch(info.NotAfter.dwHighDateTime, info.NotAfter.dwLowDateTime);
         let usage_bits = certificate_key_usage(context);
-        let (encryption_usage, mut problems): (std::string::String, Vec<std::string::String>) = match usage_bits {
-            None => ("unknown".into(), vec!["key-usage-undecodable".to_string()]),
-            Some(None) => ("capable".into(), Vec::new()), // unconstrained
-            Some(Some(bits)) => {
-                if bits & (KEY_ENCIPHERMENT | DATA_ENCIPHERMENT) != 0 {
-                    ("capable".into(), Vec::new())
-                } else {
-                    ("incapable".into(), vec!["key-usage-excludes-encryption".to_string()])
+        let (encryption_usage, mut problems): (std::string::String, Vec<std::string::String>) =
+            match usage_bits {
+                None => ("unknown".into(), vec!["key-usage-undecodable".to_string()]),
+                Some(None) => ("capable".into(), Vec::new()), // unconstrained
+                Some(Some(bits)) => {
+                    if bits & (KEY_ENCIPHERMENT | DATA_ENCIPHERMENT) != 0 {
+                        ("capable".into(), Vec::new())
+                    } else {
+                        (
+                            "incapable".into(),
+                            vec!["key-usage-excludes-encryption".to_string()],
+                        )
+                    }
                 }
-            }
-        };
+            };
         let validity = if captured_at_epoch < not_before {
             problems.push("certificate-not-yet-valid".into());
             "not-yet-valid"
@@ -261,8 +270,8 @@ pub struct EnvelopePreview {
 
 pub fn preview_envelope(cms: &[u8]) -> Result<EnvelopePreview, EncryptPreviewError> {
     use windows_sys::Win32::Security::Cryptography::{
-        CMSG_TYPE_PARAM, CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate,
-        PKCS_7_ASN_ENCODING, X509_ASN_ENCODING, CMSG_ENVELOPED,
+        CMSG_ENVELOPED, CMSG_TYPE_PARAM, CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode,
+        CryptMsgUpdate, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
     if cms.is_empty() || cms.len() > 16 * 1024 * 1024 {
         return Err(EncryptPreviewError::EnvelopeMalformed);
@@ -287,7 +296,13 @@ pub fn preview_envelope(cms: &[u8]) -> Result<EnvelopePreview, EncryptPreviewErr
         let mut msg_type = 0u32;
         let mut size = size_of::<u32>() as u32;
         if unsafe {
-            CryptMsgGetParam(message, CMSG_TYPE_PARAM, 0, &mut msg_type as *mut _ as *mut _, &mut size)
+            CryptMsgGetParam(
+                message,
+                CMSG_TYPE_PARAM,
+                0,
+                &mut msg_type as *mut _ as *mut _,
+                &mut size,
+            )
         } == 0
         {
             return None;

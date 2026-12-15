@@ -4,7 +4,7 @@
 //! (issue #67 slice B): CLI semantic parity through the agent surface,
 //! no PIN exposure, scope fail-closed, serials never leaked.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Digest as _;
 use sha2::Sha256;
 use std::io::Write as _;
@@ -80,20 +80,30 @@ fn serve(lines: &[String], scope: &std::path::Path) -> Vec<Value> {
 }
 
 fn payload(frame: &Value) -> Value {
-    serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap_or("{}"))
-        .expect("payload parses")
+    serde_json::from_str(
+        frame["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("{}"),
+    )
+    .expect("payload parses")
 }
 
 #[test]
 fn token_inspect_matches_cli_semantics_without_login() {
     let fx = fixture("list");
     let good = fx.to_string_lossy().replace('\\', "/");
-    let responses = serve(&[frame(1, "token_inspect", &format!(r#""fixture":"{good}""#))], fx.parent().unwrap());
+    let responses = serve(
+        &[frame(1, "token_inspect", &format!(r#""fixture":"{good}""#))],
+        fx.parent().unwrap(),
+    );
     assert_eq!(responses.len(), 1);
     let report = payload(&responses[0]);
     assert_eq!(report["login_used"], false, "never a login");
     assert_eq!(report["tokens"][0]["certificate_state"], "public");
-    assert!(report["tokens"][0]["selector"].as_str().unwrap().len() == 64, "opaque selector");
+    assert!(
+        report["tokens"][0]["selector"].as_str().unwrap().len() == 64,
+        "opaque selector"
+    );
     assert!(
         !responses[0].to_string().contains("7777"),
         "token serial never crosses the MCP boundary: {}",
@@ -107,7 +117,11 @@ fn certificate_inspect_matches_cli_semantics_with_exact_selection() {
     let good = fx.to_string_lossy().replace('\\', "/");
     let fp = fingerprint(&der(11));
     let responses = serve(
-        &[frame(1, "certificate_inspect", &format!(r#""fixture":"{good}","fingerprint":"{fp}""#))],
+        &[frame(
+            1,
+            "certificate_inspect",
+            &format!(r#""fixture":"{good}","fingerprint":"{fp}""#),
+        )],
         fx.parent().unwrap(),
     );
     let data = payload(&responses[0]);
@@ -120,7 +134,15 @@ fn certificate_inspect_matches_cli_semantics_with_exact_selection() {
     // CLI parity cross-check: same fixture through the CLI yields the
     // same certificate metadata object.
     let cli_out = Command::new(env!("CARGO_BIN_EXE_signet"))
-        .args(["cert", "inspect", "--fixture", &good, "--fingerprint", &fp, "--json"])
+        .args([
+            "cert",
+            "inspect",
+            "--fixture",
+            &good,
+            "--fingerprint",
+            &fp,
+            "--json",
+        ])
         .output()
         .unwrap();
     let cli: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
@@ -136,7 +158,11 @@ fn missing_certificate_rejects_with_exact_reason_through_mcp() {
     let good = fx.to_string_lossy().replace('\\', "/");
     let absent = "cd".repeat(32);
     let responses = serve(
-        &[frame(1, "certificate_inspect", &format!(r#""fixture":"{good}","fingerprint":"{absent}""#))],
+        &[frame(
+            1,
+            "certificate_inspect",
+            &format!(r#""fixture":"{good}","fingerprint":"{absent}""#),
+        )],
         fx.parent().unwrap(),
     );
     assert!(
@@ -193,7 +219,16 @@ fn scope_violations_fail_closed_and_no_pin_surface_exists() {
     // No tool named or shaped for token authentication: naive substring
     // trips on legitimate words like "authorization" — the contract is
     // the absence of an auth-capable operation, not the string.
-    assert!(!inventory.contains("\"name\":\"auth\""), "no auth tool exposed");
-    assert!(!inventory.contains("token_auth"), "no token-auth tool exposed");
-    assert!(!inventory.contains("certificate_export_execute"), "no premature execute");
+    assert!(
+        !inventory.contains("\"name\":\"auth\""),
+        "no auth tool exposed"
+    );
+    assert!(
+        !inventory.contains("token_auth"),
+        "no token-auth tool exposed"
+    );
+    assert!(
+        !inventory.contains("certificate_export_execute"),
+        "no premature execute"
+    );
 }
