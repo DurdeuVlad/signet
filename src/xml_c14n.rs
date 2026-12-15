@@ -16,6 +16,8 @@ pub enum C14nError {
     Malformed,
     /// CDATA is outside the bounded input profile.
     UnsupportedCdata,
+    /// A duplicate unique-ID attribute — wrapping-attack vector.
+    DuplicateId,
 }
 
 impl C14nError {
@@ -23,6 +25,7 @@ impl C14nError {
         match self {
             Self::Malformed => "xml-malformed",
             Self::UnsupportedCdata => "xml-unsupported-cdata",
+            Self::DuplicateId => "xml-duplicate-id",
         }
     }
 }
@@ -149,6 +152,7 @@ fn canonicalize_impl(
     let mut stack: Vec<OpenElement> = Vec::new();
     let mut window_depth: Option<usize> = None;
     let mut skip_depth: usize = 0;
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     loop {
         let event = reader.read_event().map_err(|_| C14nError::Malformed)?;
@@ -181,6 +185,9 @@ fn canonicalize_impl(
                     } else if let Some(prefix) = key.strip_prefix("xmlns:") {
                         declared.push((prefix.to_string(), value));
                     } else {
+                        if is_id_attribute(&key) && !seen_ids.insert(value.clone()) {
+                            return Err(C14nError::DuplicateId);
+                        }
                         if let TargetSpec::Id(want) = &spec {
                             target_hit |= is_id_attribute(&key) && value == *want;
                         }
