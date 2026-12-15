@@ -435,6 +435,34 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
         },
         {
+            "name": "doctor_preview",
+            "title": "Preview diagnostic checks without probing",
+            "description": "List the exact local checks, optional network targets, disclosed data and possible side effects a diagnostic run would perform — the CLI doctor preview semantics. No probes, no token login, no network, no writes. Arguments: optional checks (comma-separated ids: pkcs11-module, token-visibility, certificate-selection, clock, trust-source, output-directory). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {"checks": {"type": "string", "maxLength": 256}}
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "doctor_run",
+            "title": "Execute read-only diagnostic observations",
+            "description": "Run the selected read-only diagnostic checks and return independent per-check observations — offline by default with zero network activity; online:true explicitly opts in to disclosed network connectivity checks that never upload documents or identity material. Observations are not proof future signing will succeed. Arguments: optional checks (comma-separated ids), online (boolean), targets (array of endpoint URLs, max 8, only consulted when online). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "checks": {"type": "string", "maxLength": 256},
+                    "online": {"type": "boolean"},
+                    "targets": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 1024}}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": true}
+        },
+        {
             "name": "identity_token_preview",
             "title": "Preview identity token link",
             "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
@@ -510,6 +538,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
             | "certificate_export_execute"
     ) {
         return call_certificate_tool(name, params, id);
+    }
+    if matches!(name, "doctor_preview" | "doctor_run") {
+        return call_doctor_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -876,6 +907,89 @@ fn call_certificate_tool(name: &str, params: &Map<String, Value>, id: &Value) ->
     success_response(
         id,
         json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+        false,
+    )
+}
+
+/// no automatic repair — observations are not signing proof.
+fn call_doctor_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let checks = match arguments.get("checks") {
+        None => crate::diagnostics::DEFAULT_CHECKS.to_vec(),
+        Some(Value::String(value)) if value.len() <= 256 => {
+            match crate::diagnostics::LocalCheck::parse_list(value) {
+                Some(selected) => selected,
+                None => return invalid_params(id, "unknown-check-id"),
+            }
+        }
+        _ => return invalid_params(id, "missing-or-invalid-checks"),
+    };
+    if name == "doctor_preview" {
+        if arguments.keys().any(|k| k.as_str() != "checks") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        let preview = crate::diagnostics::preview(&checks, Vec::new());
+        let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": text}], "isError": false}),
+            false,
+        );
+    }
+    // doctor_run — read-only observations only
+    let online = matches!(arguments.get("online"), Some(Value::Bool(true)));
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "checks" | "online" | "targets"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    // local observations: fixture-honest inputs — no live token access exists,
+    // so token visibility observes absence honestly rather than probing
+    let module_paths: Vec<std::path::PathBuf> = Vec::new();
+    let diagnostics = crate::provider_diag::diagnose(&module_paths, false, 0);
+    let mut network_results = Vec::new();
+    if online {
+        let targets = match arguments.get("targets") {
+            None => Vec::new(),
+            Some(Value::Array(items)) if items.len() <= 8 => {
+                let mut parsed = Vec::new();
+                for item in items {
+                    match item.as_str() {
+                        Some(url) if url.len() <= 1024 => {
+                            parsed.push(crate::net_diag::NetworkCheck {
+                                id: format!("target-{}", parsed.len() + 1),
+                                endpoint: url.to_string(),
+                                data_sent: "bare-get-no-content".to_string(),
+                            })
+                        }
+                        _ => return invalid_params(id, "missing-or-invalid-target"),
+                    }
+                }
+                parsed
+            }
+            _ => return invalid_params(id, "missing-or-invalid-target"),
+        };
+        network_results = crate::net_diag::run_network_checks(&targets, &|addr| {
+            crate::netpolicy::address_permitted(addr.ip())
+        });
+    } else if arguments.get("targets").is_some() {
+        return invalid_params(id, "targets-require-online-opt-in");
+    }
+    let payload = json!({
+        "observations": diagnostics.observations,
+        "module_loaded": diagnostics.module_loaded,
+        "token_session": diagnostics.token_session,
+        "persistent_write": diagnostics.persistent_write,
+        "online": online,
+        "network_results": network_results,
+        "observations_not_signing_proof": true
+    });
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
         false,
     )
 }

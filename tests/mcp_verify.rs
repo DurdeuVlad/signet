@@ -127,6 +127,8 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "certificate_inspect",
             "certificate_export_preview",
             "certificate_export_execute",
+            "doctor_preview",
+            "doctor_run",
             "identity_token_preview"
         ]
     );
