@@ -47,10 +47,11 @@ fn platform_verifies(cms: &[u8], content: &[u8]) -> bool {
     }
 }
 
-
 fn signed(content: &[u8]) -> (SyntheticSigner, Vec<u8>) {
     let signer = SyntheticSigner::generate().expect("signer generates");
-    let message = signer.sign_detached(&[content]).expect("signature produces");
+    let message = signer
+        .sign_detached(&[content])
+        .expect("signature produces");
     (signer, message)
 }
 
@@ -97,11 +98,10 @@ fn absent_target_refuses_before_any_cryptographic_call() {
         "out-of-range refuses distinctly: {outcome:?}"
     );
     let far = signer.countersign(&message, u32::MAX);
-    assert!(matches!(far, Err(CmsError::CountersignTargetAbsent)));    // Garbage and empty input fail closed — never countersigned.
+    assert!(matches!(far, Err(CmsError::CountersignTargetAbsent))); // Garbage and empty input fail closed — never countersigned.
     assert!(signer.countersign(b"not a cms message at all", 0).is_err());
     assert!(signer.countersign(&[], 0).is_err());
 }
-
 
 // ---- strongest proof: platform verification of the countersignature
 // against the exact signature octets, via independent machinery ----
@@ -252,9 +252,7 @@ fn extract_countersignature_signer_info(signer_info: &[u8]) -> Option<Vec<u8>> {
 
 #[test]
 fn countersignature_validates_against_the_selected_signature_value() {
-    use windows_sys::Win32::Security::Cryptography::{
-        PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
-    };
+    use windows_sys::Win32::Security::Cryptography::{PKCS_7_ASN_ENCODING, X509_ASN_ENCODING};
     let content = b"platform verification evidence";
     let (_content_signer, message) = signed(content);
     let countersigner = SyntheticSigner::generate().unwrap();
@@ -266,9 +264,10 @@ fn countersignature_validates_against_the_selected_signature_value() {
     // Second parameter: the countersignature's encoded SignerInfo,
     // extracted from the message's canonical DER — the param retrieval
     // is struct-serialized, not walkable.
-    let target_der = extract_target_signer_info_der(&countersigned).expect("target signer info DER walkable");
-    let countersig_info =
-        extract_countersignature_signer_info(&target_der).expect("counterSign attribute extractable");
+    let target_der =
+        extract_target_signer_info_der(&countersigned).expect("target signer info DER walkable");
+    let countersig_info = extract_countersignature_signer_info(&target_der)
+        .expect("counterSign attribute extractable");
 
     // Cert-explicit verification: the synthetic countersigner is in no
     // store, so the cert is created from its public DER and passed
@@ -281,7 +280,10 @@ fn countersignature_validates_against_the_selected_signature_value() {
     let cert_context = unsafe {
         CertCreateCertificateContext(X509_ASN_ENCODING, cert_der.as_ptr(), cert_der.len() as u32)
     };
-    assert!(!cert_context.is_null(), "cert context created from public DER");
+    assert!(
+        !cert_context.is_null(),
+        "cert context created from public DER"
+    );
     let verified = unsafe {
         CryptMsgVerifyCountersignatureEncodedEx(
             0,
@@ -312,7 +314,11 @@ fn countersignature_validates_against_the_selected_signature_value() {
     let other_der = extract_target_signer_info_der(&other_message).expect("other target DER");
     let cert_der2 = countersigner.certificate_der();
     let cert_context2 = unsafe {
-        CertCreateCertificateContext(X509_ASN_ENCODING, cert_der2.as_ptr(), cert_der2.len() as u32)
+        CertCreateCertificateContext(
+            X509_ASN_ENCODING,
+            cert_der2.as_ptr(),
+            cert_der2.len() as u32,
+        )
     };
     let wrong = unsafe {
         CryptMsgVerifyCountersignatureEncodedEx(
@@ -337,4 +343,3 @@ fn countersignature_validates_against_the_selected_signature_value() {
          binding is exact, not structural"
     );
 }
-

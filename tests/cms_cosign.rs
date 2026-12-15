@@ -10,7 +10,9 @@ use signet::cms_sign::SyntheticSigner;
 
 fn signed_encapsulated(content: &[u8]) -> (SyntheticSigner, Vec<u8>) {
     let signer = SyntheticSigner::generate().expect("signer generates");
-    let message = signer.sign_encapsulated(&[content]).expect("signature produces");
+    let message = signer
+        .sign_encapsulated(&[content])
+        .expect("signature produces");
     (signer, message)
 }
 
@@ -48,10 +50,20 @@ fn signer_count(cms: &[u8]) -> u32 {
         CryptMsgUpdate, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
     let handle = unsafe {
-        CryptMsgOpenToDecode(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, 0, 0, ptr::null(), ptr::null())
+        CryptMsgOpenToDecode(
+            X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+            0,
+            0,
+            0,
+            ptr::null(),
+            ptr::null(),
+        )
     };
     assert!(!handle.is_null());
-    assert_ne!(unsafe { CryptMsgUpdate(handle, cms.as_ptr(), cms.len() as u32, 1) }, 0);
+    assert_ne!(
+        unsafe { CryptMsgUpdate(handle, cms.as_ptr(), cms.len() as u32, 1) },
+        0
+    );
     let mut count = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
     assert_ne!(
@@ -77,7 +89,10 @@ fn cosign_preserves_first_signature_and_both_independently_verify() {
     let content = b"cosign acceptance content";
     let (_first, message) = signed_encapsulated(content);
     assert_eq!(signer_count(&message), 1);
-    assert!(platform_verifies_signer(&message, 0), "first verifies alone");
+    assert!(
+        platform_verifies_signer(&message, 0),
+        "first verifies alone"
+    );
 
     let second = SyntheticSigner::generate().unwrap();
     let cosigned = second.cosign(&message).expect("cosign succeeds");
@@ -88,13 +103,19 @@ fn cosign_preserves_first_signature_and_both_independently_verify() {
     let at0 = platform_verifies_signer(&cosigned, 0);
     let at1 = platform_verifies_signer(&cosigned, 1);
     eprintln!("verify index0={at0} index1={at1}");
-    assert!(at0 && at1, "both signatures independently verify (DER SET ordering is canonical — positions are not attachment order)");
+    assert!(
+        at0 && at1,
+        "both signatures independently verify (DER SET ordering is canonical — positions are not attachment order)"
+    );
 }
 
 #[test]
 fn cosign_of_invalid_input_rejects_before_signing() {
     let signer = SyntheticSigner::generate().unwrap();
-    assert!(signer.cosign(b"not a cms message at all").is_err(), "garbage rejects");
+    assert!(
+        signer.cosign(b"not a cms message at all").is_err(),
+        "garbage rejects"
+    );
     assert!(signer.cosign(&[]).is_err(), "empty rejects");
     // A structurally valid CMS that is NOT signed data — an envelope —
     // carries no signers and must reject at the validity gate. Any
@@ -102,7 +123,10 @@ fn cosign_of_invalid_input_rejects_before_signing() {
     // the decode boundary rather than producing a mutant.
     let (_first, message) = signed_encapsulated(b"truncation base");
     let truncated = &message[..message.len() / 2];
-    assert!(signer.cosign(truncated).is_err(), "truncated input rejects before signing");
+    assert!(
+        signer.cosign(truncated).is_err(),
+        "truncated input rejects before signing"
+    );
 }
 
 #[test]
@@ -122,8 +146,6 @@ fn cosign_composes_into_three_independent_signatures() {
     }
 }
 
-
-
 #[test]
 fn detached_input_rejects_distinctly_before_signing() {
     // The platform decode handle of a detached message never carries
@@ -131,8 +153,12 @@ fn detached_input_rejects_distinctly_before_signing() {
     // bytes. Co-signing therefore refuses detached input distinctly
     // rather than producing a false signature.
     let signer = SyntheticSigner::generate().unwrap();
-    let detached = signer.sign_detached(&[b"detached content"]).expect("detached signature");
-    let error = signer.cosign(&detached).expect_err("detached input must refuse");
+    let detached = signer
+        .sign_detached(&[b"detached content"])
+        .expect("detached signature");
+    let error = signer
+        .cosign(&detached)
+        .expect_err("detached input must refuse");
     let rendered = format!("{error:?}");
     assert!(
         rendered.contains("cosign-detached-unsupported"),

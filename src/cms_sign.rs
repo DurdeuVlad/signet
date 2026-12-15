@@ -15,12 +15,13 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Cryptography::{
-    AT_SIGNATURE, CMSG_CONTENT_PARAM, CMSG_ENCODED_MESSAGE, CMSG_SIGNER_COUNT_PARAM, CMSG_SIGNER_ENCODE_INFO,
-    CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET, CRYPT_SIGN_MESSAGE_PARA,
-    CertCreateSelfSignCertificate, CertFreeCertificateContext, CertStrToNameW,
-    CryptAcquireContextW, CryptDestroyKey, CryptGenKey, CryptMsgClose, CryptMsgCountersign,
-    CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate, CryptReleaseContext, CryptSignMessage,
-    PKCS_7_ASN_ENCODING, PROV_RSA_AES, X509_ASN_ENCODING, szOID_RSA_SHA256RSA,
+    AT_SIGNATURE, CMSG_CONTENT_PARAM, CMSG_ENCODED_MESSAGE, CMSG_SIGNER_COUNT_PARAM,
+    CMSG_SIGNER_ENCODE_INFO, CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET,
+    CRYPT_SIGN_MESSAGE_PARA, CertCreateSelfSignCertificate, CertFreeCertificateContext,
+    CertStrToNameW, CryptAcquireContextW, CryptDestroyKey, CryptGenKey, CryptMsgClose,
+    CryptMsgCountersign, CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate,
+    CryptReleaseContext, CryptSignMessage, PKCS_7_ASN_ENCODING, PROV_RSA_AES, X509_ASN_ENCODING,
+    szOID_RSA_SHA256RSA,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -309,7 +310,13 @@ impl SyntheticSigner {
         // supported co-signing shape.
         let mut content_size = 0u32;
         let content_sized = unsafe {
-            CryptMsgGetParam(handle, CMSG_CONTENT_PARAM, 0, ptr::null_mut(), &mut content_size)
+            CryptMsgGetParam(
+                handle,
+                CMSG_CONTENT_PARAM,
+                0,
+                ptr::null_mut(),
+                &mut content_size,
+            )
         };
         if content_sized == 0 || content_size == 0 {
             return Err(CmsError::PlatformFailed("cosign-detached-unsupported", 0));
@@ -345,7 +352,10 @@ impl SyntheticSigner {
         // cross-tool failure: "signer certificate not found").
         let cert_context = unsafe { &*self.certificate.0 };
         let cert_der = unsafe {
-            std::slice::from_raw_parts(cert_context.pbCertEncoded, cert_context.cbCertEncoded as usize)
+            std::slice::from_raw_parts(
+                cert_context.pbCertEncoded,
+                cert_context.cbCertEncoded as usize,
+            )
         };
         let mut cert_blob = CRYPT_INTEGER_BLOB {
             cbData: cert_der.len() as u32,
@@ -365,7 +375,9 @@ impl SyntheticSigner {
             }));
         }
         let mut size = 0u32;
-        let sized = unsafe { CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size) };
+        let sized = unsafe {
+            CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size)
+        };
         if sized == 0 || size == 0 {
             return Err(CmsError::PlatformFailed("cosign-size", unsafe {
                 GetLastError()
@@ -396,7 +408,8 @@ impl SyntheticSigner {
     pub fn certificate_der(&self) -> Vec<u8> {
         unsafe {
             let context = &*self.certificate.0;
-            std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize).to_vec()
+            std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize)
+                .to_vec()
         }
     }
 
@@ -482,14 +495,17 @@ impl SyntheticSigner {
             ..Default::default()
         };
         signer_info.Anonymous.hCryptProv = self._provider.handle;
-        let countersigned = unsafe { CryptMsgCountersign(handle, signer_index, 1, &raw const signer_info) };
+        let countersigned =
+            unsafe { CryptMsgCountersign(handle, signer_index, 1, &raw const signer_info) };
         if countersigned == 0 {
             return Err(CmsError::PlatformFailed("countersign-encode", unsafe {
                 GetLastError()
             }));
         }
         let mut size = 0u32;
-        let sized = unsafe { CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size) };
+        let sized = unsafe {
+            CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size)
+        };
         if sized == 0 || size == 0 {
             return Err(CmsError::PlatformFailed("countersign-size", unsafe {
                 GetLastError()
