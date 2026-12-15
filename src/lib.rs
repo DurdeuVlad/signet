@@ -5,6 +5,7 @@ pub mod batch_journal;
 pub mod batch_preview;
 pub mod cert_compare;
 pub mod certchain;
+pub mod cms_decrypt;
 pub mod cms_envelope;
 pub mod cms_sign;
 pub mod diagnostics;
