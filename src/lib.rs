@@ -53,6 +53,7 @@ pub mod sign_perform;
 pub mod signer;
 pub mod staging;
 pub mod timestamp_preview;
+pub mod timestamp_request;
 pub mod timestamp_validate;
 pub mod token;
 pub mod token_auth;
