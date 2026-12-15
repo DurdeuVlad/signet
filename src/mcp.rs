@@ -549,6 +549,49 @@ fn tool_definitions() -> Value {
             "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
             "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false, "required": ["identity_id"], "properties": {"identity_id": {"type": "string", "maxLength": 128}}},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "cms_preview",
+            "title": "Preview a CMS/P7 operation without side effects",
+            "description": "Validate one CMS object and report the operation preview exactly as the CLI verb: structural inspection, signer fingerprints, destination discipline, no-overwrite status. Zero network, token or write activity; preview is not authorization. Arguments: path (CMS/P7 file), operation (sign|verify|encrypt|decrypt|extract); output required for write operations, rejected for verify. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "operation"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "operation": {"type": "string", "maxLength": 32},
+                    "output": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "cms_inspect",
+            "title": "Inspect a CMS object read-only and offline",
+            "description": "Report the structural facts of one CMS/P7 object — content type, signer count, signer identifiers — exactly as the CLI read-only inspection. Offline, no signing consent, no network, no writes. Arguments: path. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "cms_execute",
+            "title": "Execute an authorized CMS operation",
+            "description": "Execute a review-approved CMS operation plan. Authorization honesty: approval must originate from the human in the interactive CLI session — an MCP host cannot mint approval, and no interactive-origin binding exists yet, so every execute reports authorization-unavailable rather than degrading to unauthenticated signing or decryption. Arguments: plan (string). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["plan"],
+                "properties": {"plan": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
         }
     ])
 }
@@ -631,6 +674,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "timestamp_preview" | "timestamp_execute") {
         return call_timestamp_tool(name, params, id);
+    }
+    if matches!(name, "cms_preview" | "cms_inspect" | "cms_execute") {
+        return call_cms_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -1584,4 +1630,101 @@ fn error_response(id: Value, code: i64, message: &'static str, data: Option<Valu
         error["data"] = data;
     }
     json!({"jsonrpc": "2.0", "id": id, "error": error})
+}
+
+/// CMS/P7 tools: preview and inspection delegate to the exact CLI
+/// machinery over bounded scoped input; execute is structurally
+/// authorization-unavailable because approval must originate interactively.
+fn call_cms_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    const MAX_CMS_BYTES: usize = 16 * 1024 * 1024;
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if name == "cms_execute" {
+        if arguments.keys().any(|k| k.as_str() != "plan") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        let payload = json!({
+            "error": "authorization-unavailable",
+            "detail": "CMS execution requires interactively-originated approval; an MCP host cannot mint it. The CLI is the supported path.",
+            "executed": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        );
+    }
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let bytes = match std::fs::read(std::path::Path::new(&path)) {
+        Ok(bytes) if bytes.len() <= MAX_CMS_BYTES => bytes,
+        Ok(_) => return invalid_params(id, "input-too-large"),
+        Err(_) => return fail("input-unreadable"),
+    };
+    if name == "cms_inspect" {
+        if arguments.keys().any(|k| k.as_str() != "path") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        return match crate::cms_inspect::inspect(&bytes) {
+            Ok(inspection) => {
+                let payload = json!({
+                    "content_type": inspection.content_type,
+                    "encapsulated": inspection.encapsulated,
+                    "input_sha256": inspection.input_sha256,
+                    "content_sha256": inspection.content_sha256,
+                    "signer_count": inspection.signer_count,
+                    "certificate_count": inspection.certificate_count,
+                });
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                    false,
+                )
+            }
+            Err(_) => fail("malformed-or-unsupported-input"),
+        };
+    }
+    let operation = match arguments.get("operation") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 32 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-operation"),
+    };
+    let output = match arguments.get("output") {
+        None => None,
+        Some(Value::String(value)) if value.len() <= 1024 => Some(value.clone()),
+        _ => return invalid_params(id, "missing-or-invalid-output"),
+    };
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "path" | "operation" | "output"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    match crate::cms_preview::preview_cms(&bytes, &operation, output.as_deref()) {
+        Ok(preview) => {
+            let payload = json!({
+                "preview": preview,
+                "preview_is_not_authorization": true
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
 }
