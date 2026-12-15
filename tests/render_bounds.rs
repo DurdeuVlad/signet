@@ -117,10 +117,7 @@ fn concurrency_ceiling_is_bounded_and_honest() {
         src.contains("RendererBusy"),
         "saturation is a bounded refusal"
     );
-    assert!(
-        MAX_CONCURRENT_RENDERERS <= 16,
-        "ceiling is a small bound, not a formality"
-    );
+    const { assert!(MAX_CONCURRENT_RENDERERS <= 16) };
     // No unbounded queue exists anywhere in the render path.
     assert!(
         !src.contains("VecDeque") && !src.contains("BinaryHeap") && !src.contains("channel().1"),
