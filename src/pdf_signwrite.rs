@@ -58,10 +58,29 @@ struct ObjectToWrite {
 /// Build the unsigned revision: original bytes verbatim plus the
 /// appended signature revision with a zeroed hole. The byte-range
 /// values are already final — the hole geometry never moves afterward.
+/// Document-timestamp revision shape: the signature dictionary is
+/// `/Type /DocTimeStamp` with `/SubFilter /ETSI.RFC3161` and carries
+/// no signing-time string — the timestamp token IS the time evidence.
+pub fn prepare_timestamp_revision(
+    input: &[u8],
+    field_name: &str,
+) -> Result<PreparedRevision, WriteError> {
+    prepare_revision_typed(input, field_name, "", true)
+}
+
 pub fn prepare_revision(
     input: &[u8],
     field_name: &str,
     signing_time: &str,
+) -> Result<PreparedRevision, WriteError> {
+    prepare_revision_typed(input, field_name, signing_time, false)
+}
+
+fn prepare_revision_typed(
+    input: &[u8],
+    field_name: &str,
+    signing_time: &str,
+    document_timestamp: bool,
 ) -> Result<PreparedRevision, WriteError> {
     if !field_name
         .bytes()
@@ -72,10 +91,11 @@ pub fn prepare_revision(
     // The signing time is interpolated into the signature dictionary;
     // anything outside the PDF date charset could break out of the /M
     // string and inject dictionary content or a fake hole marker.
-    if signing_time.len() > 32
-        || !signing_time
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'+' | b'-' | b'\''))
+    if !document_timestamp
+        && (signing_time.len() > 32
+            || !signing_time.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'+' | b'-' | b'\'')
+            }))
     {
         return Err(WriteError::InvalidFieldName);
     }
@@ -125,13 +145,22 @@ pub fn prepare_revision(
     // the hole position inside the body is known structurally — never by
     // scanning for a marker that crafted input could imitate.
     let signature_parts = |byte_range: [u64; 4]| -> (String, String) {
-        let prefix = format!(
-            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached\n\
-             /M ({signing_time})\n\
-             /ByteRange [{} {} {} {}]\n\
-             /Contents <",
-            byte_range[0], byte_range[1], byte_range[2], byte_range[3],
-        );
+        let prefix = if document_timestamp {
+            format!(
+                "<< /Type /DocTimeStamp /Filter /Adobe.PPKLite /SubFilter /ETSI.RFC3161
+                 /ByteRange [{} {} {} {}]
+                 /Contents <",
+                byte_range[0], byte_range[1], byte_range[2], byte_range[3],
+            )
+        } else {
+            format!(
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached
+                 /M ({signing_time})
+                 /ByteRange [{} {} {} {}]
+                 /Contents <",
+                byte_range[0], byte_range[1], byte_range[2], byte_range[3],
+            )
+        };
         (prefix, ">\n>>".to_string())
     };
 

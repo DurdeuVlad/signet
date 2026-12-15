@@ -36,19 +36,46 @@ pub fn perform_invisible_signing(
     field_name: &str,
     output_path: &Path,
 ) -> PerformOutcome {
-    let signing_time = pdf_time_now();
-    let mut prepared = match prepare_revision(input_bytes, field_name, &signing_time) {
-        Ok(prepared) => prepared,
-        Err(WriteError::Unsupported | WriteError::InvalidFieldName) => {
-            return PerformOutcome::UnsupportedInput;
-        }
-        Err(WriteError::RandomUnavailable) => return PerformOutcome::SigningFailed,
-    };
     let signer = match SyntheticSigner::generate() {
         Ok(signer) => signer,
         Err(CmsError::PlatformFailed(_, _) | CmsError::InvalidOutput) => {
             return PerformOutcome::SigningFailed;
         }
+    };
+    let signed = match sign_pdf_bytes(input_bytes, field_name, &signer) {
+        Ok(bytes) => bytes,
+        Err(SignBytesError::UnsupportedInput) => return PerformOutcome::UnsupportedInput,
+        Err(SignBytesError::SigningFailed) => return PerformOutcome::SigningFailed,
+    };
+    // From here the signing invocation has happened: any publish
+    // ambiguity is the unknown terminal state, never a retry.
+    match publish_new_file(output_path, &signed) {
+        Ok(()) => PerformOutcome::Signed,
+        Err(_) => PerformOutcome::Unknown,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignBytesError {
+    UnsupportedInput,
+    SigningFailed,
+}
+
+/// In-memory signing core: produce the complete signed PDF bytes without
+/// any filesystem decision. Batch execution depends on this separation —
+/// publishing there is journal-controlled, never the signer's choice.
+pub fn sign_pdf_bytes(
+    input_bytes: &[u8],
+    field_name: &str,
+    signer: &SyntheticSigner,
+) -> Result<Vec<u8>, SignBytesError> {
+    let signing_time = pdf_time_now();
+    let mut prepared = match prepare_revision(input_bytes, field_name, &signing_time) {
+        Ok(prepared) => prepared,
+        Err(WriteError::Unsupported | WriteError::InvalidFieldName) => {
+            return Err(SignBytesError::UnsupportedInput);
+        }
+        Err(WriteError::RandomUnavailable) => return Err(SignBytesError::SigningFailed),
     };
     // Sign exactly the ranges the dictionary declares — both sides must
     // always agree, so they derive from the same source of truth.
@@ -57,17 +84,12 @@ pub fn perform_invisible_signing(
     let second = &prepared.bytes[c as usize..(c + d) as usize];
     let cms = match signer.sign_detached(&[first, second]) {
         Ok(cms) => cms,
-        Err(_) => return PerformOutcome::SigningFailed,
+        Err(_) => return Err(SignBytesError::SigningFailed),
     };
     if embed_cms(&mut prepared, &cms).is_err() {
-        return PerformOutcome::SigningFailed;
+        return Err(SignBytesError::SigningFailed);
     }
-    // From here the signing invocation has happened: any publish
-    // ambiguity is the unknown terminal state, never a retry.
-    match publish_new_file(output_path, &prepared.bytes) {
-        Ok(()) => PerformOutcome::Signed,
-        Err(_) => PerformOutcome::Unknown,
-    }
+    Ok(prepared.bytes)
 }
 
 /// Current UTC time in PDF date format `D:YYYYMMDDHHmmSSZ`. Charset is
