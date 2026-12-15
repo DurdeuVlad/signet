@@ -223,21 +223,40 @@ impl SyntheticSigner {
         };
 
         let mut key = 0usize;
-        // RSA-2048: key size in the upper 16 bits of the flags word.
-        let generated = unsafe { CryptGenKey(provider.handle, AT_SIGNATURE, 2048 << 16, &mut key) };
-        if generated == 0 {
-            // persistent containers reuse their existing key across processes
-            let got = unsafe {
-                windows_sys::Win32::Security::Cryptography::CryptGetUserKey(
-                    provider.handle,
-                    AT_SIGNATURE,
-                    &mut key,
-                )
-            };
-            if got == 0 {
-                return Err(CmsError::PlatformFailed("genkey", unsafe {
-                    GetLastError()
-                }));
+        // check-before-generate: a concurrent process sharing this container
+        // must never have its key replaced mid-use. Reuse wins; generation
+        // only happens when no key exists, with a bounded retry absorbing
+        // the simultaneous-first-creation window.
+        let mut have_key = unsafe {
+            windows_sys::Win32::Security::Cryptography::CryptGetUserKey(
+                provider.handle,
+                AT_SIGNATURE,
+                &mut key,
+            )
+        };
+        if have_key == 0 {
+            // RSA-2048: key size in the upper 16 bits of the flags word.
+            let generated =
+                unsafe { CryptGenKey(provider.handle, AT_SIGNATURE, 2048 << 16, &mut key) };
+            if generated == 0 {
+                for _ in 0..40 {
+                    have_key = unsafe {
+                        windows_sys::Win32::Security::Cryptography::CryptGetUserKey(
+                            provider.handle,
+                            AT_SIGNATURE,
+                            &mut key,
+                        )
+                    };
+                    if have_key != 0 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if have_key == 0 {
+                    return Err(CmsError::PlatformFailed("genkey", unsafe {
+                        GetLastError()
+                    }));
+                }
             }
         }
         let key = CryptKey(key);
