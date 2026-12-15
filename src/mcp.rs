@@ -646,6 +646,37 @@ fn tool_definitions() -> Value {
                 "properties": {}
             },
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "form_inspect",
+            "title": "Inspect PDF form structure read-only and offline",
+            "description": "Report AcroForm structure exactly as the CLI verb: field selectors, types, read-only/required flags, XFA presence, input SHA-256. Structural only — field values are never read, never returned. Field names may be sensitive personal document structure; they are bounded but visible. Arguments: path (PDF file). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "form_preview",
+            "title": "Validate a reference-to-field mapping without resolving it",
+            "description": "Validate one form-fill mapping: each target field must exist and be fillable. References (person.x handles) are never resolved at preview — no vault unlock, no values, no filled document, no persistent output. Reports mapping eligibility, input hash and fill fit unknown honestly. Arguments: path (PDF file), mapping (object of reference -> field name). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "mapping"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "mapping": {"type": "object", "maxProperties": 64}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }
     ])
 }
@@ -737,6 +768,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "batch_preview" | "batch_execute") {
         return call_batch_tool(name, params, id);
+    }
+    if matches!(name, "form_inspect" | "form_preview") {
+        return call_form_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -1925,4 +1959,125 @@ fn batch_error_reason(error: &crate::batch_preview::BatchPreviewError) -> &'stat
         Hash(_) => "input-hash-failed",
         Path(_) => "path-boundary-violation",
     }
+}
+
+/// Form inspect/preview through MCP: structural AcroForm facts only —
+/// values are never read, references never resolved at preview, no vault
+/// access, no persistent output. The privacy boundary is the contract.
+fn call_form_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let Some(arguments) = params.get("arguments").and_then(Value::as_object) else {
+        return invalid_params(id, "missing-arguments");
+    };
+    let allowed: &[&str] = if name == "form_inspect" {
+        &["path"]
+    } else {
+        &["path", "mapping"]
+    };
+    if arguments.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    const MAX_FORM_INPUT_BYTES: usize = 16 * 1024 * 1024;
+    let bytes = match std::fs::read(std::path::Path::new(&path)) {
+        Ok(bytes) if bytes.len() <= MAX_FORM_INPUT_BYTES => bytes,
+        Ok(_) => return invalid_params(id, "input-too-large"),
+        Err(_) => return fail("input-unreadable"),
+    };
+    let document = match lopdf::Document::load_mem(&bytes) {
+        Ok(document) => document,
+        Err(_) => return fail("malformed-or-unsupported-input"),
+    };
+    let inspection = match crate::form_inspect::inspect_forms(&document) {
+        Ok(inspection) => inspection,
+        Err(error) => return fail(error.reason()),
+    };
+    use sha2::Digest as _;
+    if name == "form_inspect" {
+        let payload = json!({
+            "has_acroform": inspection.has_acroform,
+            "fields": inspection.fields,
+            "need_appearances": inspection.need_appearances,
+            "xfa_present": inspection.xfa_present,
+            "values_read": inspection.values_read,
+            "input_sha256": format!("{:x}", sha2::Sha256::digest(&bytes)),
+            "field_names_may_be_sensitive": true
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+            false,
+        );
+    }
+    // form_preview: validate reference-to-target mapping without resolving
+    // any reference — no vault, no values, fit honestly unknown.
+    let Some(mapping) = arguments.get("mapping").and_then(Value::as_object) else {
+        return invalid_params(id, "missing-or-invalid-mapping");
+    };
+    if mapping.len() > 64 {
+        return invalid_params(id, "mapping-too-large");
+    }
+    let mut targets = Vec::new();
+    let mut ineligible = Vec::new();
+    for (reference, field) in mapping {
+        let valid_reference = !reference.is_empty()
+            && reference.len() <= 128
+            && reference
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        let Some(field_name) = field.as_str() else {
+            return invalid_params(id, "missing-or-invalid-mapping");
+        };
+        if !valid_reference {
+            return invalid_params(id, "invalid-reference-shape");
+        }
+        match inspection.fields.iter().find(|f| f.name == field_name) {
+            Some(target)
+                if !target.read_only
+                    && matches!(target.field_type.as_str(), "text" | "choice" | "button") =>
+            {
+                targets
+                    .push(json!({"reference": reference, "field": field_name, "eligible": true}));
+            }
+            Some(target) => {
+                let detail = if target.read_only {
+                    "field-read-only"
+                } else {
+                    "field-type-unfillable"
+                };
+                ineligible.push(json!({"reference": reference, "field": field_name, "eligible": false, "detail": detail}));
+            }
+            None => {
+                ineligible.push(json!({"reference": reference, "field": field_name, "eligible": false, "detail": "field-absent"}));
+            }
+        }
+    }
+    let payload = json!({
+        "targets": targets,
+        "ineligible": ineligible,
+        "input_sha256": format!("{:x}", sha2::Sha256::digest(&bytes)),
+        "references_resolved": false,
+        "vault_unlocked": false,
+        "fit": "unknown",
+        "persistent_write": false,
+        "preview_is_not_authorization": true
+    });
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+        false,
+    )
 }
