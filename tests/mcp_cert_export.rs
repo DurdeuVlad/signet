@@ -5,7 +5,7 @@
 //! ceremony through the agent surface — forged, replayed, mismatched
 //! and drifted execution all refuse before any write.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Digest as _;
 use sha2::Sha256;
 use std::io::Write as _;
@@ -98,16 +98,24 @@ fn s(value: &std::path::Path) -> String {
 fn mint_token(fixture: &std::path::Path, fp: &str, output: &std::path::Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_signet"))
         .args([
-            "cert", "export-approve",
-            "--fixture", &fixture.to_string_lossy(),
-            "--fingerprint", fp,
-            "--output", &output.to_string_lossy(),
+            "cert",
+            "export-approve",
+            "--fixture",
+            &fixture.to_string_lossy(),
+            "--fingerprint",
+            fp,
+            "--output",
+            &output.to_string_lossy(),
             "--json",
         ])
         .output()
         .unwrap();
     let envelope: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(envelope["status"], "success", "CLI approve mints: {}", envelope);
+    assert_eq!(
+        envelope["status"], "success",
+        "CLI approve mints: {}",
+        envelope
+    );
     envelope["data"]["token"].as_str().unwrap().to_string()
 }
 
@@ -132,9 +140,16 @@ fn full_ceremony_cli_mint_mcp_execute_byte_exact() {
         &dir,
     );
     let text = responses[0].to_string();
-    assert!(text.contains("\"isError\":false"), "execution succeeds: {text}");
+    assert!(
+        text.contains("\"isError\":false"),
+        "execution succeeds: {text}"
+    );
     assert!(text.contains("public_only"), "public-only honesty: {text}");
-    assert_eq!(std::fs::read(&output).unwrap(), der_bytes(&cert_der), "byte-exact public DER");
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        der_bytes(&cert_der),
+        "byte-exact public DER"
+    );
     // Replay — the same token must refuse with zero re-execution.
     let output_exists_len = std::fs::read(&output).unwrap().len();
     let responses2 = serve(
@@ -155,7 +170,11 @@ fn full_ceremony_cli_mint_mcp_execute_byte_exact() {
         "replay refuses: {}",
         responses2[0]
     );
-    assert_eq!(std::fs::read(&output).unwrap().len(), output_exists_len, "zero re-execution");
+    assert_eq!(
+        std::fs::read(&output).unwrap().len(),
+        output_exists_len,
+        "zero re-execution"
+    );
 }
 
 #[test]
@@ -179,7 +198,11 @@ fn forged_and_mismatched_approvals_refuse_before_any_write() {
         )],
         &dir,
     );
-    assert!(responses[0].to_string().contains("approval-invalid"), "forgery refuses: {}", responses[0]);
+    assert!(
+        responses[0].to_string().contains("approval-invalid"),
+        "forgery refuses: {}",
+        responses[0]
+    );
     assert!(!output.exists(), "no write on forgery");
     // Real token minted for a DIFFERENT destination — parameter mismatch.
     let other = dir.join("other.der");
@@ -196,9 +219,16 @@ fn forged_and_mismatched_approvals_refuse_before_any_write() {
         )],
         &dir,
     );
-    assert!(responses2[0].to_string().contains("approval-invalid"), "mismatch refuses: {}", responses2[0]);
+    assert!(
+        responses2[0].to_string().contains("approval-invalid"),
+        "mismatch refuses: {}",
+        responses2[0]
+    );
     assert!(!output.exists(), "no write on parameter mismatch");
-    assert!(!other.exists(), "mismatched approval never executes its own destination either");
+    assert!(
+        !other.exists(),
+        "mismatched approval never executes its own destination either"
+    );
 }
 
 #[test]
@@ -211,7 +241,9 @@ fn fixture_drift_breaks_the_binding_itself() {
     let token = mint_token(&fixture, &fp, &output);
     // Drift the fixture after minting — the digest inside the approved
     // parameters no longer matches recomputed reality.
-    let drifted = std::fs::read_to_string(&fixture).unwrap().replace("9999", "0000");
+    let drifted = std::fs::read_to_string(&fixture)
+        .unwrap()
+        .replace("9999", "0000");
     std::fs::write(&fixture, drifted).unwrap();
     let responses = serve(
         &[frame(
@@ -225,7 +257,11 @@ fn fixture_drift_breaks_the_binding_itself() {
         )],
         &dir,
     );
-    assert!(responses[0].to_string().contains("approval-invalid"), "drift invalidates: {}", responses[0]);
+    assert!(
+        responses[0].to_string().contains("approval-invalid"),
+        "drift invalidates: {}",
+        responses[0]
+    );
     assert!(!output.exists(), "no write on drift");
 }
 
@@ -240,14 +276,27 @@ fn preview_matches_cli_semantics_and_never_writes() {
         &[frame(
             1,
             "certificate_export_preview",
-            &format!(r#""fixture":"{}","fingerprint":"{fp}","output":"{}""#, s(&fixture), s(&output)),
+            &format!(
+                r#""fixture":"{}","fingerprint":"{fp}","output":"{}""#,
+                s(&fixture),
+                s(&output)
+            ),
         )],
         &dir,
     );
     let text = responses[0].to_string();
-    assert!(text.contains("\"isError\":false"), "preview succeeds: {text}");
-    assert!(text.contains("certificate_written"), "honesty field present");
-    assert!(text.contains("interactive-approval-required-for-execute"), "execute gate disclosed");
+    assert!(
+        text.contains("\"isError\":false"),
+        "preview succeeds: {text}"
+    );
+    assert!(
+        text.contains("certificate_written"),
+        "honesty field present"
+    );
+    assert!(
+        text.contains("interactive-approval-required-for-execute"),
+        "execute gate disclosed"
+    );
     assert!(!output.exists(), "preview never writes");
     assert!(!text.contains("9999"), "serial never crosses the boundary");
 }

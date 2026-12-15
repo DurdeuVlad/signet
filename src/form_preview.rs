@@ -74,7 +74,9 @@ fn valid_value_ref(text: &str) -> bool {
     let segment = |part: &str| {
         !part.is_empty()
             && part.len() <= 64
-            && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             && part.as_bytes()[0].is_ascii_lowercase()
     };
     text.len() <= 130 && segment(namespace) && segment(name)
@@ -89,14 +91,18 @@ fn valid_target(text: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && text.len() <= 138
-        && name.bytes().all(|b| (b' '..=b'~').contains(&b) && !matches!(b, b'{' | b'}' | b'$' | b'`' | b'='))
+        && name
+            .bytes()
+            .all(|b| (b' '..=b'~').contains(&b) && !matches!(b, b'{' | b'}' | b'$' | b'`' | b'='))
 }
 
 fn valid_identity_ref(text: &str) -> bool {
     text.starts_with("id:")
         && text.len() >= 4
         && text.len() <= 80
-        && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'-' | b'_'))
+        && text.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'-' | b'_')
+        })
 }
 
 pub struct ValidatedMapping {
@@ -114,7 +120,10 @@ pub fn parse_mapping(text: &str) -> Result<ValidatedMapping, MappingError> {
     let document: serde_json::Value =
         serde_json::from_str(text).map_err(|_| MappingError::Malformed)?;
     let object = document.as_object().ok_or(MappingError::Malformed)?;
-    if object.keys().any(|key| key != "schema" && key != "identity_ref" && key != "fields") {
+    if object
+        .keys()
+        .any(|key| key != "schema" && key != "identity_ref" && key != "fields")
+    {
         return Err(MappingError::Malformed);
     }
     if object.get("schema").and_then(|v| v.as_str()) != Some(MAPPING_SCHEMA) {
@@ -142,10 +151,16 @@ pub fn parse_mapping(text: &str) -> Result<ValidatedMapping, MappingError> {
         // A literal value key — or any key outside the exact pair — is
         // the smuggling vector the spec forbids. Reject its presence
         // distinctly before syntax checks.
-        if entry.keys().any(|key| key == "value" || key == "literal" || key == "text") {
+        if entry
+            .keys()
+            .any(|key| key == "value" || key == "literal" || key == "text")
+        {
             return Err(MappingError::LiteralValueRejected);
         }
-        if entry.keys().any(|key| key != "target" && key != "value_ref") {
+        if entry
+            .keys()
+            .any(|key| key != "target" && key != "value_ref")
+        {
             return Err(MappingError::Malformed);
         }
         let target = entry
@@ -160,12 +175,18 @@ pub fn parse_mapping(text: &str) -> Result<ValidatedMapping, MappingError> {
             .filter(|text| valid_value_ref(text))
             .ok_or(MappingError::InvalidValueRef)?
             .to_string();
-        if entries.iter().any(|(existing, _): &(String, String)| *existing == target) {
+        if entries
+            .iter()
+            .any(|(existing, _): &(String, String)| *existing == target)
+        {
             return Err(MappingError::DuplicateTarget);
         }
         entries.push((target, value_ref));
     }
-    Ok(ValidatedMapping { identity_ref, entries })
+    Ok(ValidatedMapping {
+        identity_ref,
+        entries,
+    })
 }
 
 /// Evaluate the validated mapping against the form structure. Per-target
@@ -182,7 +203,11 @@ pub fn preview_fill(
         .iter()
         .map(|(target, value_ref)| {
             let name = target.strip_prefix("acroform:").unwrap_or(target);
-            let matches: Vec<_> = inspection.fields.iter().filter(|field| field.name == name).collect();
+            let matches: Vec<_> = inspection
+                .fields
+                .iter()
+                .filter(|field| field.name == name)
+                .collect();
             let eligibility = if matches.is_empty() {
                 "target-missing"
             } else if matches.len() > 1 {

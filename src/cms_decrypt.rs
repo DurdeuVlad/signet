@@ -32,7 +32,10 @@ impl DecryptError {
 /// stores explicitly — rather than implicitly searching user stores —
 // is the honest isolation boundary: tests use memory stores with
 // synthetic keys, production lanes will use token-backed stores.
-pub fn decrypt_envelope(envelope: &[u8], stores: &mut [HCERTSTORE]) -> Result<Vec<u8>, DecryptError> {
+pub fn decrypt_envelope(
+    envelope: &[u8],
+    stores: &mut [HCERTSTORE],
+) -> Result<Vec<u8>, DecryptError> {
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_DECRYPT_MESSAGE_PARA, CryptDecryptMessage, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
