@@ -160,7 +160,6 @@ pub fn preview(checks: &[LocalCheck], targets: Vec<NetworkTarget>) -> DoctorPrev
     }
 }
 
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct DoctorRun {
     pub evaluation_time_utc: String,
@@ -185,8 +184,23 @@ pub struct CheckResult {
     pub observations: Vec<String>,
 }
 
-fn result(id: &str, status: &'static str, reason: &'static str, elapsed: u64, next: &'static str, observations: Vec<String>) -> CheckResult {
-    CheckResult { id: id.to_string(), kind: "local", status, reason, elapsed_millis: elapsed, next_step: next, observations }
+fn result(
+    id: &str,
+    status: &'static str,
+    reason: &'static str,
+    elapsed: u64,
+    next: &'static str,
+    observations: Vec<String>,
+) -> CheckResult {
+    CheckResult {
+        id: id.to_string(),
+        kind: "local",
+        status,
+        reason,
+        elapsed_millis: elapsed,
+        next_step: next,
+        observations,
+    }
 }
 
 fn utc_now_string() -> String {
@@ -200,20 +214,43 @@ fn utc_now_string() -> String {
     loop {
         let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
         let year_days = if leap { 366 } else { 365 };
-        if d < year_days { break; }
+        if d < year_days {
+            break;
+        }
         d -= year_days;
         y += 1;
     }
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let months = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut m = 0usize;
     for (i, len) in months.iter().enumerate() {
-        if d < *len as i64 { m = i + 1; break; }
+        if d < *len as i64 {
+            m = i + 1;
+            break;
+        }
         d -= *len as i64;
     }
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        y, m, d + 1, secs / 3600, (secs % 3600) / 60, secs % 60
+        y,
+        m,
+        d + 1,
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
     )
 }
 
@@ -224,17 +261,21 @@ fn run_clock(elapsed: u64) -> CheckResult {
         "clock-observed",
         elapsed,
         "no action needed; the reference source is the local system clock only",
-        vec![format!("utc={}", utc_now_string()), "reference=local-system-clock".to_string()],
+        vec![
+            format!("utc={}", utc_now_string()),
+            "reference=local-system-clock".to_string(),
+        ],
     )
 }
 
 #[cfg(windows)]
 fn certificate_observations() -> Result<Vec<String>, &'static str> {
-    use windows_sys::Win32::Security::Cryptography::{
-        CERT_SYSTEM_STORE_CURRENT_USER, CERT_STORE_PROV_SYSTEM_W, CertCloseStore, CertEnumCertificatesInStore,
-        CertFreeCertificateContext, CertOpenStore, X509_ASN_ENCODING, PKCS_7_ASN_ENCODING,
-    };
     use std::ptr;
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER, CertCloseStore,
+        CertEnumCertificatesInStore, CertFreeCertificateContext, CertOpenStore,
+        PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    };
     let store_name: Vec<u16> = "My".encode_utf16().chain(std::iter::once(0)).collect();
     let store = unsafe {
         CertOpenStore(
@@ -307,17 +348,41 @@ fn run_certificate_selection(elapsed: u64) -> CheckResult {
                 .iter()
                 .any(|o| o.starts_with("currently-valid=0"));
             if all_expired {
-                result("certificate-selection", "fail", "certificates-expired-or-not-yet-valid", elapsed,
-                    "renew or replace the signing certificate through the issuing provider; public visibility never implies signing capability", observations)
+                result(
+                    "certificate-selection",
+                    "fail",
+                    "certificates-expired-or-not-yet-valid",
+                    elapsed,
+                    "renew or replace the signing certificate through the issuing provider; public visibility never implies signing capability",
+                    observations,
+                )
             } else {
-                result("certificate-selection", "pass", "public-certificates-visible", elapsed,
-                    "public visibility is not signing capability; private-key signing is verified only by an authorized signing operation", observations)
+                result(
+                    "certificate-selection",
+                    "pass",
+                    "public-certificates-visible",
+                    elapsed,
+                    "public visibility is not signing capability; private-key signing is verified only by an authorized signing operation",
+                    observations,
+                )
             }
         }
-        Err("no-public-certificates") => result("certificate-selection", "fail", "no-public-certificates", elapsed,
-            "install or enroll a signing certificate through the issuing provider before signing", vec![]),
-        Err(_) => result("certificate-selection", "unknown", "certificate-observation-unavailable", elapsed,
-            "the public certificate store could not be observed on this host; no repair is attempted", vec![]),
+        Err("no-public-certificates") => result(
+            "certificate-selection",
+            "fail",
+            "no-public-certificates",
+            elapsed,
+            "install or enroll a signing certificate through the issuing provider before signing",
+            vec![],
+        ),
+        Err(_) => result(
+            "certificate-selection",
+            "unknown",
+            "certificate-observation-unavailable",
+            elapsed,
+            "the public certificate store could not be observed on this host; no repair is attempted",
+            vec![],
+        ),
     }
 }
 

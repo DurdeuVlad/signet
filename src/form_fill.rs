@@ -42,12 +42,18 @@ pub fn execute_fill(
     document_sha256: &str,
     output_path: &std::path::Path,
 ) -> Result<(), FillError> {
-    verify_against_approval(approval, document_sha256, mappings, &output_path.display().to_string())
-        .map_err(|_| FillError::ApprovalMismatch)?;
+    verify_against_approval(
+        approval,
+        document_sha256,
+        mappings,
+        &output_path.display().to_string(),
+    )
+    .map_err(|_| FillError::ApprovalMismatch)?;
     if output_path.exists() {
         return Err(FillError::OutputExists);
     }
-    let mut document = lopdf::Document::load_mem(document_bytes).map_err(|_| FillError::Malformed)?;
+    let mut document =
+        lopdf::Document::load_mem(document_bytes).map_err(|_| FillError::Malformed)?;
     // Locate and fill exactly the approved fields.
     let (_, root_obj) = document
         .trailer
@@ -55,7 +61,10 @@ pub fn execute_fill(
         .and_then(|r| document.dereference(r))
         .map_err(|_| FillError::Malformed)?;
     let root_dict = root_obj.as_dict().map_err(|_| FillError::Malformed)?;
-    let acroform_ref = root_dict.get(b"AcroForm").map_err(|_| FillError::Malformed)?.clone();
+    let acroform_ref = root_dict
+        .get(b"AcroForm")
+        .map_err(|_| FillError::Malformed)?
+        .clone();
     let field_refs = document
         .dereference(&acroform_ref)
         .and_then(|(_, obj)| obj.as_dict())
@@ -66,8 +75,12 @@ pub fn execute_fill(
     // Collect field object ids and names first (immutable pass).
     let mut field_index: Vec<(lopdf::ObjectId, String, String)> = Vec::new();
     for field_ref in &field_refs {
-        let Ok((_, field_obj)) = document.dereference(field_ref) else { continue };
-        let Ok(dict) = field_obj.as_dict() else { continue };
+        let Ok((_, field_obj)) = document.dereference(field_ref) else {
+            continue;
+        };
+        let Ok(dict) = field_obj.as_dict() else {
+            continue;
+        };
         let name = dict
             .get(b"T")
             .and_then(|t| t.as_str())
