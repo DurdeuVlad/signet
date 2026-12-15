@@ -390,10 +390,13 @@ integrity={}",
             ResultData::CryptoEncryptExecute {
                 recipient_count,
                 byte_length,
-            } => write!(output, "
+            } => write!(
+                output,
+                "
 recipients={recipient_count}
-byte_length={byte_length}")
-                .expect("writing to a string"),
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
             ResultData::CryptoDecryptPreview(preview) => write!(
                 output,
                 "
@@ -403,10 +406,12 @@ plaintext_obtained={}",
                 preview.recipient_count, preview.key_availability, preview.plaintext_obtained
             )
             .expect("writing to a string"),
-            ResultData::CryptoDecryptExecute { byte_length } => {
-                write!(output, "
-byte_length={byte_length}").expect("writing to a string")
-            }
+            ResultData::CryptoDecryptExecute { byte_length } => write!(
+                output,
+                "
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
             ResultData::TokenSelect(report) => write!(
                 output,
                 "\nselection={}",
