@@ -314,6 +314,37 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
         },
         {
+            "name": "token_inspect",
+            "title": "Discover synthetic token metadata without login",
+            "description": "Exact CLI token-list semantics over an explicit synthetic fixture: redacted manufacturer/model, opaque selectors, certificate public metadata. Never logs in; live discovery is unimplemented and honestly unsupported. Arguments: fixture. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fixture"],
+                "properties": {
+                    "fixture": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "certificate_inspect",
+            "title": "Inspect certificate metadata from a synthetic token fixture",
+            "description": "Exact CLI cert-inspect semantics: certificate type, fingerprint, issuer, validity, key usage and key capability across fixture tokens. Optional fingerprint filter is exact-match; cross-token duplicates reject ambiguous. Public metadata only — never a login, never a write. Arguments: fixture; optional fingerprint. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fixture"],
+                "properties": {
+                    "fixture": {"type": "string", "maxLength": 1024},
+                    "fingerprint": {"type": "string", "maxLength": 64}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
             "name": "form_inspect",
             "title": "Inspect PDF AcroForm structure without reading values",
             "description": "Exact CLI form-inspect semantics: offline read-only structural mapping of AcroForm fields — names, types, flags, presence — with input SHA-256. Never returns field values, never unlocks the identity vault, writes nothing. Arguments: path. No other properties accepted.",
@@ -460,6 +491,12 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     if name == "document_preview" {
         return call_document_preview_tool(params, id);
     }
+    if name == "token_inspect" {
+        return call_token_inspect_tool(params, id);
+    }
+    if name == "certificate_inspect" {
+        return call_certificate_inspect_tool(params, id);
+    }
     if name == "form_inspect" {
         return call_form_inspect_tool(params, id);
     }
@@ -476,6 +513,90 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
         return call_verify_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Token/certificate inspection through the agent surface: exact CLI
+/// semantics over explicit synthetic fixtures. Live discovery stays
+/// honestly unsupported; no PIN surface exists here or ever.
+fn call_token_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let fixture = match arguments.get("fixture") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-fixture"),
+    };
+    if arguments.keys().any(|k| k != "fixture") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&fixture)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    match crate::token::discover_fixture(std::path::Path::new(&fixture)) {
+        Ok(report) => {
+            let text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                false,
+            )
+        }
+        Err(_) => fail("token-discovery-failed"),
+    }
+}
+
+fn call_certificate_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let fixture = match arguments.get("fixture") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-fixture"),
+    };
+    let fingerprint = match arguments.get("fingerprint") {
+        None => None,
+        Some(Value::String(value)) if value.len() == 64 => Some(value.clone()),
+        _ => return invalid_params(id, "missing-or-invalid-fingerprint"),
+    };
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "fixture" | "fingerprint"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&fixture)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    match crate::token::inspect_certificates_fixture(
+        std::path::Path::new(&fixture),
+        fingerprint.as_deref(),
+    ) {
+        Ok(inspection) => {
+            let text = serde_json::to_string(&inspection).unwrap_or_else(|_| "{}".into());
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
 }
 
 /// Form tools within the identity privacy boundary: structural
