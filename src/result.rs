@@ -15,7 +15,7 @@ use crate::{
     pdf_preview::DocumentPreview,
     pdf_sign::{DocumentSignPreview, PdfSignPreview},
     pdf_verify::PdfVerifyReport,
-    token::{CertInspection, DiscoveryReport, SelectionReport},
+    token::{CertInspection, DiscoveryReport, ExportPreview, SelectionReport},
 };
 
 pub const SCHEMA_VERSION: &str = "1.0";
@@ -138,6 +138,8 @@ pub enum ResultData {
     DoctorPreview(Box<DoctorPreview>),
     DoctorRun(Box<DoctorRun>),
     CertInspection(Box<CertInspection>),
+    CertExportPreview(Box<ExportPreview>, bool),
+
     FormInspection(Box<FormInspection>, String),
     FormPreview(Box<FormPreview>),
     IdentityList(Vec<IdentityEntry>),
@@ -360,6 +362,19 @@ limit_bytes={limit_bytes}"
                     clean["document_integrity"].as_str().expect("integrity"),
                     clean["network_mode"].as_str().expect("network mode"),
                     clean["signatures"]
+                )
+                .expect("writing to a string");
+            }
+            ResultData::CertExportPreview(preview, plan_written) => {
+                write!(
+                    output,
+                    "\nfingerprint={}\ncertificate_type={}\nder_byte_length={}\noutput={}\ndestination_absent={}\nplan_written={}\ncertificate_written=false",
+                    machine_or_redacted(&preview.fingerprint),
+                    display_or_redacted(&preview.certificate_type, 80),
+                    preview.der_byte_length,
+                    display_or_redacted(&preview.output, MAX_DISPLAY_CHARS),
+                    preview.destination_absent,
+                    plan_written,
                 )
                 .expect("writing to a string");
             }
@@ -619,6 +634,14 @@ mapping.{number}.eligibility={}",
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
             ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
+            ResultData::CertExportPreview(preview, plan_written) => {
+                serde_json::to_string(&serde_json::json!({
+                    "preview": preview,
+                    "plan_written": plan_written,
+                    "certificate_written": false,
+                }))
+                .expect("preview serialization")
+            }
             ResultData::CertInspection(inspection) => {
                 serde_json::to_string(inspection).expect("inspection serialization")
             }
