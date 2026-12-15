@@ -1,6 +1,7 @@
 use std::fmt::Write;
 
 use crate::{
+    batch_execute::BatchExecution,
     batch_preview::BatchPreview,
     diagnostics::DoctorPreview,
     identity::IdentityEntry,
@@ -142,6 +143,7 @@ pub enum ResultData {
     Plan {
         digest: Box<str>,
     },
+    BatchExecution(Box<BatchExecution>),
     BatchPreview(Box<BatchPreview>),
     PdfSignPreview(Box<PdfSignPreview>),
     DocumentSignPreview(Box<DocumentSignPreview>),
@@ -281,6 +283,14 @@ validation=schema-only
 execution_authorization=none
 digest={}",
                 digest_or_redacted(digest)
+            )
+            .expect("writing to a string"),
+            ResultData::BatchExecution(execution) => write!(
+                output,
+                "
+data={}",
+                serde_json::to_string(&sanitized_batch_execution(execution))
+                    .expect("batch execution serialization")
             )
             .expect("writing to a string"),
             ResultData::BatchPreview(preview) => write!(
@@ -546,6 +556,10 @@ export={}",
                 "{{\"digest\":{},\"execution_authorization\":\"none\",\"validation\":\"schema-only\"}}",
                 json_string(digest_or_redacted(digest))
             ),
+            ResultData::BatchExecution(execution) => {
+                serde_json::to_string(&sanitized_batch_execution(execution))
+                    .expect("batch execution serialization")
+            }
             ResultData::BatchPreview(preview) => {
                 serde_json::to_string(&sanitized_batch_preview(preview))
                     .expect("batch preview serialization")
@@ -661,6 +675,23 @@ fn write_document_preview(output: &mut String, preview: &DocumentPreview) {
         preview.persistent_write
     )
     .expect("writing to a string");
+}
+
+fn sanitized_batch_execution(execution: &BatchExecution) -> serde_json::Value {
+    serde_json::json!({
+        "aggregate": execution.aggregate,
+        "succeeded": execution.succeeded,
+        "blocked": execution.blocked,
+        "failed": execution.failed,
+        "unknown": execution.unknown,
+        "receipts": execution.receipts.iter().map(|receipt| serde_json::json!({
+            "item_id": receipt.item_id,
+            "input_sha256": receipt.input_sha256,
+            "output_sha256": receipt.output_sha256,
+            "state": receipt.state,
+            "detail": receipt.detail,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 fn sanitized_batch_preview(preview: &BatchPreview) -> BatchPreview {

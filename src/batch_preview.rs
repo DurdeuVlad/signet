@@ -88,6 +88,22 @@ struct OutputDestination {
     _parent: File,
 }
 
+/// Parse and validate a manifest without filesystem drift checks — the
+/// execute path revalidates per-item bindings as it runs, so destination
+/// and input freshness belong to the moment of execution, not of parsing.
+pub fn parse_validated_manifest(text: &str) -> Result<BatchManifest, BatchPreviewError> {
+    if text.len() > MAX_BATCH_MANIFEST_BYTES {
+        return Err(BatchPreviewError::Invalid("batch-manifest-too-large"));
+    }
+    let manifest: BatchManifest =
+        serde_json::from_str(text).map_err(|_| BatchPreviewError::Invalid("invalid-input"))?;
+    if manifest.schema_version != BATCH_SCHEMA_VERSION {
+        return Err(BatchPreviewError::Invalid("unknown-batch-schema-version"));
+    }
+    validate(&manifest)?;
+    Ok(manifest)
+}
+
 pub fn preview_manifest(text: &str) -> Result<BatchPreview, BatchPreviewError> {
     if text.len() > MAX_BATCH_MANIFEST_BYTES {
         return Err(BatchPreviewError::Invalid("batch-manifest-too-large"));

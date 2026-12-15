@@ -7,8 +7,12 @@ use std::{
 };
 
 use signet::{
+    batch_execute::execute_batch,
+    batch_journal::FileJournal,
     batch_preview::{
-        BatchPreviewError, MAX_BATCH_MANIFEST_BYTES, preview_manifest as preview_batch_manifest,
+        BatchPreviewError, MAX_BATCH_MANIFEST_BYTES,
+        parse_validated_manifest as parse_batch_manifest,
+        preview_manifest as preview_batch_manifest,
     },
     diagnostics::{self, DEFAULT_CHECKS, LocalCheck, MAX_NETWORK_TARGETS, NetworkTarget},
     envelopes::{PDF_PARSE_WARNINGS, boundary_error, pdf_error},
@@ -97,6 +101,10 @@ enum Invocation {
         output: PathBuf,
     },
     BatchPreview,
+    BatchExecute {
+        plan: PathBuf,
+        on_error_stop: bool,
+    },
     PdfSignPreview {
         path: PathBuf,
         output: String,
@@ -169,6 +177,10 @@ fn main() -> ExitCode {
             } => token_export(fixture, certificate, output, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
+            Invocation::BatchExecute {
+                plan,
+                on_error_stop,
+            } => batch_execute(&plan, on_error_stop, json),
             Invocation::CryptoEncryptPreview { input, recipients } => {
                 crypto_encrypt_preview(input, recipients, json)
             }
@@ -574,6 +586,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let document_preview_command = document && subcommand == Some(OsStr::new("preview"));
     let pdf_verify = pdf && subcommand == Some(OsStr::new("verify-integrity"));
     let batch_preview_command = batch && subcommand == Some(OsStr::new("preview"));
+    let batch_execute_command = batch && subcommand == Some(OsStr::new("execute"));
     let token_list = first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("list"));
     let doctor = first == Some(OsStr::new("doctor"));
     let crypto = first == Some(OsStr::new("crypto"));
@@ -596,6 +609,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "pdf-sign-preview"
     } else if batch_preview_command {
         "batch-preview"
+    } else if batch_execute_command {
+        "batch-execute"
     } else if crypto_encrypt_preview {
         "crypto-encrypt-preview"
     } else if crypto_encrypt_execute {
@@ -652,6 +667,32 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     }
     if positional.len() == 2 && batch_preview_command {
         return Ok((Invocation::BatchPreview, json));
+    }
+    if batch_execute_command {
+        let mut plan: Option<PathBuf> = None;
+        let mut on_error_stop = true;
+        let mut index = 2;
+        while index < positional.len() {
+            let arg = positional[index].as_os_str();
+            if arg == OsStr::new("--plan") && index + 1 < positional.len() {
+                plan = Some(PathBuf::from(positional[index + 1].as_os_str()));
+                index += 2;
+            } else if arg == OsStr::new("--on-error") && index + 1 < positional.len() {
+                on_error_stop = positional[index + 1] != *OsStr::new("continue");
+                index += 2;
+            } else {
+                index += 1;
+            }
+        }
+        if let Some(plan) = plan {
+            return Ok((
+                Invocation::BatchExecute {
+                    plan,
+                    on_error_stop,
+                },
+                json,
+            ));
+        }
     }
     if crypto_encrypt_preview || crypto_encrypt_execute {
         let operation = if crypto_encrypt_execute {
@@ -1311,6 +1352,58 @@ fn batch_preview(json: bool) -> ExitCode {
                 BATCH_PREVIEW_WARNINGS,
             ),
             Err(error) => ResultEnvelope::failure("batch-preview", batch_preview_error(error)),
+        },
+    };
+    emit(result, json)
+}
+
+fn batch_execute(plan_path: &std::path::Path, on_error_stop: bool, json: bool) -> ExitCode {
+    let result = match std::fs::read_to_string(plan_path) {
+        Err(_) => ResultEnvelope::failure(
+            "batch-execute",
+            SemanticError::with_code(ErrorKind::IoFailure, "batch-plan-unreadable"),
+        ),
+        Ok(text) => match parse_batch_manifest(&text) {
+            Err(error) => ResultEnvelope::failure("batch-execute", batch_preview_error(error)),
+            Ok(manifest) => {
+                let journal_path = plan_path.with_extension("journal");
+                match FileJournal::open(&journal_path) {
+                    Err(_) => ResultEnvelope::failure(
+                        "batch-execute",
+                        SemanticError::with_code(ErrorKind::IoFailure, "batch-journal-unavailable"),
+                    ),
+                    Ok(mut journal) => {
+                        match signet::cms_sign::SyntheticSigner::generate_persistent() {
+                            Err(_) => ResultEnvelope::failure(
+                                "batch-execute",
+                                SemanticError::with_code(
+                                    ErrorKind::OperationalFailure,
+                                    "batch-signer-unavailable",
+                                ),
+                            ),
+                            Ok(signer) => {
+                                let execution =
+                                    execute_batch(&manifest, &mut journal, &signer, on_error_stop);
+                                let data = ResultData::BatchExecution(Box::new(execution));
+                                if matches!(&data, ResultData::BatchExecution(exec) if exec.aggregate == "all-succeeded")
+                                {
+                                    ResultEnvelope::success("batch-execute", data, &[])
+                                } else {
+                                    ResultEnvelope::failure_with_data(
+                                        "batch-execute",
+                                        data,
+                                        &[],
+                                        SemanticError::with_code(
+                                            ErrorKind::BatchPartial,
+                                            "batch-execution-incomplete",
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         },
     };
     emit(result, json)
