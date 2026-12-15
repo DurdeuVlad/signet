@@ -13,6 +13,7 @@ use crate::{
     pdf_preview::DocumentPreview,
     pdf_sign::{DocumentSignPreview, PdfSignPreview},
     pdf_verify::PdfVerifyReport,
+    timestamp_preview::TimestampPreview,
     token::{DiscoveryReport, SelectionReport},
 };
 
@@ -137,6 +138,7 @@ pub enum ResultData {
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
     TokenSelect(Box<SelectionReport>),
+    TokenExport(Box<crate::token::ExportReport>),
     Plan {
         digest: Box<str>,
     },
@@ -144,12 +146,18 @@ pub enum ResultData {
     PdfSignPreview(Box<PdfSignPreview>),
     DocumentSignPreview(Box<DocumentSignPreview>),
     DocumentPreview(Box<DocumentPreview>),
+    TimestampPreview(Box<TimestampPreview>),
     PdfParse {
         byte_length: u64,
         limit_bytes: u64,
     },
     PdfInspect(Box<PdfInspectData>),
     PdfVerify(Box<PdfVerifyReport>),
+    CryptoEncryptPreview(Box<crate::encrypt_preview::EncryptPreview>),
+    CryptoEncryptExecute {
+        recipient_count: u32,
+        byte_length: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -317,6 +325,14 @@ digest={}",
                     output.push_str("\nplacement=none");
                 }
             }
+            ResultData::TimestampPreview(preview) => write!(
+                output,
+                "
+data={}",
+                serde_json::to_string(&sanitized_timestamp_preview(preview))
+                    .expect("timestamp preview serialization")
+            )
+            .expect("writing to a string"),
             ResultData::DocumentPreview(preview) => write_document_preview(&mut output, preview),
             ResultData::PdfParse {
                 byte_length,
@@ -363,10 +379,42 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(report).expect("token serialization")
             )
             .expect("writing to a string"),
+            ResultData::CryptoEncryptPreview(preview) => write!(
+                output,
+                "
+input_sha256={}
+input_len={}
+recipients={}
+algorithm_proposal={}
+integrity={}",
+                preview.input_sha256,
+                preview.input_len,
+                preview.recipients.len(),
+                preview.algorithm_proposal,
+                preview.integrity_note
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoEncryptExecute {
+                recipient_count,
+                byte_length,
+            } => write!(
+                output,
+                "
+recipients={recipient_count}
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
             ResultData::TokenSelect(report) => write!(
                 output,
                 "\nselection={}",
                 serde_json::to_string(report).expect("selection serialization")
+            )
+            .expect("writing to a string"),
+            ResultData::TokenExport(report) => write!(
+                output,
+                "
+export={}",
+                serde_json::to_string(report).expect("export serialization")
             )
             .expect("writing to a string"),
             ResultData::DoctorPreview(preview) => {
@@ -470,6 +518,10 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(&sanitized_document_sign_preview(preview))
                     .expect("sign preview serialization")
             }
+            ResultData::TimestampPreview(preview) => {
+                serde_json::to_string(&sanitized_timestamp_preview(preview))
+                    .expect("timestamp preview serialization")
+            }
             ResultData::DocumentPreview(preview) => {
                 serde_json::to_string(&sanitized_document_preview(preview))
                     .expect("document preview serialization")
@@ -483,11 +535,21 @@ limit_bytes={limit_bytes}"
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
             ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
+            ResultData::CryptoEncryptPreview(preview) => {
+                serde_json::to_string(preview).expect("crypto preview serialization")
+            }
+            ResultData::CryptoEncryptExecute {
+                recipient_count,
+                byte_length,
+            } => format!("{{\"recipient_count\":{recipient_count},\"byte_length\":{byte_length}}}"),
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
             }
             ResultData::TokenSelect(report) => {
                 serde_json::to_string(report).expect("selection serialization")
+            }
+            ResultData::TokenExport(report) => {
+                serde_json::to_string(report).expect("export serialization")
             }
             ResultData::DoctorPreview(preview) => {
                 serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
@@ -576,6 +638,17 @@ fn sanitized_document_sign_preview(preview: &DocumentSignPreview) -> DocumentSig
     clean.output_identity =
         display_or_redacted(&clean.output_identity, MAX_DISPLAY_CHARS).to_string();
     clean.field_name = display_or_redacted(&clean.field_name, MAX_DISPLAY_CHARS).to_string();
+    // The canonical plan is a machine artifact needed verbatim for execute;
+    // it is schema-bounded (16 KiB) and carries no secrets — only the paths
+    // and digests the caller already supplied.
+    clean
+}
+
+fn sanitized_timestamp_preview(preview: &TimestampPreview) -> TimestampPreview {
+    let mut clean = preview.clone();
+    clean.input_sha256 = digest_or_redacted(&clean.input_sha256).to_string();
+    clean.tsa_endpoint_host =
+        display_or_redacted(&clean.tsa_endpoint_host, MAX_DISPLAY_CHARS).to_string();
     // The canonical plan is a machine artifact needed verbatim for execute;
     // it is schema-bounded (16 KiB) and carries no secrets — only the paths
     // and digests the caller already supplied.
