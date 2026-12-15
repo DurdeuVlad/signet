@@ -1,6 +1,7 @@
 pub mod audit_config;
 pub mod audit_log;
 pub mod auth;
+pub mod batch_execute;
 pub mod batch_journal;
 pub mod batch_preview;
 pub mod catalog_recovery;

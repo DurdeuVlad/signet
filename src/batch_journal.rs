@@ -160,6 +160,11 @@ pub fn recover_item_state(path: &Path, item_id: &str) -> io::Result<ItemState> {
         [] => Ok(ItemState::NotStarted),
         [ItemState::Started] => Ok(ItemState::Unknown),
         [ItemState::Started, terminal] if terminal != &ItemState::Started => Ok(*terminal),
+        // A lone Blocked record means the item never reached signing
+        // intent — blocked before token access, honestly terminal. Any
+        // other intentless outcome (success/failure without intent) is
+        // impossible by construction and stays corrupt.
+        [ItemState::Blocked] => Ok(ItemState::Blocked),
         _ => Err(corrupt()),
     }
 }
