@@ -400,6 +400,16 @@ impl Vault {
             .collect()
     }
 
+    /// The enrolled selector for one token, if the record exists. Exposed
+    /// for resolution-time matching against observable tokens — a strict
+    /// SHA-256 hex string, never a credential.
+    pub fn token_selector(&self, token_id: &str) -> Option<String> {
+        self.content
+            .tokens
+            .get(token_id)
+            .map(|record| record.selector.clone())
+    }
+
     pub fn token_exists(&self, token_id: &str) -> bool {
         self.content.tokens.contains_key(token_id)
     }
