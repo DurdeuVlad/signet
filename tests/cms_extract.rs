@@ -12,7 +12,7 @@
 
 #![cfg(windows)]
 
-use signet::cms_extract::{extract_encapsulated, ExtractError};
+use signet::cms_extract::{ExtractError, extract_encapsulated};
 use signet::cms_sign::SyntheticSigner;
 
 /// Minimal base64 decoder for the embedded fixture — no new dependency.
@@ -42,7 +42,6 @@ fn base64_decode(text: &str) -> Vec<u8> {
 /// Encapsulated CMS generated once with OpenSSL 3.x over the fixed
 /// content below (RSA-2048 synthetic signer, SHA-256, `-nodetach`).
 const OPENSSL_ENCAPSULATED_B64: &str = concat!(
-
     "MIIF3AYJKoZIhvcNAQcCoIIFzTCCBckCAQExDTALBglghkgBZQMEAgEwNwYJKoZIhvcNAQcBoCoE",
     "KHNpZ25ldCBtdWx0aS1zaWduZXIgYzA1IGV2aWRlbmNlIGNvbnRlbnSgggMrMIIDJzCCAg+gAwIB",
     "AgIUEl2KRJ+MteBzHlOt6UOxtKJXuZIwDQYJKoZIhvcNAQELBQAwIzEhMB8GA1UEAwwYU2lnbmV0",
@@ -88,7 +87,10 @@ fn encapsulated_round_trips_byte_for_byte() {
         .sign_encapsulated(&content)
         .expect("encapsulated signs");
     let extracted = extract_encapsulated(&cms).expect("extracts");
-    assert_eq!(extracted, content, "byte-for-byte fidelity across all 256 byte values");
+    assert_eq!(
+        extracted, content,
+        "byte-for-byte fidelity across all 256 byte values"
+    );
 }
 
 /// C01 forward interoperability: an OpenSSL-created encapsulated CMS
@@ -97,7 +99,10 @@ fn encapsulated_round_trips_byte_for_byte() {
 fn openssl_encapsulated_extracts_exactly() {
     let cms = base64_decode(OPENSSL_ENCAPSULATED_B64);
     let extracted = extract_encapsulated(&cms).expect("openssl fixture extracts");
-    assert_eq!(extracted, OPENSSL_CONTENT, "independent tool agreement on exact bytes");
+    assert_eq!(
+        extracted, OPENSSL_CONTENT,
+        "independent tool agreement on exact bytes"
+    );
 }
 
 /// Detached and malformed inputs reject closed — extraction never
@@ -153,10 +158,14 @@ fn extraction_publish_never_overwrites_or_escapes() {
 
     // 2. Existing destination: collision, no overwrite — original intact.
     let before = std::fs::read(&target).unwrap();
-    let error = signet::publish::publish_new_file(&target, b"different bytes")
-        .expect_err("must refuse");
+    let error =
+        signet::publish::publish_new_file(&target, b"different bytes").expect_err("must refuse");
     assert_eq!(error.reason, "destination-exists");
-    assert_eq!(std::fs::read(&target).unwrap(), before, "original bytes untouched");
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        before,
+        "original bytes untouched"
+    );
 
     // 3. Traversal escapes reject before any write — no file appears.
     let traversal = base.join("..").join("escape-probe.bin");
@@ -170,10 +179,17 @@ fn extraction_publish_never_overwrites_or_escapes() {
 
     // 4. Structural honesty: extraction module holds no path at all —
     // filesystem decisions cannot leak into it.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_extract.rs"))
-        .unwrap();
-    assert!(!source.contains("std::fs::"), "extraction performs no filesystem IO");
-    assert!(!source.contains("Path"), "extraction never sees a destination path");
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_extract.rs"))
+            .unwrap();
+    assert!(
+        !source.contains("std::fs::"),
+        "extraction performs no filesystem IO"
+    );
+    assert!(
+        !source.contains("Path"),
+        "extraction never sees a destination path"
+    );
 
     let _ = std::fs::remove_dir_all(&base);
 }
