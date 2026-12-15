@@ -153,6 +153,15 @@ pub enum ResultData {
     },
     PdfInspect(Box<PdfInspectData>),
     PdfVerify(Box<PdfVerifyReport>),
+    CryptoEncryptPreview(Box<crate::encrypt_preview::EncryptPreview>),
+    CryptoEncryptExecute {
+        recipient_count: u32,
+        byte_length: u64,
+    },
+    CryptoDecryptPreview(Box<crate::encrypt_preview::EnvelopePreview>),
+    CryptoDecryptExecute {
+        byte_length: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -374,6 +383,46 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(report).expect("token serialization")
             )
             .expect("writing to a string"),
+            ResultData::CryptoEncryptPreview(preview) => write!(
+                output,
+                "
+input_sha256={}
+input_len={}
+recipients={}
+algorithm_proposal={}
+integrity={}",
+                preview.input_sha256,
+                preview.input_len,
+                preview.recipients.len(),
+                preview.algorithm_proposal,
+                preview.integrity_note
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoEncryptExecute {
+                recipient_count,
+                byte_length,
+            } => write!(
+                output,
+                "
+recipients={recipient_count}
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoDecryptPreview(preview) => write!(
+                output,
+                "
+recipients={}
+key_availability={}
+plaintext_obtained={}",
+                preview.recipient_count, preview.key_availability, preview.plaintext_obtained
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoDecryptExecute { byte_length } => write!(
+                output,
+                "
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
             ResultData::TokenSelect(report) => write!(
                 output,
                 "\nselection={}",
@@ -505,6 +554,19 @@ export={}",
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
             ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
+            ResultData::CryptoEncryptPreview(preview) => {
+                serde_json::to_string(preview).expect("crypto preview serialization")
+            }
+            ResultData::CryptoEncryptExecute {
+                recipient_count,
+                byte_length,
+            } => format!("{{\"recipient_count\":{recipient_count},\"byte_length\":{byte_length}}}"),
+            ResultData::CryptoDecryptPreview(preview) => {
+                serde_json::to_string(preview).expect("decrypt preview serialization")
+            }
+            ResultData::CryptoDecryptExecute { byte_length } => {
+                format!("{{\"byte_length\":{byte_length}}}")
+            }
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
             }
