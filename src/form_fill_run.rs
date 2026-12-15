@@ -65,7 +65,7 @@ pub struct FillReceipt {
     pub persistent_write: bool,
 }
 
-struct PlanShape {
+pub(crate) struct PlanShape {
     input_sha256: String,
     identity_ref: String,
     mappings: Vec<(String, String)>,
