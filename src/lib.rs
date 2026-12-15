@@ -16,6 +16,7 @@ pub mod fill_approval;
 pub mod form_inspect;
 pub mod identity;
 pub mod identity_ui;
+pub mod launcher;
 pub mod link_verify;
 pub mod local_boundary;
 pub mod mcp;
