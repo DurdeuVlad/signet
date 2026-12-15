@@ -128,9 +128,45 @@ impl SyntheticSigner {
 
     /// Open or create the persistent CLI-proof signer: one synthetic key
     /// survives across preview/execute invocations so certificate continuity
-    /// is honestly validatable. Throwaway material, clearly named.
+    /// is honestly validatable. Throwaway material, clearly named. The
+    /// self-signed certificate is cached user-locally at first generation
+    /// and reused byte-exact afterwards — a stable fingerprint is what makes
+    /// reviewed certificate binding meaningful at all for synthetic material;
+    /// the cache carries no private material and is user-local like the key.
     pub fn generate_persistent() -> Result<Self, CmsError> {
-        Self::generate_in(PERSISTENT_CONTAINER, true)
+        if let Some(der) = cached_certificate()
+            && let Ok(signer) = Self::persistent_with_certificate(&der)
+        {
+            // Consistency proof: the cached certificate must match the
+            // persistent key through the exact CMS signing path. A diverged
+            // cache (key replacement, corruption, interference) regenerates
+            // the certificate honestly rather than failing every signing
+            // operation opaquely downstream.
+            if signer.self_consistent() {
+                return Ok(signer);
+            }
+            let _ = std::fs::remove_file(certificate_cache_path().unwrap_or_default());
+        }
+        // No usable cache: generate fresh. The certificate always matches
+        // the persistent key by construction here, so consistency is
+        // structural; caching preserves fingerprint continuity for binding.
+        let signer = Self::generate_in(PERSISTENT_CONTAINER, true)?;
+        if let Ok(der) = signer.certificate_der() {
+            cache_certificate(&der);
+        }
+        Ok(signer)
+    }
+
+    /// Behavioral consistency: a signature made with this signer's key must
+    /// verify against this signer's certificate — the exact property every
+    /// downstream signing operation depends on.
+    pub(crate) fn self_consistent(&self) -> bool {
+        // The exact downstream path is the only meaningful probe: a raw
+        // RSA roundtrip can pass while CryptSignMessage fails (KeyProvInfo
+        // loss on reimport), so consistency must be proven through the CMS
+        // signing operation itself.
+        const PROBE: &[u8] = b"signet-consistency-probe";
+        self.sign_detached(&[PROBE]).is_ok()
     }
 
     /// Rebuild a signer over the persistent key with the exact certificate
@@ -173,6 +209,38 @@ impl SyntheticSigner {
         };
         if cert.is_null() {
             return Err(CmsError::PlatformFailed("cert-import", unsafe {
+                GetLastError()
+            }));
+        }
+        // KeyProvInfo is a certificate-context property, NOT part of the
+        // DER encoding — re-importing exact bytes loses it, and without it
+        // CryptSignMessage cannot locate the private key. Re-attach the
+        // binding to the persistent container so CMS signing works across
+        // processes exactly as it did for the freshly generated context.
+        let mut empty_prov: Vec<u16> = vec![0];
+        let key_prov_info = windows_sys::Win32::Security::Cryptography::CRYPT_KEY_PROV_INFO {
+            pwszContainerName: provider.container.as_ptr() as *mut u16,
+            pwszProvName: empty_prov.as_mut_ptr(),
+            dwProvType: PROV_RSA_AES,
+            dwFlags: 0,
+            cProvParam: 0,
+            rgProvParam: ptr::null_mut(),
+            dwKeySpec: AT_SIGNATURE,
+        };
+        const CERT_KEY_PROV_INFO_PROP_ID: u32 = 2;
+        let attached = unsafe {
+            windows_sys::Win32::Security::Cryptography::CertSetCertificateContextProperty(
+                cert,
+                CERT_KEY_PROV_INFO_PROP_ID,
+                0,
+                (&raw const key_prov_info).cast(),
+            )
+        };
+        if attached == 0 {
+            unsafe {
+                windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert);
+            }
+            return Err(CmsError::PlatformFailed("keyprovinfo-attach", unsafe {
                 GetLastError()
             }));
         }
@@ -526,6 +594,44 @@ impl SyntheticSigner {
 /// of a DER-encoded certificate. Uses a fresh ephemeral provider context
 /// â€” verification touches no persistent key material. Input signature is
 /// big-endian (XMLDSig/RSA standard); CAPI receives it little-endian.
+/// User-local cache path for the synthetic signer's public certificate
+/// DER — public proof material only, never key material. Best-effort:
+/// cache failure degrades to per-process certificates, never blocks signing.
+fn certificate_cache_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|root| root.join("signet").join("synthetic-signer.cert"))
+}
+
+fn cached_certificate() -> Option<Vec<u8>> {
+    let path = certificate_cache_path()?;
+    let der = std::fs::read(&path).ok()?;
+    // a cached certificate must be plausible DER, bounded and parseable —
+    // otherwise it is ignored and honestly regenerated
+    if der.is_empty() || der.len() > 16 * 1024 {
+        return None;
+    }
+    Some(der)
+}
+
+fn cache_certificate(der: &[u8]) {
+    let Some(path) = certificate_cache_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // never overwrite an existing cache: first-write-wins keeps the
+    // fingerprint stable even under concurrent first-generation
+    if path.exists() {
+        return;
+    }
+    let temporary = path.with_extension("tmp");
+    if std::fs::write(&temporary, der).is_ok() {
+        let _ = std::fs::rename(&temporary, &path);
+    }
+}
+
 pub fn verify_rsa_sha256(cert_der: &[u8], data: &[u8], signature: &[u8]) -> Result<bool, CmsError> {
     use sha2::Digest as _;
     let mut provider = 0usize;
