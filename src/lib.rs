@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod encrypt_preview;
 pub mod envelopes;
 pub mod file_hash;
+pub mod form_inspect;
 pub mod identity;
 pub mod identity_ui;
 pub mod install_preview;
