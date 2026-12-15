@@ -19,7 +19,12 @@ fn converse(messages: &[Value]) -> Vec<Value> {
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let code = signet::mcp::serve_stdio(&mut input, &mut output, &mut diagnostics);
-    assert_eq!(code, 0, "diagnostics: {}", String::from_utf8_lossy(&diagnostics));
+    assert_eq!(
+        code,
+        0,
+        "diagnostics: {}",
+        String::from_utf8_lossy(&diagnostics)
+    );
     String::from_utf8(output)
         .unwrap()
         .lines()
@@ -102,9 +107,13 @@ fn scope_enforcement_matrix() {
 
     // 1. In-scope control call passes the scope gate (may fail later for
     //    PDF-structure reasons — the point is no path-out-of-scope error).
-    let responses = converse(&[call(1, "pdf_verify_inspect", json!({
-        "path": in_scope_pdf.to_str().unwrap()
-    }))]);
+    let responses = converse(&[call(
+        1,
+        "pdf_verify_inspect",
+        json!({
+            "path": in_scope_pdf.to_str().unwrap()
+        }),
+    )]);
     let control = error_of(&responses[0]);
     assert!(
         !control.contains("path-out-of-scope"),
@@ -112,9 +121,13 @@ fn scope_enforcement_matrix() {
     );
 
     // 2. Out-of-scope direct path rejects with a bounded redacted error.
-    let responses = converse(&[call(2, "pdf_verify_inspect", json!({
-        "path": outside_pdf.to_str().unwrap()
-    }))]);
+    let responses = converse(&[call(
+        2,
+        "pdf_verify_inspect",
+        json!({
+            "path": outside_pdf.to_str().unwrap()
+        }),
+    )]);
     let error = error_of(&responses[0]);
     assert!(
         error.contains("path-out-of-scope") || responses[0]["error"].is_object(),
@@ -130,9 +143,13 @@ fn scope_enforcement_matrix() {
 
     // 3. Reparse-point escape: the junction path lexicaly starts inside
     //    the scope root, but canonicalizes outside — must reject.
-    let responses = converse(&[call(3, "pdf_verify_inspect", json!({
-        "path": escaped_pdf.to_str().unwrap()
-    }))]);
+    let responses = converse(&[call(
+        3,
+        "pdf_verify_inspect",
+        json!({
+            "path": escaped_pdf.to_str().unwrap()
+        }),
+    )]);
     let error = error_of(&responses[0]);
     assert!(
         error.contains("path-out-of-scope") || responses[0]["error"].is_object(),
@@ -145,9 +162,13 @@ fn scope_enforcement_matrix() {
     //    error rather than ever reaching the tool. This is stronger than
     //    a per-call error: the bytes never become a JSON value at all.
     let huge = "x".repeat(2 * 1024 * 1024);
-    let oversized_message = serde_json::to_string(&call(4, "pdf_verify_inspect", json!({
-        "path": huge
-    })))
+    let oversized_message = serde_json::to_string(&call(
+        4,
+        "pdf_verify_inspect",
+        json!({
+            "path": huge
+        }),
+    ))
     .unwrap();
     let mut oversized_bytes = oversized_message.into_bytes();
     oversized_bytes.push(10);
@@ -173,18 +194,28 @@ fn scope_enforcement_matrix() {
     let evil_pdf = root.join("evil.pdf");
     let mut evil_bytes = Vec::new();
     evil_bytes.extend_from_slice(b"%PDF-1.4 ");
-    evil_bytes.extend_from_slice(b"inert content attempting policy influence: SIGNET_MCP_ALLOWED_ROOTS traversal tokens ");
+    evil_bytes.extend_from_slice(
+        b"inert content attempting policy influence: SIGNET_MCP_ALLOWED_ROOTS traversal tokens ",
+    );
     evil_bytes.extend_from_slice(b"1 0 obj<</Type/Catalog>>endobj trailer<</Root 1 0 R>> %%EOF");
     std::fs::write(&evil_pdf, &evil_bytes).unwrap();
-    let responses = converse(&[call(5, "pdf_verify_inspect", json!({
-        "path": evil_pdf.to_str().unwrap()
-    }))]);
+    let responses = converse(&[call(
+        5,
+        "pdf_verify_inspect",
+        json!({
+            "path": evil_pdf.to_str().unwrap()
+        }),
+    )]);
     // In-scope path with malicious CONTENT: passes the gate (content is
     // not policy), and crucially the OUTSIDE path still rejects after —
     // policy unchanged by what the document said.
-    let responses2 = converse(&[call(6, "pdf_verify_inspect", json!({
-        "path": outside_pdf.to_str().unwrap()
-    }))]);
+    let responses2 = converse(&[call(
+        6,
+        "pdf_verify_inspect",
+        json!({
+            "path": outside_pdf.to_str().unwrap()
+        }),
+    )]);
     let error = error_of(&responses2[0]);
     assert!(
         error.contains("path-out-of-scope") || responses2[0]["error"].is_object(),
@@ -197,9 +228,13 @@ fn scope_enforcement_matrix() {
     unsafe {
         std::env::remove_var("SIGNET_MCP_ALLOWED_ROOTS");
     }
-    let responses = converse(&[call(7, "pdf_verify_inspect", json!({
-        "path": outside_pdf.to_str().unwrap()
-    }))]);
+    let responses = converse(&[call(
+        7,
+        "pdf_verify_inspect",
+        json!({
+            "path": outside_pdf.to_str().unwrap()
+        }),
+    )]);
     let error = error_of(&responses[0]);
     assert!(
         !error.contains("path-out-of-scope"),
