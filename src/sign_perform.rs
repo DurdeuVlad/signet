@@ -73,7 +73,7 @@ pub fn sign_pdf_bytes(
     let mut prepared = match prepare_revision(input_bytes, field_name, &signing_time) {
         Ok(prepared) => prepared,
         Err(WriteError::Unsupported | WriteError::InvalidFieldName) => {
-            return Err(SignBytesError::UnsupportedInput)
+            return Err(SignBytesError::UnsupportedInput);
         }
         Err(WriteError::RandomUnavailable) => return Err(SignBytesError::SigningFailed),
     };

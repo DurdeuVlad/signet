@@ -4,7 +4,9 @@
 
 #![cfg(windows)]
 
-use signet::batch_journal::{FileJournal, ItemJournal as _, ItemState, JournalRecord, recover_item_state};
+use signet::batch_journal::{
+    FileJournal, ItemJournal as _, ItemState, JournalRecord, recover_item_state,
+};
 
 fn directory(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -34,7 +36,9 @@ fn journal_with(dir: &std::path::Path, item: &str, states: &[ItemState]) -> std:
 #[test]
 fn crash_points_recover_to_specified_states() {
     let dir = directory("matrix");
-    let success = ItemState::Succeeded { output_hash: [7u8; 32] };
+    let success = ItemState::Succeeded {
+        output_hash: [7u8; 32],
+    };
 
     // 1. Crash BEFORE durable intent: no records at all — not_started,
     //    the only state where reprocessing is even discussable.
@@ -59,21 +63,33 @@ fn crash_points_recover_to_specified_states() {
     //    durable shape as case 2 — the state machine cannot distinguish,
     //    which is exactly why unknown is the only honest answer.
     let path = journal_with(&dir, "item-3", &[ItemState::Started]);
-    assert_eq!(recover_item_state(&path, "item-3").unwrap(), ItemState::Unknown);
+    assert_eq!(
+        recover_item_state(&path, "item-3").unwrap(),
+        ItemState::Unknown
+    );
 
     // 4. Crash AFTER output publication but before the receipt write:
     //    again a lone Started — unknown until reconciled by a human.
     let path = journal_with(&dir, "item-4", &[ItemState::Started]);
-    assert_eq!(recover_item_state(&path, "item-4").unwrap(), ItemState::Unknown);
+    assert_eq!(
+        recover_item_state(&path, "item-4").unwrap(),
+        ItemState::Unknown
+    );
 
     // Control: complete sequences recover their true terminal states.
     let path = journal_with(&dir, "item-5", &[ItemState::Started, success]);
     assert_eq!(recover_item_state(&path, "item-5").unwrap(), success);
     let path = journal_with(&dir, "item-6", &[ItemState::Started, ItemState::Failed]);
-    assert_eq!(recover_item_state(&path, "item-6").unwrap(), ItemState::Failed);
+    assert_eq!(
+        recover_item_state(&path, "item-6").unwrap(),
+        ItemState::Failed
+    );
     // Pre-intent blocking is terminal without any Started record.
     let path = journal_with(&dir, "item-7", &[ItemState::Blocked]);
-    assert_eq!(recover_item_state(&path, "item-7").unwrap(), ItemState::Blocked);
+    assert_eq!(
+        recover_item_state(&path, "item-7").unwrap(),
+        ItemState::Blocked
+    );
 }
 
 /// Truncation corruption — a crash mid-write leaves a partial final
@@ -102,24 +118,39 @@ fn partial_final_record_fails_closed() {
 #[test]
 fn uncertain_items_are_never_retried_automatically() {
     for file in ["src/batch_execute.rs", "src/batch_journal.rs"] {
-        let source = std::fs::read_to_string(format!("{}/{}", env!("CARGO_MANIFEST_DIR"), file)).unwrap();
+        let source =
+            std::fs::read_to_string(format!("{}/{}", env!("CARGO_MANIFEST_DIR"), file)).unwrap();
         assert!(!source.contains("retry"), "{file} has no retry logic");
-        assert!(!source.contains("reconcile_and_retry"), "{file} no hidden reconciliation retry");
+        assert!(
+            !source.contains("reconcile_and_retry"),
+            "{file} no hidden reconciliation retry"
+        );
         // No production code rewrites durable journal content. The scan
         // excludes the test module, and the single set_len call must be
         // exactly the torn-tail repair at open — truncating incomplete
         // trailing bytes back to the last complete record, never history.
         if file.ends_with("batch_journal.rs") {
             let production = source.split("#[cfg(test)]").next().unwrap();
-            assert!(!production.contains("fs::write"), "journal file never rewritten");
+            assert!(
+                !production.contains("fs::write"),
+                "journal file never rewritten"
+            );
             for line in production.lines().filter(|line| line.contains("set_len")) {
-                assert!(line.contains("complete_len"), "only torn-tail repair truncation allowed: {line}");
+                assert!(
+                    line.contains("complete_len"),
+                    "only torn-tail repair truncation allowed: {line}"
+                );
             }
         }
     }
     // Execution never consults prior state: execute_batch performs every
     // listed item — deduplication or skipping would be implicit retry
     // policy, and none exists.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/batch_execute.rs")).unwrap();
-    assert!(!source.contains("recover_item_state"), "execution never auto-reconciles prior state");
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/batch_execute.rs"))
+            .unwrap();
+    assert!(
+        !source.contains("recover_item_state"),
+        "execution never auto-reconciles prior state"
+    );
 }
