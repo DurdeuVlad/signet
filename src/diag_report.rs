@@ -57,9 +57,8 @@ fn redact_string(text: &str, key: &str) -> String {
     }
     // Overlong hex that is not in a fingerprint field — serial numbers,
     // key identifiers and similar unnecessary identifiers.
-    let hex_like = text.len() > 64
-        && text.len() < 4096
-        && text.chars().all(|c| c.is_ascii_hexdigit());
+    let hex_like =
+        text.len() > 64 && text.len() < 4096 && text.chars().all(|c| c.is_ascii_hexdigit());
     if hex_like {
         return "[redacted-long-hex]".into();
     }
@@ -77,8 +76,7 @@ pub fn render_json(redacted: &Value) -> String {
 pub fn render_text(redacted: &Value) -> String {
     let mut lines = vec!["signet diagnostic report".to_string()];
     flatten(redacted, "", &mut lines);
-    lines.push(String::new())
-        ;
+    lines.push(String::new());
     lines.join("\n")
 }
 

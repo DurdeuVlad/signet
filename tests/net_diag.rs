@@ -80,8 +80,14 @@ fn reachable_endpoint_reports_connectivity_not_trust() {
     assert_eq!(results[0].verdict, ConnectivityVerdict::ConnectivityOk);
     assert!(results[0].bytes_received > 0, "bytes counted");
     assert!(!results[0].trust_established, "connectivity is never trust");
-    assert!(!results[0].evidence_validated, "connectivity is never evidence validity");
-    assert_eq!(results[0].endpoint_contacted, endpoint, "contact disclosure exact");
+    assert!(
+        !results[0].evidence_validated,
+        "connectivity is never evidence validity"
+    );
+    assert_eq!(
+        results[0].endpoint_contacted, endpoint,
+        "contact disclosure exact"
+    );
 }
 
 /// Policy rejection: a non-permitted endpoint is never contacted —
@@ -115,8 +121,16 @@ fn results_are_independent_per_endpoint() {
         &permit_loopback,
     );
     assert_eq!(results.len(), 2);
-    assert_eq!(results[0].verdict, ConnectivityVerdict::ConnectivityOk, "good succeeds");
-    assert_ne!(results[1].verdict, ConnectivityVerdict::ConnectivityOk, "bad fails independently");
+    assert_eq!(
+        results[0].verdict,
+        ConnectivityVerdict::ConnectivityOk,
+        "good succeeds"
+    );
+    assert_ne!(
+        results[1].verdict,
+        ConnectivityVerdict::ConnectivityOk,
+        "bad fails independently"
+    );
     assert_eq!(results[1].bytes_received, 0);
 }
 
@@ -128,7 +142,11 @@ fn https_is_disclosed_not_retrieved() {
         &[check("secure", "https://example.test/never-contacted")],
         &permit_loopback,
     );
-    assert_eq!(results[0].verdict, ConnectivityVerdict::PolicyRejected, "https rejects as unsupported, never downgrades");
+    assert_eq!(
+        results[0].verdict,
+        ConnectivityVerdict::PolicyRejected,
+        "https rejects as unsupported, never downgrades"
+    );
     assert_eq!(results[0].bytes_received, 0);
 }
 
