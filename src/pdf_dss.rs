@@ -50,7 +50,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn random_bytes(count: usize) -> Result<Vec<u8>, DssError> {
     use windows_sys::Win32::Security::Cryptography::{
-        CryptAcquireContextW, CryptGenRandom, CryptReleaseContext, CRYPT_VERIFYCONTEXT,
+        CRYPT_VERIFYCONTEXT, CryptAcquireContextW, CryptGenRandom, CryptReleaseContext,
         PROV_RSA_FULL,
     };
     let mut provider = 0usize;
