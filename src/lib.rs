@@ -25,6 +25,7 @@ pub mod pdf_verify;
 pub mod plan;
 pub mod provider_diag;
 pub mod publish;
+pub mod renewal_handoff;
 pub mod result;
 pub mod revision;
 pub mod revocation;
