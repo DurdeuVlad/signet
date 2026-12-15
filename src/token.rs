@@ -309,6 +309,106 @@ fn sha256_hex_shape(text: &str) -> bool {
 /// by token selector. Duplicate fingerprints across tokens are ambiguous
 /// unless the selector distinguishes them; a missing or duplicate key
 /// association rejects the selection rather than choosing anything.
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct InspectedCertificate {
+    pub token_selector: String,
+    pub token_label: String,
+    pub fingerprint: String,
+    pub certificate_type: String,
+    pub issuer: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub key_usage: Vec<String>,
+    pub extended_usage: Vec<String>,
+    pub key_capability: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CertInspection {
+    pub discovery_state: &'static str,
+    pub login_used: bool,
+    pub token_count: usize,
+    pub certificate_count: usize,
+    pub fingerprint_filter: Option<String>,
+    pub certificates: Vec<InspectedCertificate>,
+}
+
+#[derive(Debug)]
+pub enum InspectError {
+    Discovery(TokenError),
+    InvalidCriteria,
+    CertificateNotFound,
+    AmbiguousCertificate,
+}
+
+impl InspectError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Discovery(_) => "cert-inspect-discovery-failed",
+            Self::InvalidCriteria => "cert-inspect-invalid-criteria",
+            Self::CertificateNotFound => "cert-inspect-not-found",
+            Self::AmbiguousCertificate => "cert-inspect-ambiguous",
+        }
+    }
+}
+
+/// Flat certificate inspection across all fixture tokens: the exact
+/// slice-08 metadata contract — type, fingerprint, issuer, validity,
+/// key usage and key capability. A fingerprint filter must match
+/// exactly one certificate; duplicates across tokens are ambiguous per
+/// the selection discipline, never silently first.
+pub fn inspect_certificates_fixture(
+    path: &Path,
+    fingerprint: Option<&str>,
+) -> Result<CertInspection, InspectError> {
+    if let Some(fp) = fingerprint
+        && !sha256_hex_shape(fp)
+    {
+        return Err(InspectError::InvalidCriteria);
+    }
+    let discovery = discover_fixture(path).map_err(InspectError::Discovery)?;
+    let mut certificates = Vec::new();
+    for token in &discovery.tokens {
+        for certificate in &token.certificates {
+            certificates.push(InspectedCertificate {
+                token_selector: token.selector.clone(),
+                token_label: token.label.clone(),
+                fingerprint: certificate.fingerprint.clone(),
+                certificate_type: certificate.certificate_type.clone(),
+                issuer: certificate.issuer.clone(),
+                not_before: certificate.not_before.clone(),
+                not_after: certificate.not_after.clone(),
+                key_usage: certificate.key_usage.clone(),
+                extended_usage: certificate.extended_usage.clone(),
+                key_capability: certificate.key_capability,
+            });
+        }
+    }
+    let total = certificates.len();
+    if let Some(fp) = fingerprint {
+        let matches: Vec<_> = certificates
+            .into_iter()
+            .filter(|certificate| certificate.fingerprint == fp)
+            .collect();
+        if matches.is_empty() {
+            return Err(InspectError::CertificateNotFound);
+        }
+        if matches.len() > 1 {
+            return Err(InspectError::AmbiguousCertificate);
+        }
+        certificates = matches;
+    }
+    Ok(CertInspection {
+        discovery_state: discovery.discovery_state,
+        login_used: discovery.login_used,
+        token_count: discovery.tokens.len(),
+        certificate_count: total,
+        fingerprint_filter: fingerprint.map(str::to_string),
+        certificates,
+    })
+}
+
 pub fn select_fixture(
     path: &Path,
     certificate_sha256: &str,
