@@ -170,7 +170,7 @@ pub fn analyze_recipient(
     if context.is_null() {
         return Err(EncryptPreviewError::CertificateMalformed);
     }
-    let report = (|| {
+    let report = {
         let info = unsafe { &*(*context).pCertInfo };
         let not_before =
             filetime_to_epoch(info.NotBefore.dwHighDateTime, info.NotBefore.dwLowDateTime);
@@ -213,7 +213,7 @@ pub fn analyze_recipient(
             validity_at_capture: validity,
             usage_problems: problems,
         }
-    })();
+    };
     unsafe {
         CertFreeCertificateContext(context);
     }
