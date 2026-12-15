@@ -28,6 +28,11 @@ impl From<RenderError> for PreviewImageError {
             RenderError::UnsupportedPage => Self::InvalidPage,
             RenderError::UnrenderableInput => Self::InputUnsupported,
             RenderError::RendererFailed => Self::RendererFailed,
+            // Bounded-deadline failures surface as renderer failures at
+            // the preview boundary: the preview contract distinguishes
+            // input problems from renderer problems, and a timeout is
+            // the renderer failing to produce, never an input verdict.
+            RenderError::RendererTimeout | RenderError::RendererBusy => Self::RendererFailed,
         }
     }
 }
