@@ -85,9 +85,8 @@ fn cert_parses(der: &[u8]) -> bool {
     use windows_sys::Win32::Security::Cryptography::{
         CertCreateCertificateContext, CertFreeCertificateContext, X509_ASN_ENCODING,
     };
-    let context = unsafe {
-        CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32)
-    };
+    let context =
+        unsafe { CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32) };
     if context.is_null() {
         return false;
     }
@@ -101,9 +100,8 @@ fn cert_is_self_signed(der: &[u8]) -> bool {
     use windows_sys::Win32::Security::Cryptography::{
         CertCreateCertificateContext, CertFreeCertificateContext, X509_ASN_ENCODING,
     };
-    let context = unsafe {
-        CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32)
-    };
+    let context =
+        unsafe { CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32) };
     if context.is_null() {
         return false;
     }
@@ -121,7 +119,8 @@ fn crl_parses(der: &[u8]) -> bool {
     use windows_sys::Win32::Security::Cryptography::{
         CertCreateCRLContext, CertFreeCRLContext, X509_ASN_ENCODING,
     };
-    let context = unsafe { CertCreateCRLContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32) };
+    let context =
+        unsafe { CertCreateCRLContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32) };
     if context.is_null() {
         return false;
     }
@@ -143,11 +142,10 @@ fn chains_to_anchor(cert_der: &[u8], evidence: &[Vec<u8>], anchors: &[Vec<u8>]) 
     use windows_sys::Win32::Security::Cryptography::{
         CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, CertAddEncodedCertificateToStore,
         CertCloseStore, CertCreateCertificateContext, CertFreeCertificateContext,
-        CertGetCertificateChain, CertOpenStore, X509_ASN_ENCODING, PKCS_7_ASN_ENCODING,
+        CertGetCertificateChain, CertOpenStore, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
-    let store = unsafe {
-        CertOpenStore(CERT_STORE_PROV_MEMORY, X509_ASN_ENCODING, 0, 0, ptr::null())
-    };
+    let store =
+        unsafe { CertOpenStore(CERT_STORE_PROV_MEMORY, X509_ASN_ENCODING, 0, 0, ptr::null()) };
     if store.is_null() {
         return false;
     }
@@ -170,7 +168,11 @@ fn chains_to_anchor(cert_der: &[u8], evidence: &[Vec<u8>], anchors: &[Vec<u8>]) 
     }
     if ok {
         let context = unsafe {
-            CertCreateCertificateContext(X509_ASN_ENCODING, cert_der.as_ptr(), cert_der.len() as u32)
+            CertCreateCertificateContext(
+                X509_ASN_ENCODING,
+                cert_der.as_ptr(),
+                cert_der.len() as u32,
+            )
         };
         if context.is_null() {
             ok = false;
@@ -255,9 +257,18 @@ pub fn validate_dss(
     let Some(dss_ref) = catalog.get(b"DSS").ok().and_then(|o| o.as_reference().ok()) else {
         return Ok(DssValidation {
             dss_present: false,
-            certificates: EvidenceClassReport { present: false, count: 0 },
-            crls: EvidenceClassReport { present: false, count: 0 },
-            ocsps: EvidenceClassReport { present: false, count: 0 },
+            certificates: EvidenceClassReport {
+                present: false,
+                count: 0,
+            },
+            crls: EvidenceClassReport {
+                present: false,
+                count: 0,
+            },
+            ocsps: EvidenceClassReport {
+                present: false,
+                count: 0,
+            },
             certificate_verdicts: Vec::new(),
             crls_parse_valid: 0,
         });

@@ -73,8 +73,16 @@ fn embedding_preserves_prior_bytes_and_evidence_reads_back() {
         .as_reference()
         .expect("DSS is a reference");
     let dss = reparsed.get_object(dss_ref).unwrap().as_dict().unwrap();
-    for (key, expected) in [(b"Certs".as_slice(), &cert), (b"CRLs".as_slice(), &crl), (b"OCSPs".as_slice(), &ocsp)] {
-        let array = dss.get(key).expect("evidence array present").as_array().unwrap();
+    for (key, expected) in [
+        (b"Certs".as_slice(), &cert),
+        (b"CRLs".as_slice(), &crl),
+        (b"OCSPs".as_slice(), &ocsp),
+    ] {
+        let array = dss
+            .get(key)
+            .expect("evidence array present")
+            .as_array()
+            .unwrap();
         assert_eq!(array.len(), 1, "one evidence item embedded");
         let stream_ref = array[0].as_reference().unwrap();
         let stream = reparsed
@@ -150,7 +158,12 @@ fn missing_evidence_classes_embed_only_what_exists() {
     )
     .unwrap();
     let reparsed = lopdf::Document::load_mem(&output).unwrap();
-    let root_ref = reparsed.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    let root_ref = reparsed
+        .trailer
+        .get(b"Root")
+        .unwrap()
+        .as_reference()
+        .unwrap();
     let catalog = reparsed.get_object(root_ref).unwrap().as_dict().unwrap();
     let dss_ref = catalog.get(b"DSS").unwrap().as_reference().unwrap();
     let dss = reparsed.get_object(dss_ref).unwrap().as_dict().unwrap();

@@ -64,9 +64,21 @@ fn synthetic_tsa(dir: &std::path::Path) -> Option<()> {
             .unwrap_or(false)
     };
     if !run(&[
-        "req", "-x509", "-newkey", "rsa:2048", "-keyout", "tsa.key", "-out", "tsa.crt",
-        "-days", "3650", "-nodes", "-subj", "/CN=Synthetic TSA",
-        "-addext", "extendedKeyUsage=critical,timeStamping",
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-keyout",
+        "tsa.key",
+        "-out",
+        "tsa.crt",
+        "-days",
+        "3650",
+        "-nodes",
+        "-subj",
+        "/CN=Synthetic TSA",
+        "-addext",
+        "extendedKeyUsage=critical,timeStamping",
     ]) {
         return None;
     }
@@ -88,9 +100,15 @@ fn tsa_reply(dir: &std::path::Path, query: &[u8]) -> Option<Vec<u8>> {
     std::fs::write(&query_path, query).ok()?;
     std::process::Command::new("openssl")
         .args([
-            "ts", "-reply", "-config", "tsaca.cnf",
-            "-queryfile", query_path.to_str()?,
-            "-out", reply_path.to_str()?, "-token_out",
+            "ts",
+            "-reply",
+            "-config",
+            "tsaca.cnf",
+            "-queryfile",
+            query_path.to_str()?,
+            "-out",
+            reply_path.to_str()?,
+            "-token_out",
         ])
         .current_dir(dir)
         .output()
@@ -103,13 +121,24 @@ fn tsa_cert_fingerprint(dir: &std::path::Path) -> String {
     use sha2::Digest as _;
     let der_path = dir.join("tsa.der");
     let status = std::process::Command::new("openssl")
-        .args(["x509", "-in", "tsa.crt", "-outform", "DER", "-out", der_path.to_str().unwrap()])
+        .args([
+            "x509",
+            "-in",
+            "tsa.crt",
+            "-outform",
+            "DER",
+            "-out",
+            der_path.to_str().unwrap(),
+        ])
         .current_dir(dir)
         .output()
         .expect("openssl runs");
     assert!(status.status.success());
     let der = std::fs::read(&der_path).unwrap();
-    sha2::Sha256::digest(&der).iter().map(|byte| format!("{byte:02x}")).collect()
+    sha2::Sha256::digest(&der)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn span_bytes(bytes: &[u8], range: [u64; 4]) -> Vec<u8> {
@@ -121,7 +150,9 @@ fn span_bytes(bytes: &[u8], range: [u64; 4]) -> Vec<u8> {
 
 /// The complete archival chain: sign → embed evidence → archival
 /// timestamp. Returns everything validation needs.
-fn build_archive_chain(dir: &std::path::Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, String)> {
+fn build_archive_chain(
+    dir: &std::path::Path,
+) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, String)> {
     if synthetic_tsa(dir).is_none() {
         return None;
     }
@@ -136,7 +167,11 @@ fn build_archive_chain(dir: &std::path::Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u
     let cert = signer.certificate_der();
     let with_evidence = embed_dss(
         &signed,
-        &Evidence { certificates: &[&cert], crls: &[], ocsps: &[] },
+        &Evidence {
+            certificates: &[&cert],
+            crls: &[],
+            ocsps: &[],
+        },
     )
     .unwrap();
     // Archival timestamp over the evidence-carrying document.
@@ -172,7 +207,8 @@ fn archive_chain_preserves_signatures_and_claims_lta() {
     // through the independent M01 pipeline after everything.
     let archived_path = dir.join("archived.pdf");
     std::fs::write(&archived_path, &archived).unwrap();
-    let report = signet::pdf_verify::verify_path(&archived_path, &[], &[], &[]).expect("verify runs");
+    let report =
+        signet::pdf_verify::verify_path(&archived_path, &[], &[], &[]).expect("verify runs");
     assert!(
         report.signatures.iter().any(|sig| sig.integrity == "valid"),
         "earlier signature still cryptographically valid in the archived document"
@@ -182,8 +218,7 @@ fn archive_chain_preserves_signatures_and_claims_lta() {
     let evidence = validate_dss(&archived, std::slice::from_ref(&cert)).expect("dss validates");
     let evidence_valid = evidence.certificate_verdicts[0].chains_to_anchor;
     assert!(evidence_valid);
-    let timestamp_valid =
-        validate_timestamp_token_from_archive(&archived, &spans, &fingerprint);
+    let timestamp_valid = validate_timestamp_token_from_archive(&archived, &spans, &fingerprint);
     assert!(timestamp_valid, "archival timestamp validates");
 
     // The success claim: all layers present and valid, ordering correct.
@@ -201,11 +236,7 @@ fn archive_chain_preserves_signatures_and_claims_lta() {
     );
 }
 
-fn validate_timestamp_token_from_archive(
-    archived: &[u8],
-    spans: &[u8],
-    fingerprint: &str,
-) -> bool {
+fn validate_timestamp_token_from_archive(archived: &[u8], spans: &[u8], fingerprint: &str) -> bool {
     // Extract the token from the DocTimeStamp dictionary's Contents.
     // The token is the hex string in the timestamp revision — recover
     // it by re-computing span layout from the document tail. For the
@@ -234,13 +265,20 @@ fn validate_timestamp_token_from_archive(
     let hex_text = std::str::from_utf8(&archived[hex_start..hex_end]).unwrap_or("");
     let token: Vec<u8> = (0..hex_text.len())
         .step_by(2)
-        .filter_map(|index| u8::from_str_radix(hex_text.get(index..index + 2).unwrap_or(""), 16).ok())
+        .filter_map(|index| {
+            u8::from_str_radix(hex_text.get(index..index + 2).unwrap_or(""), 16).ok()
+        })
         .collect();
     if token.is_empty() {
         return false;
     }
-    validate_timestamp_token(&token, spans, None, std::slice::from_ref(&fingerprint.to_string()))
-        .is_ok()
+    validate_timestamp_token(
+        &token,
+        spans,
+        None,
+        std::slice::from_ref(&fingerprint.to_string()),
+    )
+    .is_ok()
 }
 
 #[test]
@@ -269,8 +307,16 @@ fn missing_or_invalid_layers_prevent_success_claim() {
         !invalid_crypto.lta_success_claim,
         "structure without valid cryptography never claims success"
     );
-    assert!(invalid_crypto.reasons.contains(&"lta-evidence-invalid-or-unvalidated"));
-    assert!(invalid_crypto.reasons.contains(&"lta-timestamp-invalid-or-unvalidated"));
+    assert!(
+        invalid_crypto
+            .reasons
+            .contains(&"lta-evidence-invalid-or-unvalidated")
+    );
+    assert!(
+        invalid_crypto
+            .reasons
+            .contains(&"lta-timestamp-invalid-or-unvalidated")
+    );
 
     // 3. Stale evidence shape: a token validated against wrong bytes is
     // the stale case — validation fails, so the claim must be absent.

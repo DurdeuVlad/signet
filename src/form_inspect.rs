@@ -67,7 +67,9 @@ pub fn inspect_forms(document: &lopdf::Document) -> Result<FormInspection, FormI
         .get(b"Root")
         .and_then(|r| document.dereference(r))
         .map_err(|_| FormInspectError::Malformed)?;
-    let root_dict = root_obj.as_dict().map_err(|_| FormInspectError::Malformed)?;
+    let root_dict = root_obj
+        .as_dict()
+        .map_err(|_| FormInspectError::Malformed)?;
     let acroform_ref = match root_dict.get(b"AcroForm") {
         Ok(reference) => reference.clone(),
         Err(_) => {
@@ -92,23 +94,28 @@ pub fn inspect_forms(document: &lopdf::Document) -> Result<FormInspection, FormI
     let mut fields = Vec::new();
     if let Ok(field_refs) = acroform.get(b"Fields").and_then(|f| f.as_array()) {
         for field_ref in field_refs {
-            let Ok((_, field_obj)) = document.dereference(field_ref) else { continue };
-            let Ok(dict) = field_obj.as_dict() else { continue };
+            let Ok((_, field_obj)) = document.dereference(field_ref) else {
+                continue;
+            };
+            let Ok(dict) = field_obj.as_dict() else {
+                continue;
+            };
             let name = dict
                 .get(b"T")
                 .and_then(|t| t.as_str())
                 .map(|s| String::from_utf8_lossy(s).to_string())
                 .unwrap_or_else(|_| "unnamed".into());
-            let name = if name.is_empty() { "unnamed".into() } else { name };
+            let name = if name.is_empty() {
+                "unnamed".into()
+            } else {
+                name
+            };
             let ftype: Option<Vec<u8>> = dict
                 .get(b"FT")
                 .and_then(|t| t.as_name())
                 .ok()
                 .map(<[u8]>::to_vec);
-            let flags = dict
-                .get(b"Ff")
-                .and_then(|f| f.as_i64())
-                .unwrap_or(0);
+            let flags = dict.get(b"Ff").and_then(|f| f.as_i64()).unwrap_or(0);
             let flags = if flags < 0 { 0 } else { flags };
             fields.push(FormField {
                 name,
