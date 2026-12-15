@@ -49,6 +49,7 @@ pub mod plan;
 pub mod provider_diag;
 pub mod publish;
 pub mod renewal_handoff;
+pub mod renewal_preview;
 pub mod resolve;
 pub mod result;
 pub mod revision;
