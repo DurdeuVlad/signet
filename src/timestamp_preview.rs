@@ -9,12 +9,12 @@
 //! `unknown` until independently verified; the preview never upgrades
 //! them.
 
-use std::path::Path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 use crate::file_hash::hash_path;
-use crate::plan::{CanonicalPlan, Parameter, PLAN_SCHEMA_VERSION};
+use crate::plan::{CanonicalPlan, PLAN_SCHEMA_VERSION, Parameter};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TimestampPreviewError {
@@ -99,7 +99,12 @@ fn parse_endpoint(url: &str) -> Result<(String, bool), TimestampPreviewError> {
         .split(':')
         .next()
         .unwrap_or("");
-    if host.is_empty() || host.len() > 253 || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+    if host.is_empty()
+        || host.len() > 253
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
         return Err(TimestampPreviewError::InvalidEndpoint);
     }
     let loopback = host == "localhost" || host.starts_with("127.") || host == "::1";
@@ -151,9 +156,18 @@ pub fn preview_timestamp(
         operation: "timestamp".into(),
         output_identity: destination.into(),
         parameters: vec![
-            Parameter { name: "certificate-binding".into(), value: "unbound-offline-preview".into() },
-            Parameter { name: "profile".into(), value: profile.as_str().into() },
-            Parameter { name: "tsa-endpoint-host".into(), value: host },
+            Parameter {
+                name: "certificate-binding".into(),
+                value: "unbound-offline-preview".into(),
+            },
+            Parameter {
+                name: "profile".into(),
+                value: profile.as_str().into(),
+            },
+            Parameter {
+                name: "tsa-endpoint-host".into(),
+                value: host,
+            },
         ],
         policy_network: "online".into(),
         policy_trust: "required".into(),
