@@ -1,7 +1,7 @@
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,7 @@ impl<F: FnMut(&JournalRecord) -> io::Result<()>> ItemJournal for F {
 pub struct FileJournal {
     file: File,
     failed: bool,
+    path: PathBuf,
 }
 
 impl FileJournal {
@@ -82,7 +83,16 @@ impl FileJournal {
         Ok(Self {
             file,
             failed: false,
+            path: path.to_path_buf(),
         })
+    }
+}
+
+impl FileJournal {
+    /// The journal's own path — recovery re-reads the durable record from
+    /// disk rather than trusting any in-memory view.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 }
 

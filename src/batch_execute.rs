@@ -114,6 +114,44 @@ fn execute_item(
         state: "blocked".into(),
         detail: None,
     };
+    // Recovery first: the journal is the durable record of what already
+    // happened. Terminal outcomes are never re-executed — a re-run of an
+    // interrupted batch resumes honestly from evidence, not from amnesia.
+    // Uncertain items are never retried automatically: an uncertain item
+    // may have signed and published already, so retrying could duplicate
+    // a side effect. Human review decides, never the machinery.
+    if let Ok(recovered) = crate::batch_journal::recover_item_state(journal.path(), &item.item_id) {
+        match recovered {
+            ItemState::Succeeded { output_hash } => {
+                return ItemReceipt {
+                    output_sha256: Some(hex_bytes(&output_hash)),
+                    state: "succeeded".into(),
+                    detail: Some("recovered-terminal-state".into()),
+                    ..base_no_state(item)
+                };
+            }
+            ItemState::Failed => {
+                return ItemReceipt {
+                    detail: Some("recovered-terminal-state".into()),
+                    state: "failed".into(),
+                    ..base_no_state(item)
+                };
+            }
+            ItemState::Blocked => {
+                return ItemReceipt {
+                    detail: Some("recovered-terminal-state".into()),
+                    ..base
+                };
+            }
+            ItemState::Unknown => {
+                return ItemReceipt {
+                    detail: Some("uncertain-never-retried".into()),
+                    ..base
+                };
+            }
+            ItemState::NotStarted | ItemState::Started => {}
+        }
+    }
     // Certificate binding first: the reviewed fingerprint must be exactly
     // the certificate about to sign. Drift blocks before any file read.
     if item.certificate_sha256 != signer_cert_sha256 {
