@@ -8,6 +8,7 @@ pub mod cert_compare;
 pub mod certchain;
 pub mod cms_decrypt;
 pub mod cms_envelope;
+pub mod cms_extract;
 pub mod cms_inspect;
 pub mod cms_preview;
 pub mod cms_sign;
