@@ -114,9 +114,9 @@ pub fn embed_dss(input: &[u8], evidence: &Evidence<'_>) -> Result<Vec<u8>, DssEr
     // Serialize evidence arrays: each blob becomes a stream object
     // carrying raw DER bytes, referenced from the matching array.
     let mut objects: Vec<((u32, u16), Vec<u8>)> = Vec::new();
-    let mut stream_array = |blobs: &[&[u8]],
-                            objects: &mut Vec<((u32, u16), Vec<u8>)>,
-                            allocate: &mut dyn FnMut() -> (u32, u16)|
+    let stream_array = |blobs: &[&[u8]],
+                        objects: &mut Vec<((u32, u16), Vec<u8>)>,
+                        allocate: &mut dyn FnMut() -> (u32, u16)|
      -> String {
         let mut refs = String::from("[");
         for blob in blobs {

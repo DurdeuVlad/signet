@@ -90,9 +90,8 @@ fn decrypt_preview_inspects_without_plaintext() {
     );
     assert_eq!(json["status"].as_str().unwrap(), "success");
     assert_eq!(json["data"]["recipient_count"].as_u64().unwrap(), 1);
-    assert_eq!(
-        json["data"]["plaintext_obtained"].as_bool().unwrap(),
-        false,
+    assert!(
+        !json["data"]["plaintext_obtained"].as_bool().unwrap(),
         "preview never obtains plaintext"
     );
     assert_eq!(

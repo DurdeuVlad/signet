@@ -181,12 +181,12 @@ fn decrypt_preview_never_obtains_plaintext() {
     )]);
     let data = payload(&responses[0]);
     assert_eq!(data["recipient_count"].as_u64().unwrap(), 1);
-    assert_eq!(data["plaintext_obtained"].as_bool().unwrap(), false);
+    assert!(!data["plaintext_obtained"].as_bool().unwrap());
     assert_eq!(
         data["key_availability"].as_str().unwrap(),
         "unknown-not-probed-in-preview"
     );
-    assert_eq!(data["preview_network_access"].as_bool().unwrap(), false);
+    assert!(!data["preview_network_access"].as_bool().unwrap());
 }
 
 /// Previews perform nothing: the workspace is byte-identical before and

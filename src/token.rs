@@ -365,10 +365,10 @@ pub fn inspect_certificates_fixture(
     path: &Path,
     fingerprint: Option<&str>,
 ) -> Result<CertInspection, InspectError> {
-    if let Some(fp) = fingerprint {
-        if !sha256_hex_shape(fp) {
-            return Err(InspectError::InvalidCriteria);
-        }
+    if let Some(fp) = fingerprint
+        && !sha256_hex_shape(fp)
+    {
+        return Err(InspectError::InvalidCriteria);
     }
     let discovery = discover_fixture(path).map_err(InspectError::Discovery)?;
     let mut certificates = Vec::new();

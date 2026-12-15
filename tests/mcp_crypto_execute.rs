@@ -7,7 +7,7 @@
 #![cfg(windows)]
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn signet() -> Command {
@@ -91,12 +91,7 @@ fn text_of(response: &serde_json::Value) -> String {
 
 /// Mint a real approval through the interactive CLI verb — the human
 /// side of the ceremony, exactly as production uses it.
-fn mint_encrypt_approval(
-    input: &PathBuf,
-    cert: &PathBuf,
-    output: &PathBuf,
-    registry: &PathBuf,
-) -> String {
+fn mint_encrypt_approval(input: &Path, cert: &Path, output: &Path, registry: &PathBuf) -> String {
     let out = signet()
         .args(["crypto", "encrypt-approve"])
         .arg(input)
@@ -121,12 +116,7 @@ fn mint_encrypt_approval(
         .to_string()
 }
 
-fn encrypt_args(
-    input: &PathBuf,
-    cert: &PathBuf,
-    output: &PathBuf,
-    approval: &str,
-) -> serde_json::Value {
+fn encrypt_args(input: &Path, cert: &Path, output: &Path, approval: &str) -> serde_json::Value {
     serde_json::json!({
         "path": input.to_string_lossy(),
         "recipients": [cert.to_string_lossy()],

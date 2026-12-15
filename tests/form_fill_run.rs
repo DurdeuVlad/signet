@@ -105,17 +105,17 @@ fn approved_fill_writes_values_never_returns_them() {
     let document = lopdf::Document::load_mem(&filled).unwrap();
     let mut found = None;
     for object in document.objects.values() {
-        if let lopdf::Object::Dictionary(dict) = object {
-            if let Ok(lopdf::Object::String(bytes, _)) = dict.get(b"V") {
-                if bytes.starts_with(&[0xFE, 0xFF]) {
-                    let units: Vec<u16> = bytes[2..]
-                        .chunks_exact(2)
-                        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-                        .collect();
-                    found = String::from_utf16(&units).ok();
-                } else {
-                    found = Some(String::from_utf8_lossy(bytes).to_string());
-                }
+        if let lopdf::Object::Dictionary(dict) = object
+            && let Ok(lopdf::Object::String(bytes, _)) = dict.get(b"V")
+        {
+            if bytes.starts_with(&[0xFE, 0xFF]) {
+                let units: Vec<u16> = bytes[2..]
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                found = String::from_utf16(&units).ok();
+            } else {
+                found = Some(String::from_utf8_lossy(bytes).to_string());
             }
         }
     }

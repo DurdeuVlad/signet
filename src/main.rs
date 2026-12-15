@@ -310,6 +310,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(clippy::result_large_err)] // the envelope is the CLI output boundary; error-path size is irrelevant
 fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope, bool)> {
     let json_count = args
         .iter()
@@ -1176,7 +1177,7 @@ fn form_fill_approve(plan: PathBuf, input: PathBuf, output: PathBuf, json: bool)
             ResultEnvelope::success(
                 "form-fill-approve",
                 ResultData::CryptoApprove {
-                    token: token.into(),
+                    token,
                     expires_epoch: now + signet::approvals::APPROVAL_TTL_SECONDS,
                 },
                 &[],
@@ -1400,7 +1401,7 @@ fn cert_export_approve(
             ResultEnvelope::success(
                 "cert-export-approve",
                 ResultData::CryptoApprove {
-                    token: token.into(),
+                    token,
                     expires_epoch: now + signet::approvals::APPROVAL_TTL_SECONDS,
                 },
                 &[],
@@ -1876,7 +1877,7 @@ fn crypto_decrypt_execute(
 ) -> ExitCode {
     let result = match (|| {
         let bytes = read_crypto_input(&input)?;
-        let mut store = open_decrypt_store(store_pfx, pfx_password)?;
+        let store = open_decrypt_store(store_pfx, pfx_password)?;
         let plaintext = {
             let outcome = signet::cms_decrypt::decrypt_envelope(&bytes, &mut [store]);
             unsafe {

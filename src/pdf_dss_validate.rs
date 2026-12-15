@@ -72,10 +72,10 @@ fn extract_streams(
         return out;
     };
     for item in array {
-        if let Ok(reference) = item.as_reference() {
-            if let Ok(stream) = document.get_object(reference).and_then(|o| o.as_stream()) {
-                out.push(stream.content.clone());
-            }
+        if let Ok(reference) = item.as_reference()
+            && let Ok(stream) = document.get_object(reference).and_then(|o| o.as_stream())
+        {
+            out.push(stream.content.clone());
         }
     }
     out

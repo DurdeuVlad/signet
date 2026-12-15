@@ -140,7 +140,7 @@ fn certificate_key_usage(
     for (index, byte) in bytes.iter().enumerate() {
         flags |= (*byte as u32) << (index * 8);
     }
-    let _ = CertGetEnhancedKeyUsage as usize; // silence unused import path
+    let _ = CertGetEnhancedKeyUsage as *const () as usize; // silence unused import path
     Some(Some(flags))
 }
 

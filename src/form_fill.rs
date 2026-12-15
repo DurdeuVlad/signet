@@ -124,12 +124,10 @@ pub fn execute_fill(
     if let Ok((_, names_obj)) = root_dict
         .get(b"Names")
         .and_then(|n| document.dereference(n))
+        && let Ok(names_dict) = names_obj.as_dict()
+        && names_dict.get(b"JavaScript").is_ok()
     {
-        if let Ok(names_dict) = names_obj.as_dict() {
-            if names_dict.get(b"JavaScript").is_ok() {
-                return Err(FillError::ActiveContent);
-            }
-        }
+        return Err(FillError::ActiveContent);
     }
     // Never alter signed or certified content: a certification in Perms
     // or any signature field already carrying a value closes the form.
@@ -167,14 +165,12 @@ pub fn execute_fill(
     // Certification evidence: a signature field already carrying a
     // value means the document is signed — never alter it.
     for (id, _, ftype) in &field_index {
-        if ftype == "Sig" {
-            if let Ok((_, obj)) = document.dereference(&lopdf::Object::Reference(*id)) {
-                if let Ok(dict) = obj.as_dict() {
-                    if dict.get(b"V").is_ok() {
-                        return Err(FillError::SignedOrCertified);
-                    }
-                }
-            }
+        if ftype == "Sig"
+            && let Ok((_, obj)) = document.dereference(&lopdf::Object::Reference(*id))
+            && let Ok(dict) = obj.as_dict()
+            && dict.get(b"V").is_ok()
+        {
+            return Err(FillError::SignedOrCertified);
         }
     }
     // Fill pass: exact approved names only — ambiguity rejects, never
@@ -208,10 +204,11 @@ pub fn execute_fill(
             if has_aa {
                 return Err(FillError::ActiveContent);
             }
-            if let Some(limit) = maxlen {
-                if limit >= 0 && value.chars().count() as i64 > limit {
-                    return Err(FillError::Overflow);
-                }
+            if let Some(limit) = maxlen
+                && limit >= 0
+                && value.chars().count() as i64 > limit
+            {
+                return Err(FillError::Overflow);
             }
             dict.set("V", encode_text_string(value));
             // An existing appearance stream is now stale — removing it

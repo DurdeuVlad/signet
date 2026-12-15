@@ -61,7 +61,7 @@ fn approved_fill_round_trips() {
     let review = FillReview {
         document_sha256: HEX64,
         mappings: &mappings,
-        output_path: &output.display().to_string().leak(),
+        output_path: output.display().to_string().leak(),
     };
     // leak() is test-only convenience for static lifetime; production
     // uses owned paths.
@@ -443,7 +443,7 @@ fn rejection_leaves_no_orphaned_temporary_files() {
     // Pre-occupy the destination so the fill must reject mid-ceremony.
     std::fs::write(&output, b"pre-existing occupant").unwrap();
     let output_string = output.display().to_string();
-    let review = FillReview {
+    let _review = FillReview {
         document_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         mappings: &mappings,
         output_path: &output_string,
