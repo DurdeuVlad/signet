@@ -44,9 +44,9 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 use windows_sys::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS,
-    WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_OPTION_RESOLVE_TIMEOUT, WINHTTP_OPTION_SEND_TIMEOUT,
-    URL_COMPONENTS, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen,
+    URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_OPTION_RESOLVE_TIMEOUT,
+    WINHTTP_OPTION_SEND_TIMEOUT, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen,
     WinHttpOpenRequest, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WinHttpSetOption,
 };
@@ -95,11 +95,9 @@ fn crack_endpoint(url: &str) -> Result<(Vec<u16>, u16, Vec<u16>), TransportError
         if host.is_empty() {
             return Err(TransportError::UnparseableEndpoint);
         }
-        let mut path = std::slice::from_raw_parts(
-            components.lpszUrlPath,
-            components.dwUrlPathLength as usize,
-        )
-        .to_vec();
+        let mut path =
+            std::slice::from_raw_parts(components.lpszUrlPath, components.dwUrlPathLength as usize)
+                .to_vec();
         if path.is_empty() {
             path.push(u16::from(b'/'));
         }

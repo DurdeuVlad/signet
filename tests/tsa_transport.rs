@@ -43,8 +43,7 @@ fn https_shape_with_port_and_path_is_accepted_for_dispatch() {
     // PlatformFailed, NEVER UnparseableEndpoint. This distinguishes
     // parse-refusal from network-refusal precisely. Port 1 is
     // structurally closed, so no network dependence is introduced.
-    let error =
-        post_timestamp_query("https://localhost:1/sign", b"query").unwrap_err();
+    let error = post_timestamp_query("https://localhost:1/sign", b"query").unwrap_err();
     assert_ne!(
         error,
         TransportError::UnparseableEndpoint,

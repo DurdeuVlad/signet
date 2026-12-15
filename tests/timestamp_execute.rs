@@ -101,10 +101,7 @@ fn wrong_operation_plan_refuses() {
     let input = input_file(b"content");
     let fingerprint = "ff".repeat(32);
     let real = plan_text(&input, &[fingerprint], "https://tsa.example.com/sign");
-    let wrong = real.replace(
-        "\"operation\":\"timestamp\"",
-        "\"operation\":\"pdf-sign\"",
-    );
+    let wrong = real.replace("\"operation\":\"timestamp\"", "\"operation\":\"pdf-sign\"");
     let error = execute_plan(&wrong, 1_000_000_000).unwrap_err();
     assert_eq!(error, ExecuteError::PlanInvalid);
     std::fs::remove_file(&input).ok();

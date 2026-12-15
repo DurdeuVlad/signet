@@ -102,7 +102,8 @@ pub fn execute_plan(plan_text: &str, now_epoch: i64) -> Result<TimestampReceipt,
         .to_string();
 
     // Input binding: the exact bytes the reviewer hashed.
-    let input_bytes = std::fs::read(&plan.input_identity).map_err(|_| ExecuteError::InputUnreadable)?;
+    let input_bytes =
+        std::fs::read(&plan.input_identity).map_err(|_| ExecuteError::InputUnreadable)?;
     use sha2::Digest as _;
     if format!("{:x}", sha2::Sha256::digest(&input_bytes)) != plan.input_sha256 {
         return Err(ExecuteError::InputMismatch);
@@ -137,12 +138,20 @@ pub fn execute_plan(plan_text: &str, now_epoch: i64) -> Result<TimestampReceipt,
     // response the transport returns so publication can never drift
     // from what execute_timestamp_request validated.
     let mut captured: Vec<u8> = Vec::new();
-    let outcome = execute_timestamp_request(&request_plan, &input_bytes, now_epoch, nonce, |endpoint, query| {
-        crate::tsa_transport::post_timestamp_query(endpoint, query).map(|bytes| {
-            captured = bytes.clone();
-            bytes
-        }).map_err(|_| ())
-    })
+    let outcome = execute_timestamp_request(
+        &request_plan,
+        &input_bytes,
+        now_epoch,
+        nonce,
+        |endpoint, query| {
+            crate::tsa_transport::post_timestamp_query(endpoint, query)
+                .map(|bytes| {
+                    captured = bytes.clone();
+                    bytes
+                })
+                .map_err(|_| ())
+        },
+    )
     .map_err(|error| match error {
         RequestError::TransportFailed => ExecuteError::TransportFailed,
         _ => ExecuteError::ResponseInvalid,
