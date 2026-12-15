@@ -143,7 +143,9 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "batch_preview",
             "batch_execute",
             "form_inspect",
-            "form_preview"
+            "form_preview",
+            "renewal_preview",
+            "renewal_handoff"
         ]
     );
     assert_eq!(tools[1]["inputSchema"]["additionalProperties"], false);
