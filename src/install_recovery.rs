@@ -94,7 +94,11 @@ pub fn assess_installation(
             false,
         )
     } else {
-        (InstallState::NoDebris, "inspect-launcher-content-to-distinguish-clean-states", false)
+        (
+            InstallState::NoDebris,
+            "inspect-launcher-content-to-distinguish-clean-states",
+            false,
+        )
     };
     InstallRecoveryReport {
         state,
