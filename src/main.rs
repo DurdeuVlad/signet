@@ -2416,11 +2416,37 @@ fn timestamp_preview(
         expires,
         &authorized_tsas,
     ) {
-        Ok((preview, _plan)) => ResultEnvelope::success(
-            "timestamp-preview",
-            ResultData::TimestampPreview(Box::new(preview)),
-            TIMESTAMP_PREVIEW_WARNINGS,
-        ),
+        Ok((preview, plan)) => {
+            // The plan is the artifact execute consumes — publish it
+            // atomically without overwrite, exactly the cert-export
+            // precedent; a preview whose plan cannot persist fails
+            // rather than pretending the ceremony is reachable.
+            if let (Some(destination), Some(plan)) = (&output, &plan) {
+                let canonical = serde_json::to_string(plan).unwrap_or_default();
+                if signet::publish::publish_new_file(
+                    std::path::Path::new(destination),
+                    canonical.as_bytes(),
+                )
+                .is_err()
+                {
+                    return emit(
+                        ResultEnvelope::failure(
+                            "timestamp-preview",
+                            SemanticError::with_code(
+                                ErrorKind::InvalidInput,
+                                "plan-out-publish-failed",
+                            ),
+                        ),
+                        json,
+                    );
+                }
+            }
+            ResultEnvelope::success(
+                "timestamp-preview",
+                ResultData::TimestampPreview(Box::new(preview)),
+                TIMESTAMP_PREVIEW_WARNINGS,
+            )
+        }
         Err(error) => ResultEnvelope::failure(
             "timestamp-preview",
             SemanticError::new(

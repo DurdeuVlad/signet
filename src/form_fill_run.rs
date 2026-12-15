@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::fill_approval::{FillReview, approve_fill, verify_against_approval};
 use crate::form_fill::{FillError, execute_fill};
-use crate::vault::{self, Vault};
+use crate::vault;
 
 const MAX_PLAN_BYTES: usize = 64 * 1024;
 const PLAN_SCHEMA: &str = "signet.form.fill.plan.v1";
