@@ -1,6 +1,3 @@
-pub mod form_fill;
-pub mod fill_approval;
-pub mod form_inspect;
 pub mod auth;
 pub mod batch_journal;
 pub mod batch_preview;
@@ -9,6 +6,9 @@ pub mod cms_sign;
 pub mod diagnostics;
 pub mod envelopes;
 pub mod file_hash;
+pub mod fill_approval;
+pub mod form_fill;
+pub mod form_inspect;
 pub mod identity;
 pub mod identity_ui;
 pub mod local_boundary;
