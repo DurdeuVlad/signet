@@ -123,6 +123,7 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "certificate_inspect",
             "certificate_export_preview",
             "certificate_export_execute",
+            "form_fill_execute",
             "form_inspect",
             "form_preview",
             "doctor_preview",

@@ -380,6 +380,24 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
         },
         {
+            "name": "form_fill_execute",
+            "title": "Execute a delegated private form fill",
+            "description": "Execute exactly the approved fill: resolves identity references against the vault locally and writes the filled PDF no-overwrite — ONLY with a valid single-use approval minted by the human through the terminal-gated CLI ceremony, binding input digest, canonical destination, vault revision and plan bytes. Forged, stale, replayed, substituted or vault-drifted approval fails before any write. Never returns values, value lengths, rendered content or resolved paths — the receipt is opaque. Arguments: plan, input, output, approval (64-char hex). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["plan", "input", "output", "approval"],
+                "properties": {
+                    "plan": {"type": "string", "maxLength": 1024},
+                    "input": {"type": "string", "maxLength": 1024},
+                    "output": {"type": "string", "maxLength": 1024},
+                    "approval": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"}
+                }
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
             "name": "form_inspect",
             "title": "Inspect PDF AcroForm structure without reading values",
             "description": "Exact CLI form-inspect semantics: offline read-only structural mapping of AcroForm fields — names, types, flags, presence — with input SHA-256. Never returns field values, never unlocks the identity vault, writes nothing. Arguments: path. No other properties accepted.",
@@ -601,6 +619,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if name == "certificate_export_execute" {
         return call_certificate_export_execute_tool(params, id);
+    }
+    if name == "form_fill_execute" {
+        return call_form_fill_execute_tool(params, id);
     }
     if name == "form_inspect" {
         return call_form_inspect_tool(params, id);
@@ -1164,6 +1185,87 @@ fn call_certificate_export_execute_tool(params: &Map<String, Value>, id: &Value)
 /// inspection and reference-mapping preview — never vault access,
 /// never values, never a filled document. plan-out writes only
 /// through the atomic no-overwrite publisher to a scoped destination.
+/// Form fill execute: the delegated ceremony at the agent boundary.
+/// Ordering exact: cheap validation (arguments, scope), then the
+/// delegated execution itself consumes the single-use approval and
+/// re-verifies every binding — vault revision included — before any
+/// byte writes. The receipt is opaque: count and write status only.
+fn call_form_fill_execute_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let string_arg = |key: &str, max: usize| -> Option<String> {
+        match arguments.get(key) {
+            Some(Value::String(text)) if !text.is_empty() && text.len() <= max => {
+                Some(text.clone())
+            }
+            _ => None,
+        }
+    };
+    let (Some(plan), Some(input), Some(output), Some(approval)) = (
+        string_arg("plan", 1024),
+        string_arg("input", 1024),
+        string_arg("output", 1024),
+        string_arg("approval", 64),
+    ) else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    for path in [&plan, &input] {
+        if !scope_permits(std::path::Path::new(path)) {
+            return invalid_params(id, "path-out-of-scope");
+        }
+    }
+    if !scope_permits_new_file(std::path::Path::new(&output)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let plan_bytes = match std::fs::read(&plan) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("plan-unreadable"),
+    };
+    let input_bytes = match std::fs::read(&input) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("input-unreadable"),
+    };
+    let directory = match crate::identity::catalog_dir() {
+        Ok(directory) => directory,
+        Err(_) => return fail("authorization-unavailable"),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match crate::form_fill_run::execute_fill_delegated(
+        &plan_bytes,
+        &input_bytes,
+        std::path::Path::new(&output),
+        &directory,
+        &directory,
+        &approval,
+        now,
+    ) {
+        Ok(receipt) => {
+            let payload = json!({
+                "fields_filled": receipt.fields_filled,
+                "persistent_write": receipt.persistent_write,
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}]}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
 fn call_form_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
     let Some(Value::Object(arguments)) = params.get("arguments") else {
         return invalid_params(id, "invalid-tool-arguments");

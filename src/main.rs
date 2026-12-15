@@ -162,6 +162,11 @@ enum Invocation {
         input: PathBuf,
         output: PathBuf,
     },
+    FormFillApprove {
+        plan: PathBuf,
+        input: PathBuf,
+        output: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -260,6 +265,11 @@ fn main() -> ExitCode {
                 input,
                 output,
             } => form_fill(plan, input, output, json),
+            Invocation::FormFillApprove {
+                plan,
+                input,
+                output,
+            } => form_fill_approve(plan, input, output, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorRun { checks } => emit(
                 ResultEnvelope::success(
@@ -627,6 +637,26 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         return parse_form_preview(&positional[2..])
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("form-preview"));
+    }
+    if positional.len() >= 2
+        && first == Some(OsStr::new("form"))
+        && positional[1].as_os_str() == OsStr::new("fill-approve")
+    {
+        return parse_form_fill(&positional[2..])
+            .map(|invocation| match invocation {
+                Invocation::FormFill {
+                    plan,
+                    input,
+                    output,
+                } => Invocation::FormFillApprove {
+                    plan,
+                    input,
+                    output,
+                },
+                other => other,
+            })
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("form-fill-approve"));
     }
     if positional.len() >= 2
         && first == Some(OsStr::new("form"))
@@ -1029,6 +1059,72 @@ fn parse_form_preview(args: &[OsString]) -> Option<Invocation> {
 /// never through piped input, which an agent process controls — then
 /// the runner performs the exact ceremony. The envelope carries only
 /// the opaque receipt; values never leave the vault boundary.
+/// The human minting ceremony for delegated fills: terminal-gated
+/// exactly like direct filling — the agent surface cannot reach this
+/// trusted path. Displays the same review and mints the single-use
+/// approval token the MCP execute consumes.
+fn form_fill_approve(plan: PathBuf, input: PathBuf, output: PathBuf, json: bool) -> ExitCode {
+    use std::io::IsTerminal;
+    let fail = |reason: &'static str| {
+        emit(
+            ResultEnvelope::failure(
+                "form-fill-approve",
+                SemanticError::with_code(ErrorKind::OperationalFailure, reason),
+            ),
+            json,
+        )
+    };
+    if !std::io::stdin().is_terminal() {
+        return fail("authorization-unavailable");
+    }
+    let plan_bytes = match std::fs::read(&plan) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("plan-unreadable"),
+    };
+    let input_bytes = match std::fs::read(&input) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("input-unreadable"),
+    };
+    let vault_directory = match signet::identity::catalog_dir() {
+        Ok(directory) => directory,
+        Err(_) => return fail("fill-vault-unavailable"),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let mut prompt = |text: &str| -> Result<String, signet::form_fill_run::FillRunError> {
+        eprintln!("{text}");
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|_| signet::form_fill_run::FillRunError::AuthorizationUnavailable)?;
+        Ok(answer.trim_end().to_string())
+    };
+    match signet::form_fill_run::approve_fill_delegated(
+        &plan_bytes,
+        &input_bytes,
+        &output,
+        &vault_directory,
+        &vault_directory,
+        now,
+        &mut prompt,
+    ) {
+        Ok(token) => emit(
+            ResultEnvelope::success(
+                "form-fill-approve",
+                ResultData::CryptoApprove {
+                    token: token.into(),
+                    expires_epoch: now + signet::approvals::APPROVAL_TTL_SECONDS,
+                },
+                &[],
+            ),
+            json,
+        ),
+        Err(error) => fail(error.reason()),
+    }
+}
+
 fn form_fill(plan: PathBuf, input: PathBuf, output: PathBuf, json: bool) -> ExitCode {
     use std::io::IsTerminal;
     let fail = |reason: &'static str| {

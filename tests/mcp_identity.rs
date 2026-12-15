@@ -49,6 +49,9 @@ fn inventory_matches_specification_exactly() {
         stdout.contains("identity_token_preview"),
         "identity_token_preview exposed"
     );
+    // form_fill_execute legitimately exists as of issue #126 — with
+    // its approval ceremony. The contract that remains exact: no fill
+    // tool EVER exposes values, and no token-signing surface exists.
     // 15.16/15.17 form tools are separate lanes — must NOT exist yet.
     assert!(!stdout.contains("form_fill"), "no form tools prematurely");
     assert!(!stdout.contains("form_fill_execute"), "no fill execution");

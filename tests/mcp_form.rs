@@ -176,10 +176,13 @@ fn scope_violations_fail_closed_and_no_write_tools_exist() {
         "out-of-scope fails closed: {}",
         responses[0]
     );
+    // form_fill_execute now legitimately exists with its approval
+    // ceremony (issue #126) — probing it without valid arguments is
+    // refused at the parameter boundary, never executed.
     let refusal = responses[1].to_string();
     assert!(
-        refusal.contains("unknown-or-invalid-tool") || refusal.contains("-32601"),
-        "no fill execute exists yet — it arrives with its own authorization lane: {refusal}"
+        refusal.contains("invalid-tool-arguments") || refusal.contains("-32602"),
+        "execute exists but refuses invalid invocations at the boundary: {refusal}"
     );
 }
 
