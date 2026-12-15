@@ -79,6 +79,16 @@ pub fn execute_batch(
     let mut halted = false;
     for item in &manifest.items {
         if halted {
+            // Honest per-item evidence: a stop-policy skip is a durable
+            // blocked outcome, never a silent absence from the record.
+            let _ = append_terminal(journal, &item.item_id, ItemState::Blocked);
+            receipts.push(ItemReceipt {
+                item_id: item.item_id.clone(),
+                input_sha256: item.input_sha256.clone(),
+                output_sha256: None,
+                state: "blocked".into(),
+                detail: Some("not-reached-stop-policy".into()),
+            });
             continue;
         }
         let receipt = execute_item(item, journal, signer, &signer_cert_sha256);
