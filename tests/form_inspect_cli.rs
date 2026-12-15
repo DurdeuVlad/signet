@@ -82,7 +82,10 @@ fn inspect_maps_structure_with_input_digest_and_never_values() {
     let inspection = &data["inspection"];
     assert_eq!(inspection["has_acroform"], true);
     assert_eq!(inspection["need_appearances"], true);
-    assert_eq!(inspection["values_read"], false, "structural honesty flag asserted");
+    assert_eq!(
+        inspection["values_read"], false,
+        "structural honesty flag asserted"
+    );
     let fields = inspection["fields"].as_array().unwrap();
     assert_eq!(fields.len(), 2);
     let text = fields.iter().find(|f| f["name"] == "full_name").unwrap();
@@ -105,21 +108,36 @@ fn plaintext_fixture_bytes_proof_and_no_writes() {
     // Control: the value IS in the fixture on disk — proves the scan above meaningful.
     let on_disk = std::fs::read(&pdf).unwrap();
     assert!(
-        on_disk.windows(b"synthetic-private-value".len()).any(|w| w == b"synthetic-private-value")
-            || std::fs::read_to_string(&pdf).map(|t| t.contains("synthetic-private-value")).unwrap_or(false),
+        on_disk
+            .windows(b"synthetic-private-value".len())
+            .any(|w| w == b"synthetic-private-value")
+            || std::fs::read_to_string(&pdf)
+                .map(|t| t.contains("synthetic-private-value"))
+                .unwrap_or(false),
         "control: the synthetic value really is in the input"
     );
-    let before: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let before: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     let env = cli(&["form", "inspect", "--json", pdf.to_str().unwrap()]);
     assert_eq!(env["status"], "success");
-    let after: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let after: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(before, after, "inspection writes nothing");
 }
 
 #[test]
 fn malformed_and_missing_inputs_fail_closed_without_leaking() {
     let dir = workspace("fail");
-    let missing = cli(&["form", "inspect", "--json", dir.join("nope.pdf").to_str().unwrap()]);
+    let missing = cli(&[
+        "form",
+        "inspect",
+        "--json",
+        dir.join("nope.pdf").to_str().unwrap(),
+    ]);
     assert_ne!(missing["status"], "success");
     assert!(missing["error"]["code"].as_str().unwrap().len() > 3);
     let garbage = dir.join("garbage.pdf");
@@ -131,7 +149,10 @@ fn malformed_and_missing_inputs_fail_closed_without_leaking() {
     std::fs::write(&plain, b"%PDF-1.3\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 >>\nendobj\nxref\n0 3\n0000000000 65535 f \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n90\n%%EOF\n").unwrap();
     let noform = cli(&["form", "inspect", "--json", plain.to_str().unwrap()]);
     if noform["status"] == "success" {
-        assert_eq!(noform["data"]["inspection"]["has_acroform"], false, "{noform}");
+        assert_eq!(
+            noform["data"]["inspection"]["has_acroform"], false,
+            "{noform}"
+        );
     }
 }
 

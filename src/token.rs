@@ -412,7 +412,6 @@ pub fn inspect_certificates_fixture(
     })
 }
 
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ExportPreview {
     pub fixture_sha256: String,
@@ -499,7 +498,8 @@ pub fn export_preview_fixture(
     if output.exists() {
         return Err(ExportError::DestinationExists);
     }
-    let fixture_bytes = std::fs::read(path).map_err(|_| ExportError::Discovery(TokenError::ReadFailed))?;
+    let fixture_bytes =
+        std::fs::read(path).map_err(|_| ExportError::Discovery(TokenError::ReadFailed))?;
     let discovery = discover_fixture_with_der(path).map_err(ExportError::Discovery)?;
     let (der, certificate_type) = resolve_certificate_der(&discovery, fingerprint)?;
     Ok(ExportPreview {

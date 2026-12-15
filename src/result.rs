@@ -634,14 +634,14 @@ mapping.{number}.eligibility={}",
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
             ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
-            ResultData::CertExportPreview(preview, plan_written) => serde_json::to_string(&
-                serde_json::json!({
+            ResultData::CertExportPreview(preview, plan_written) => {
+                serde_json::to_string(&serde_json::json!({
                     "preview": preview,
                     "plan_written": plan_written,
                     "certificate_written": false,
-                })
-            )
-            .expect("preview serialization"),
+                }))
+                .expect("preview serialization")
+            }
             ResultData::CertInspection(inspection) => {
                 serde_json::to_string(inspection).expect("inspection serialization")
             }
