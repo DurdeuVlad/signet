@@ -5,7 +5,7 @@
 //! metadata only, never a login, never a write, exact-match selection
 //! with cross-token duplicates ambiguous per the selection discipline.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Digest as _;
 use sha2::Sha256;
 
@@ -50,7 +50,11 @@ fn write_fixture(tag: &str, tokens: Vec<Value>) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("signet-certinsp-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tokens.json");
-    std::fs::write(&path, json!({"schema_version": "1.0", "tokens": tokens}).to_string()).unwrap();
+    std::fs::write(
+        &path,
+        json!({"schema_version": "1.0", "tokens": tokens}).to_string(),
+    )
+    .unwrap();
     path
 }
 
@@ -61,8 +65,9 @@ fn cli(args: &[String]) -> (Value, i32) {
         .unwrap();
     let code = output.status.code().unwrap_or(-1);
     (
-        serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|_| panic!("stdout parses: {}", String::from_utf8_lossy(&output.stdout))),
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+            panic!("stdout parses: {}", String::from_utf8_lossy(&output.stdout))
+        }),
         code,
     )
 }
@@ -160,7 +165,10 @@ fn cross_token_duplicate_fingerprint_is_ambiguous_never_first_wins() {
 
 #[test]
 fn missing_fingerprint_and_invalid_input_fail_exactly() {
-    let fixture = write_fixture("missing", vec![token("TokenA", "5555", vec![cert(&der(6), None)], vec![])]);
+    let fixture = write_fixture(
+        "missing",
+        vec![token("TokenA", "5555", vec![cert(&der(6), None)], vec![])],
+    );
     let absent = "ab".repeat(32);
     let (envelope, code) = cli(&inspect_args(&fixture, &["--fingerprint", &absent]));
     assert_ne!(code, 0);
@@ -176,26 +184,42 @@ fn missing_fingerprint_and_invalid_input_fail_exactly() {
 
 #[test]
 fn inspection_is_read_only_and_writes_nothing() {
-    let fixture = write_fixture("readonly", vec![token("TokenA", "6666", vec![cert(&der(8), None)], vec![])]);
+    let fixture = write_fixture(
+        "readonly",
+        vec![token("TokenA", "6666", vec![cert(&der(8), None)], vec![])],
+    );
     let dir = fixture.parent().unwrap().to_path_buf();
     let before: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
-        .map(|e| { let e = e.unwrap(); (e.file_name(), e.metadata().unwrap().len()) })
+        .map(|e| {
+            let e = e.unwrap();
+            (e.file_name(), e.metadata().unwrap().len())
+        })
         .collect();
     let fixture_before = std::fs::read(&fixture).unwrap();
     let (_, code) = cli(&inspect_args(&fixture, &[]));
     assert_eq!(code, 0);
     let after: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
-        .map(|e| { let e = e.unwrap(); (e.file_name(), e.metadata().unwrap().len()) })
+        .map(|e| {
+            let e = e.unwrap();
+            (e.file_name(), e.metadata().unwrap().len())
+        })
         .collect();
     assert_eq!(before, after, "no files created or modified");
-    assert_eq!(std::fs::read(&fixture).unwrap(), fixture_before, "fixture bytes untouched");
+    assert_eq!(
+        std::fs::read(&fixture).unwrap(),
+        fixture_before,
+        "fixture bytes untouched"
+    );
 }
 
 #[test]
 fn no_fixture_reports_live_discovery_unsupported_honestly() {
     let (envelope, code) = cli(&["cert".into(), "inspect".into(), "--json".into()]);
     assert_ne!(code, 0);
-    assert_eq!(envelope["error"]["code"], "live-token-discovery-unsupported");
+    assert_eq!(
+        envelope["error"]["code"],
+        "live-token-discovery-unsupported"
+    );
 }
