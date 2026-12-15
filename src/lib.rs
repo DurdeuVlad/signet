@@ -34,3 +34,4 @@ pub mod signer;
 pub mod token;
 pub mod token_auth;
 pub mod vault;
+pub mod xml_inspect;
