@@ -27,9 +27,14 @@ fn workspace(tag: &str) -> std::path::PathBuf {
     path
 }
 
-fn openssl_verify(p7s: &std::path::Path, content: Option<&std::path::Path>, out: &std::path::Path) -> bool {
+fn openssl_verify(
+    p7s: &std::path::Path,
+    content: Option<&std::path::Path>,
+    out: &std::path::Path,
+) -> bool {
     let mut command = std::process::Command::new("openssl");
-    command.args(["cms", "-verify", "-binary", "-inform", "DER", "-in"])
+    command
+        .args(["cms", "-verify", "-binary", "-inform", "DER", "-in"])
         .arg(p7s)
         .arg("-noverify")
         .arg("-out")
@@ -146,7 +151,11 @@ fn binary_content_round_trips() {
     std::fs::write(&p7s, &signature).unwrap();
     let extracted = dir.join("extracted.bin");
     assert!(openssl_verify(&p7s, None, &extracted));
-    assert_eq!(std::fs::read(&extracted).unwrap(), binary, "binary byte-exact");
+    assert_eq!(
+        std::fs::read(&extracted).unwrap(),
+        binary,
+        "binary byte-exact"
+    );
 }
 
 /// Structural: detached form never embeds content — detached output for
