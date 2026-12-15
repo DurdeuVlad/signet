@@ -57,7 +57,8 @@ pub fn pe_architecture(bytes: &[u8]) -> Option<&'static str> {
         return None;
     }
     // e_lfanew at offset 0x3c — little-endian u32.
-    let pe_offset = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+    let pe_offset =
+        u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
     let signature_at = pe_offset.checked_add(6)?;
     if signature_at > bytes.len() {
         return None;
@@ -155,10 +156,7 @@ pub fn observe_clock() -> Observation {
 
 /// Token observations from the honest fixture surface: absent token and
 /// ambiguous certificate are distinct outcomes, never conflated.
-pub fn token_observations(
-    token_present: bool,
-    certificate_count: usize,
-) -> Vec<Observation> {
+pub fn token_observations(token_present: bool, certificate_count: usize) -> Vec<Observation> {
     let mut observations = Vec::new();
     if !token_present {
         observations.push(Observation {

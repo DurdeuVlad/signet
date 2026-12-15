@@ -29,13 +29,19 @@ fn secrets_absent_in_text_and_json() {
         assert!(!rendering.contains("1234-SECRET-PIN"), "pin absent");
         assert!(!rendering.contains("hunter2"), "password absent");
         assert!(!rendering.contains("person@example.com"), "email absent");
-        assert!(!rendering.contains(&"aa".repeat(40)), "long hex identifier absent");
+        assert!(
+            !rendering.contains(&"aa".repeat(40)),
+            "long hex identifier absent"
+        );
     }
     // Legitimate content survives — redaction is exact, not carpet
     // bombing.
     assert!(json_out.contains("degraded"), "verdict survives");
     assert!(json_out.contains("ab12cd34"), "fingerprint survives");
-    assert!(text_out.contains("operation=doctor-preview"), "text rendering carries semantics");
+    assert!(
+        text_out.contains("operation=doctor-preview"),
+        "text rendering carries semantics"
+    );
     // Structure preserved: redacted fields are marked, not deleted.
     assert!(json_out.contains("[redacted-sensitive-field]"));
     assert!(json_out.contains("[redacted-email-shape]"));
@@ -56,7 +62,10 @@ fn text_and_json_semantics_match() {
         assert!(json_out.contains(needle), "json carries {needle}");
         assert!(text_out.contains(needle), "text carries {needle}");
     }
-    assert!(text_out.contains("a.b=value1"), "dotted paths preserve structure");
+    assert!(
+        text_out.contains("a.b=value1"),
+        "dotted paths preserve structure"
+    );
 }
 
 /// Publication: writes exactly once to a non-existing destination;
@@ -75,11 +84,22 @@ fn publication_is_explicit_and_no_overwrite() {
     let destination = dir.join("report.json");
     let content = r#"{"redacted":true}"#;
     publish_report(&destination, content).expect("publishes");
-    assert_eq!(std::fs::read_to_string(&destination).unwrap(), content, "exact bytes");
+    assert_eq!(
+        std::fs::read_to_string(&destination).unwrap(),
+        content,
+        "exact bytes"
+    );
     // Second publish to the same path: rejected, original intact.
     let error = publish_report(&destination, r#"{"other":1}"#).expect_err("collision rejects");
-    assert!(matches!(error, signet::diag_report::ReportPublishError::Rejected(_)));
-    assert_eq!(std::fs::read_to_string(&destination).unwrap(), content, "no overwrite");
+    assert!(matches!(
+        error,
+        signet::diag_report::ReportPublishError::Rejected(_)
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&destination).unwrap(),
+        content,
+        "no overwrite"
+    );
 }
 
 /// Redaction recursion reaches deeply nested arrays and objects.
@@ -98,8 +118,13 @@ fn redaction_is_recursive() {
 /// machinery — no separate filesystem semantics invented here.
 #[test]
 fn publication_composes_shared_machinery() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/diag_report.rs")).unwrap();
-    assert!(source.contains("publish_new_file"), "uses the shared publish path");
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/diag_report.rs"))
+            .unwrap();
+    assert!(
+        source.contains("publish_new_file"),
+        "uses the shared publish path"
+    );
     // No upload/share machinery exists: sharing is a separate authorized
     // act this module does not perform.
     assert!(!source.contains("http"), "no upload machinery");

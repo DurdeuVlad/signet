@@ -67,23 +67,20 @@ pub fn run_network_checks(
                 connect_timeout: std::time::Duration::from_secs(5),
                 total_timeout: std::time::Duration::from_secs(10),
             };
-            let (verdict, bytes_received) = match crate::netfetch::fetch_http(
-                &check.endpoint,
-                permit,
-                &limits,
-            ) {
-                Ok(bytes) => (ConnectivityVerdict::ConnectivityOk, bytes.len() as u64),
-                Err(reason) => {
-                    let verdict = if reason.contains("policy") || reason.contains("https") {
-                        ConnectivityVerdict::PolicyRejected
-                    } else if reason.contains("bytes") || reason.contains("timeout") {
-                        ConnectivityVerdict::BoundsViolated
-                    } else {
-                        ConnectivityVerdict::ConnectivityFailed
-                    };
-                    (verdict, 0)
-                }
-            };
+            let (verdict, bytes_received) =
+                match crate::netfetch::fetch_http(&check.endpoint, permit, &limits) {
+                    Ok(bytes) => (ConnectivityVerdict::ConnectivityOk, bytes.len() as u64),
+                    Err(reason) => {
+                        let verdict = if reason.contains("policy") || reason.contains("https") {
+                            ConnectivityVerdict::PolicyRejected
+                        } else if reason.contains("bytes") || reason.contains("timeout") {
+                            ConnectivityVerdict::BoundsViolated
+                        } else {
+                            ConnectivityVerdict::ConnectivityFailed
+                        };
+                        (verdict, 0)
+                    }
+                };
             NetworkCheckResult {
                 id: check.id.clone(),
                 endpoint_contacted: check.endpoint.clone(),
