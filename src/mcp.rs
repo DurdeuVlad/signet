@@ -169,7 +169,8 @@ fn handle_message(bytes: &[u8], session: &mut Session) -> Option<Value> {
             "result": {
                 "protocolVersion": requested,
                 "capabilities": {"tools": {}, "resources": {}},
-                "serverInfo": {"name": "signet", "version": env!("CARGO_PKG_VERSION")}
+                "serverInfo": {"name": "signet", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": "Signet exposes discovery metadata and bounded read/preview tools whose results match the CLI envelope. Private values, rendered content and private paths are never returned: form and identity tools are structural only. Cooperating-mode honesty: this server runs with the user's own privileges — unrestricted same-user access is not isolated, and annotations are not authorization. Execute-shaped operations report authorization-unavailable unless interactive approval can genuinely be verified."
             }
         }));
     }
@@ -268,7 +269,7 @@ fn discover_result() -> Value {
     json!({
         "supportedVersions": [MCP_PROTOCOL_VERSION],
         "capabilities": {"tools": {}, "resources": {}},
-        "instructions": "Signet exposes discovery metadata, skill resources and the pdf_verify_inspect/pdf_verify_run verification tools whose results match the CLI envelope. Other CLI operations are not invocable through MCP, and annotations are not authorization."
+        "instructions": "Signet exposes discovery metadata, skill resources and bounded read/preview tools whose results match the CLI envelope. Private values, rendered content and private paths are never returned: form and identity tools are structural only. Cooperating-mode honesty: this server runs with the user's own privileges — unrestricted same-user access is not isolated, and annotations are not authorization. Execute-shaped operations report authorization-unavailable unless interactive approval can genuinely be verified."
     })
 }
 
