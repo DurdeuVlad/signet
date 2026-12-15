@@ -65,7 +65,8 @@ pub fn extract_encapsulated(cms: &[u8]) -> Result<Vec<u8>, ExtractError> {
             return Err(ExtractError::Malformed);
         }
         let mut size = 0u32;
-        let sized = unsafe { CryptMsgGetParam(message, CMSG_CONTENT_PARAM, 0, ptr::null_mut(), &mut size) };
+        let sized =
+            unsafe { CryptMsgGetParam(message, CMSG_CONTENT_PARAM, 0, ptr::null_mut(), &mut size) };
         if sized == 0 {
             return Err(ExtractError::Malformed);
         }
@@ -77,7 +78,13 @@ pub fn extract_encapsulated(cms: &[u8]) -> Result<Vec<u8>, ExtractError> {
         }
         let mut content = vec![0u8; size as usize];
         let read = unsafe {
-            CryptMsgGetParam(message, CMSG_CONTENT_PARAM, 0, content.as_mut_ptr() as *mut _, &mut size)
+            CryptMsgGetParam(
+                message,
+                CMSG_CONTENT_PARAM,
+                0,
+                content.as_mut_ptr() as *mut _,
+                &mut size,
+            )
         };
         if read == 0 {
             return Err(ExtractError::Malformed);

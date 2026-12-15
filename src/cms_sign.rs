@@ -248,7 +248,11 @@ impl SyntheticSigner {
         self.sign_with_detached_flag(contents, 1)
     }
 
-    fn sign_with_detached_flag(&self, contents: &[&[u8]], detached: i32) -> Result<Vec<u8>, CmsError> {
+    fn sign_with_detached_flag(
+        &self,
+        contents: &[&[u8]],
+        detached: i32,
+    ) -> Result<Vec<u8>, CmsError> {
         let hash_algorithm =
             windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
                 pszObjId: szOID_RSA_SHA256RSA as *mut u8,
