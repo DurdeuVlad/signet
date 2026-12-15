@@ -5,7 +5,7 @@
 //! setup's files — anything unrecognized is backed up, never discarded.
 
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LauncherError {
