@@ -16,8 +16,10 @@ fn mcp_session(lines: &[String]) -> Vec<serde_json::Value> {
         .spawn()
         .expect("spawn mcp");
     let mut stdin = child.stdin.take().unwrap();
-    let input = lines.join("
-") + "
+    let input = lines.join(
+        "
+",
+    ) + "
 ";
     stdin.write_all(input.as_bytes()).unwrap();
     drop(stdin);
@@ -66,7 +68,11 @@ fn execute_shaped_requests_are_refused_at_dispatch() {
     assert_eq!(responses.len(), shaped.len(), "every probe answered");
     for r in &responses {
         let err = r["error"].as_object().expect("refusal is an error");
-        assert_eq!(err["code"].as_i64().unwrap(), -32602, "refused as unknown-tool/params shape, never executed: {r}");
+        assert_eq!(
+            err["code"].as_i64().unwrap(),
+            -32602,
+            "refused as unknown-tool/params shape, never executed: {r}"
+        );
     }
 }
 
@@ -74,20 +80,25 @@ fn execute_shaped_requests_are_refused_at_dispatch() {
 /// inventory — the absence is structural, not incidental.
 #[test]
 fn inventory_contains_no_execute_tools() {
-    let lines = vec![serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/list",
-        "params": {"_meta": {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": {"name": "authz-probe", "version": "0"}
-        }}
-    }).to_string()];
+    let lines = vec![
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+            "params": {"_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {"name": "authz-probe", "version": "0"}
+            }}
+        })
+        .to_string(),
+    ];
     let responses = mcp_session(&lines);
     let tools = responses[0]["result"]["tools"].as_array().unwrap();
     for t in tools {
         let name = t["name"].as_str().unwrap();
         assert!(
-            !name.contains("execute") && !name.ends_with("_run_write") && !name.contains("sign_execute"),
+            !name.contains("execute")
+                && !name.ends_with("_run_write")
+                && !name.contains("sign_execute"),
             "no execute-shaped tool may exist unguarded: {name}"
         );
     }
@@ -100,7 +111,8 @@ fn inventory_contains_no_execute_tools() {
 #[test]
 fn compliance_gate_binds_future_execute_to_approval() {
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/mcp.rs")).unwrap();
-    let exposes_execute = src.contains("\"execute") || src.contains("sign_execute") || src.contains("fill_execute");
+    let exposes_execute =
+        src.contains("\"execute") || src.contains("sign_execute") || src.contains("fill_execute");
     if exposes_execute {
         for needle in ["approval", "content-hash", "delegat"] {
             assert!(
@@ -115,8 +127,18 @@ fn compliance_gate_binds_future_execute_to_approval() {
 /// The contract document exists and binds the five requirements.
 #[test]
 fn contract_document_is_binding() {
-    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/mcp-execute-authorization.md")).unwrap();
-    for needle in ["Exact approval binding", "Delegation once", "Interactive approval origin", "Unsupported-host honesty", "Fail closed"] {
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/mcp-execute-authorization.md"
+    ))
+    .unwrap();
+    for needle in [
+        "Exact approval binding",
+        "Delegation once",
+        "Interactive approval origin",
+        "Unsupported-host honesty",
+        "Fail closed",
+    ] {
         assert!(doc.contains(needle), "contract must bind {needle}");
     }
 }
