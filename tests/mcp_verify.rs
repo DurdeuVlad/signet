@@ -137,7 +137,9 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "identity_token_preview",
             "cms_preview",
             "cms_inspect",
-            "cms_execute"
+            "cms_execute",
+            "audit_preview",
+            "audit_execute"
         ]
     );
     assert_eq!(tools[1]["inputSchema"]["additionalProperties"], false);
