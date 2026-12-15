@@ -380,7 +380,8 @@ pub fn export_fixture_certificate(
         return Err(ExportError::InvalidCriteria);
     }
     let bytes = std::fs::read(path).map_err(|_| ExportError::FixtureUnreadable)?;
-    let fixture: Fixture = serde_json::from_slice(&bytes).map_err(|_| ExportError::FixtureUnreadable)?;
+    let fixture: Fixture =
+        serde_json::from_slice(&bytes).map_err(|_| ExportError::FixtureUnreadable)?;
     let mut found: Option<Vec<u8>> = None;
     let mut duplicates = false;
     for token in &fixture.tokens {
@@ -422,8 +423,12 @@ fn hex_decode(text: &str) -> Result<Vec<u8>, ExportError> {
     let mut out = Vec::with_capacity(text.len() / 2);
     let bytes = text.as_bytes();
     for pair in bytes.chunks_exact(2) {
-        let hi = (pair[0] as char).to_digit(16).ok_or(ExportError::FixtureUnreadable)?;
-        let lo = (pair[1] as char).to_digit(16).ok_or(ExportError::FixtureUnreadable)?;
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or(ExportError::FixtureUnreadable)?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or(ExportError::FixtureUnreadable)?;
         out.push((hi * 16 + lo) as u8);
     }
     Ok(out)

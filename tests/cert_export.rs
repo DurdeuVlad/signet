@@ -5,7 +5,7 @@
 
 #![cfg(windows)]
 
-use signet::token::{export_fixture_certificate, ExportError};
+use signet::token::{ExportError, export_fixture_certificate};
 
 fn sha256_hex(data: &[u8]) -> String {
     use sha2::Digest as _;
@@ -73,7 +73,10 @@ fn collision_rejects_without_overwrite() {
     std::fs::write(&output, b"pre-existing precious bytes").unwrap();
     let error = export_fixture_certificate(&fixture, &fp, &output).expect_err("must refuse");
     assert_eq!(error, ExportError::DestinationExists);
-    assert_eq!(std::fs::read(&output).unwrap(), b"pre-existing precious bytes");
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        b"pre-existing precious bytes"
+    );
 }
 
 /// Unknown fingerprint rejects before any write; malformed fingerprint
@@ -118,9 +121,20 @@ fn fixture_bytes_are_hash_bound() {
     assert!(!output.exists());
     // Structural: no private key material can flow — the module has no
     // key access at all.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/token.rs")).unwrap();
-    let export_fn = source.split("pub fn export_fixture_certificate").nth(1).unwrap();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/token.rs")).unwrap();
+    let export_fn = source
+        .split("pub fn export_fixture_certificate")
+        .nth(1)
+        .unwrap();
     let body = export_fn.split("fn hex_decode").next().unwrap();
-    assert!(!body.contains("PIN") && !body.contains("pin("), "no PIN in export");
-    assert_eq!(body.matches("private_key").count(), 1, "only the attestation field mentions private keys");
+    assert!(
+        !body.contains("PIN") && !body.contains("pin("),
+        "no PIN in export"
+    );
+    assert_eq!(
+        body.matches("private_key").count(),
+        1,
+        "only the attestation field mentions private keys"
+    );
 }

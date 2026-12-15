@@ -411,7 +411,6 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     Err(invalid(operation))
 }
 
-
 fn parse_token_export(args: &[OsString]) -> Option<Invocation> {
     let mut fixture = None;
     let mut certificate = None;
@@ -900,7 +899,6 @@ fn pdf_sign_preview(
     emit(result, json)
 }
 
-
 fn token_export(fixture: PathBuf, certificate: String, output: PathBuf, json: bool) -> ExitCode {
     use signet::token::ExportError;
     let result = match signet::token::export_fixture_certificate(&fixture, &certificate, &output) {
@@ -911,7 +909,9 @@ fn token_export(fixture: PathBuf, certificate: String, output: PathBuf, json: bo
         ),
         Err(error) => {
             let kind = match error {
-                ExportError::InvalidCriteria | ExportError::FixtureUnreadable => ErrorKind::InvalidInput,
+                ExportError::InvalidCriteria | ExportError::FixtureUnreadable => {
+                    ErrorKind::InvalidInput
+                }
                 ExportError::PublishUncertain => ErrorKind::Unknown,
                 _ => ErrorKind::OperationBlocked,
             };
