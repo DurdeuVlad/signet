@@ -38,8 +38,12 @@ fn serve(lines: &[String]) -> Vec<serde_json::Value> {
 }
 
 fn payload(frame: &serde_json::Value) -> serde_json::Value {
-    serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap_or("{}"))
-        .expect("tool payload parses")
+    serde_json::from_str(
+        frame["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("{}"),
+    )
+    .expect("tool payload parses")
 }
 
 #[test]
@@ -47,14 +51,20 @@ fn doctor_preview_proposes_but_never_executes() {
     let responses = serve(&[frame(1, "doctor_preview", "")]);
     assert_eq!(responses.len(), 1);
     let preview = payload(&responses[0]);
-    assert_eq!(preview["checks_run"], false, "preview never executes checks");
+    assert_eq!(
+        preview["checks_run"], false,
+        "preview never executes checks"
+    );
     assert_eq!(preview["network_contact"], false);
     assert_eq!(preview["token_login"], false);
     assert_eq!(preview["persistent_write"], false);
     let checks = preview["checks"].as_array().unwrap();
     assert_eq!(checks.len(), 5, "default check set proposed");
     for check in checks {
-        assert_eq!(check["state"], "proposed-not-run", "every check is a proposal, never a result");
+        assert_eq!(
+            check["state"], "proposed-not-run",
+            "every check is a proposal, never a result"
+        );
     }
 }
 
@@ -64,7 +74,10 @@ fn doctor_run_matches_cli_semantics_exactly() {
     let run = payload(&responses[0]);
     assert_eq!(run["checks_run"], true);
     assert_eq!(run["network_mode"], "offline");
-    assert_eq!(run["network_contact"], false, "offline is structural, not a promise");
+    assert_eq!(
+        run["network_contact"], false,
+        "offline is structural, not a promise"
+    );
     assert_eq!(run["token_access"], false);
     assert_eq!(run["persistent_write"], false);
     assert!(run["evaluation_time_utc"].as_str().unwrap().ends_with('Z'));
@@ -81,8 +94,14 @@ fn doctor_run_matches_cli_semantics_exactly() {
     let cli_json: serde_json::Value =
         serde_json::from_str(&String::from_utf8_lossy(&cli.stdout)).unwrap();
     let cli_result = &cli_json["data"]["results"][0];
-    assert_eq!(cli_result["status"], results[0]["status"], "CLI and MCP statuses agree");
-    assert_eq!(cli_result["reason"], results[0]["reason"], "CLI and MCP reasons agree");
+    assert_eq!(
+        cli_result["status"], results[0]["status"],
+        "CLI and MCP statuses agree"
+    );
+    assert_eq!(
+        cli_result["reason"], results[0]["reason"],
+        "CLI and MCP reasons agree"
+    );
 }
 
 #[test]
@@ -115,14 +134,14 @@ fn online_optin_and_unknown_checks_and_execute_shapes_reject_closed() {
 
 #[test]
 fn frames_carry_no_secret_markers() {
-    let responses = serve(&[
-        frame(1, "doctor_preview", ""),
-        frame(2, "doctor_run", ""),
-    ]);
+    let responses = serve(&[frame(1, "doctor_preview", ""), frame(2, "doctor_run", "")]);
     for response in &responses {
         let rendered = response.to_string().to_lowercase();
         for marker in ["password", "private-key-value", "secret-value"] {
-            assert!(!rendered.contains(marker), "frame carries no {marker} marker");
+            assert!(
+                !rendered.contains(marker),
+                "frame carries no {marker} marker"
+            );
         }
         // The word "pin" may appear only inside protective disclosure
         // language documenting what the checks never do — never as a
