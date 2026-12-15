@@ -52,6 +52,9 @@ fn inventory_matches_specification_exactly() {
     // form_fill_execute legitimately exists as of issue #126 — with
     // its approval ceremony. The contract that remains exact: no fill
     // tool EVER exposes values, and no token-signing surface exists.
+    // 15.16/15.17 form tools are separate lanes — must NOT exist yet.
+    assert!(!stdout.contains("form_fill"), "no form tools prematurely");
+    assert!(!stdout.contains("form_fill_execute"), "no fill execution");
     // No token access capability anywhere in the surface.
     assert!(!stdout.contains("token_sign"), "no token signing");
     // Word-boundary PIN scan: naive substring matching trips on
