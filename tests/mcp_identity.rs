@@ -45,7 +45,10 @@ fn request(id: u32, method: &str, extra_params: &str) -> String {
 fn inventory_matches_specification_exactly() {
     let stdout = exchange(&[request(2, "tools/list", "")]);
     assert!(stdout.contains("identity_list"), "identity_list exposed");
-    assert!(stdout.contains("identity_token_preview"), "identity_token_preview exposed");
+    assert!(
+        stdout.contains("identity_token_preview"),
+        "identity_token_preview exposed"
+    );
     // form_fill_execute legitimately exists as of issue #126 — with
     // its approval ceremony. The contract that remains exact: no fill
     // tool EVER exposes values, and no token-signing surface exists.
@@ -64,8 +67,14 @@ fn inventory_matches_specification_exactly() {
 fn identity_list_carries_cli_semantics() {
     let call = request(3, "tools/call", r#","name":"identity_list","arguments":{}"#);
     let stdout = exchange(&[call]);
-    assert!(stdout.contains("catalog-hints-not-authorization"), "permanent caveat carried");
-    assert!(stdout.contains("token_access"), "token access field present");
+    assert!(
+        stdout.contains("catalog-hints-not-authorization"),
+        "permanent caveat carried"
+    );
+    assert!(
+        stdout.contains("token_access"),
+        "token access field present"
+    );
     assert!(!stdout.contains("error"), "successful result");
 }
 
@@ -73,13 +82,27 @@ fn identity_list_carries_cli_semantics() {
 // strict argument validation; unknown identities honest.
 #[test]
 fn token_preview_is_inert_and_honest() {
-    let call = request(4, "tools/call", r#","name":"identity_token_preview","arguments":{"identity_id":"definitely-absent-id"}"#);
+    let call = request(
+        4,
+        "tools/call",
+        r#","name":"identity_token_preview","arguments":{"identity_id":"definitely-absent-id"}"#,
+    );
     let stdout = exchange(&[call]);
-    assert!(stdout.contains("identity_present"), "presence field present");
+    assert!(
+        stdout.contains("identity_present"),
+        "presence field present"
+    );
     assert!(stdout.contains("pin_involvement"), "PIN boundary explicit");
     assert!(stdout.contains("none-ever"), "PIN never involved");
     // Strict shape: unexpected arguments reject.
-    let bad = request(5, "tools/call", r#","name":"identity_token_preview","arguments":{"identity_id":"x","extra":"y"}"#);
+    let bad = request(
+        5,
+        "tools/call",
+        r#","name":"identity_token_preview","arguments":{"identity_id":"x","extra":"y"}"#,
+    );
     let stdout = exchange(&[bad]);
-    assert!(stdout.contains("unexpected-argument") || stdout.contains("invalid"), "strict validation");
+    assert!(
+        stdout.contains("unexpected-argument") || stdout.contains("invalid"),
+        "strict validation"
+    );
 }

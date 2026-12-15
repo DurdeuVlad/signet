@@ -80,8 +80,12 @@ fn serve(lines: &[String], scope: &std::path::Path) -> Vec<serde_json::Value> {
 }
 
 fn payload(frame: &serde_json::Value) -> serde_json::Value {
-    serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap_or("{}"))
-        .expect("payload parses")
+    serde_json::from_str(
+        frame["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("{}"),
+    )
+    .expect("payload parses")
 }
 
 const MAPPING: &str = r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:synthetic-01","fields":[{"target":"acroform:full_name","value_ref":"person.full_name"}]}"#;
@@ -91,7 +95,10 @@ fn form_inspect_maps_structure_and_never_values() {
     let dir = workspace("inspect");
     let pdf = form_pdf(&dir);
     let good = pdf.to_string_lossy().replace('\\', "/");
-    let responses = serve(&[frame(1, "form_inspect", &format!(r#""path":"{good}""#))], &dir);
+    let responses = serve(
+        &[frame(1, "form_inspect", &format!(r#""path":"{good}""#))],
+        &dir,
+    );
     assert_eq!(responses.len(), 1);
     let data = payload(&responses[0]);
     assert_eq!(data["inspection"]["has_acroform"], true);
@@ -115,7 +122,11 @@ fn form_preview_validates_mapping_with_privacy_exact() {
     let good_pdf = pdf.to_string_lossy().replace('\\', "/");
     let good_map = mapping.to_string_lossy().replace('\\', "/");
     let responses = serve(
-        &[frame(1, "form_preview", &format!(r#""input":"{good_pdf}","mapping":"{good_map}""#))],
+        &[frame(
+            1,
+            "form_preview",
+            &format!(r#""input":"{good_pdf}","mapping":"{good_map}""#),
+        )],
         &dir,
     );
     let data = payload(&responses[0]);
@@ -123,18 +134,27 @@ fn form_preview_validates_mapping_with_privacy_exact() {
     assert_eq!(data["fit"], "unknown");
     assert_eq!(data["vault_unlocked"], false);
     assert_eq!(data["values_resolved"], false);
-    assert_eq!(data["persistent_write"], false, "no plan-out means no write");
+    assert_eq!(
+        data["persistent_write"], false,
+        "no plan-out means no write"
+    );
     assert_eq!(data["mappings"][0]["eligibility"], "eligible");
     // Literal smuggling through the agent surface rejects distinctly.
     let evil = dir.join("evil.json");
     std::fs::write(&evil, r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.x","value":"smuggled"}]}"#).unwrap();
     let good_evil = evil.to_string_lossy().replace('\\', "/");
     let responses2 = serve(
-        &[frame(1, "form_preview", &format!(r#""input":"{good_pdf}","mapping":"{good_evil}""#))],
+        &[frame(
+            1,
+            "form_preview",
+            &format!(r#""input":"{good_pdf}","mapping":"{good_evil}""#),
+        )],
         &dir,
     );
     assert!(
-        responses2[0].to_string().contains("mapping-literal-value-rejected"),
+        responses2[0]
+            .to_string()
+            .contains("mapping-literal-value-rejected"),
         "literal smuggling rejects exactly through MCP: {}",
         responses2[0]
     );
@@ -178,7 +198,12 @@ fn plan_out_publishes_atomically_through_scoped_destination() {
         &[frame(
             1,
             "form_preview",
-            &format!(r#""input":"{}","mapping":"{}","plan_out":"{}""#, fmt(&pdf), fmt(&mapping), fmt(&plan)),
+            &format!(
+                r#""input":"{}","mapping":"{}","plan_out":"{}""#,
+                fmt(&pdf),
+                fmt(&mapping),
+                fmt(&plan)
+            ),
         )],
         &dir,
     );
@@ -188,5 +213,8 @@ fn plan_out_publishes_atomically_through_scoped_destination() {
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&plan).unwrap()).unwrap();
     assert_eq!(written["schema"], "signet.form.fill.plan.v1");
-    assert_eq!(written["input_sha256"], data["input_sha256"], "plan binds exact input");
+    assert_eq!(
+        written["input_sha256"], data["input_sha256"],
+        "plan binds exact input"
+    );
 }
