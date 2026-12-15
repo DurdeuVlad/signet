@@ -65,7 +65,11 @@ pub fn envelop_encrypt(
             return Err(EnvelopeError::CertificateMalformed);
         }
         let context = unsafe {
-            CertCreateCertificateContext(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, der.as_ptr(), der.len() as u32)
+            CertCreateCertificateContext(
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                der.as_ptr(),
+                der.len() as u32,
+            )
         };
         if context.is_null() {
             for prior in &contexts {
@@ -82,10 +86,14 @@ pub fn envelop_encrypt(
             cbSize: size_of::<CRYPT_ENCRYPT_MESSAGE_PARA>() as u32,
             dwMsgEncodingType: X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
             hCryptProv: 0usize,
-            ContentEncryptionAlgorithm: windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
-                pszObjId: szOID_NIST_AES256_CBC as *mut u8,
-                Parameters: CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() },
-            },
+            ContentEncryptionAlgorithm:
+                windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
+                    pszObjId: szOID_NIST_AES256_CBC as *mut u8,
+                    Parameters: CRYPT_INTEGER_BLOB {
+                        cbData: 0,
+                        pbData: std::ptr::null_mut(),
+                    },
+                },
             pvEncryptionAuxInfo: std::ptr::null_mut(),
             dwFlags: 0,
             dwInnerContentType: 0,
@@ -105,7 +113,9 @@ pub fn envelop_encrypt(
             )
         };
         if sized == 0 || needed == 0 {
-            return Err(EnvelopeError::PlatformFailure(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
+            return Err(EnvelopeError::PlatformFailure(unsafe {
+                windows_sys::Win32::Foundation::GetLastError()
+            }));
         }
         let mut buffer = vec![0u8; needed as usize];
         let encrypted = unsafe {
@@ -120,7 +130,9 @@ pub fn envelop_encrypt(
             )
         };
         if encrypted == 0 {
-            return Err(EnvelopeError::PlatformFailure(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
+            return Err(EnvelopeError::PlatformFailure(unsafe {
+                windows_sys::Win32::Foundation::GetLastError()
+            }));
         }
         buffer.truncate(needed as usize);
         Ok(EnvelopeResult {
