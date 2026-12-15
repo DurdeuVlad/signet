@@ -17,7 +17,12 @@ fn converse(messages: &[Value]) -> Vec<Value> {
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let code = signet::mcp::serve_stdio(&mut input, &mut output, &mut diagnostics);
-    assert_eq!(code, 0, "diagnostics: {}", String::from_utf8_lossy(&diagnostics));
+    assert_eq!(
+        code,
+        0,
+        "diagnostics: {}",
+        String::from_utf8_lossy(&diagnostics)
+    );
     String::from_utf8(output)
         .unwrap()
         .lines()
@@ -135,11 +140,21 @@ fn sign_preview_matches_cli_semantics_exactly() {
     assert_eq!(mcp_result["status"], cli_result["status"]);
     assert_eq!(mcp_result["operation"], cli_result["operation"]);
     assert_eq!(mcp_result["warnings"], cli_result["warnings"]);
-    assert_eq!(mcp_result["data"]["input_sha256"], cli_result["data"]["input_sha256"]);
-    assert_eq!(mcp_result["data"]["field_name"], cli_result["data"]["field_name"]);
+    assert_eq!(
+        mcp_result["data"]["input_sha256"],
+        cli_result["data"]["input_sha256"]
+    );
+    assert_eq!(
+        mcp_result["data"]["field_name"],
+        cli_result["data"]["field_name"]
+    );
     if mcp_result["status"] == "success" {
         assert!(
-            mcp_result["data"]["plan_canonical_json"].as_str().unwrap().len() > 50,
+            mcp_result["data"]["plan_canonical_json"]
+                .as_str()
+                .unwrap()
+                .len()
+                > 50,
             "canonical plan embedded for client retention"
         );
     }
@@ -184,7 +199,10 @@ fn execute_rejects_forged_tampered_and_missing_authorization() {
 
     // 1. Missing authorization rejects as invalid params — before execution.
     let forged = converse(&[call(2, "pdf_sign_execute", json!({"plan": plan_object}))]);
-    assert_eq!(forged[0]["error"]["data"]["reason"], "missing-required-argument");
+    assert_eq!(
+        forged[0]["error"]["data"]["reason"],
+        "missing-required-argument"
+    );
 
     // 2. Forged authorization (wrong digest) rejects in validation.
     let wrong_digest = "ff".repeat(32);
@@ -194,9 +212,15 @@ fn execute_rejects_forged_tampered_and_missing_authorization() {
         json!({"plan": plan_object, "authorization": wrong_digest}),
     )]);
     let outcome = &forged[0];
-    assert!(outcome["error"].is_null(), "operational rejections are results, not frame errors");
+    assert!(
+        outcome["error"].is_null(),
+        "operational rejections are results, not frame errors"
+    );
     let envelope = tool_envelope(outcome);
-    assert_ne!(envelope["status"], "success", "forged digest never succeeds");
+    assert_ne!(
+        envelope["status"], "success",
+        "forged digest never succeeds"
+    );
     assert_eq!(
         envelope["error"]["code"], "signing-authorization-mismatch",
         "forged digest never passes: {envelope}"
@@ -206,8 +230,13 @@ fn execute_rejects_forged_tampered_and_missing_authorization() {
     // authorization check specifically — rejection then comes from a
     // later honest gate (fixture-independent certificate resolution),
     // proving the authorization gate is not simply always-closed.
-    let correct_digest = preview_envelope["data"]["plan_sha256"].as_str().unwrap_or("");
-    if !correct_digest.is_empty() && plan_object.is_object() && !plan_object.as_object().unwrap().is_empty() {
+    let correct_digest = preview_envelope["data"]["plan_sha256"]
+        .as_str()
+        .unwrap_or("");
+    if !correct_digest.is_empty()
+        && plan_object.is_object()
+        && !plan_object.as_object().unwrap().is_empty()
+    {
         let responses = converse(&[call(
             5,
             "pdf_sign_execute",
@@ -234,7 +263,10 @@ fn execute_rejects_forged_tampered_and_missing_authorization() {
             json!({"plan": tampered, "authorization": "00".repeat(32)}),
         )]);
         let envelope = tool_envelope(&responses[0]);
-        assert_ne!(envelope["status"], "success", "tampered plan rejects: {envelope}");
+        assert_ne!(
+            envelope["status"], "success",
+            "tampered plan rejects: {envelope}"
+        );
         assert_eq!(
             envelope["error"]["code"], "signing-authorization-mismatch",
             "digest binding detects tampering: {envelope}"
@@ -260,17 +292,26 @@ fn strict_argument_denials() {
             "debug": true
         }),
     )]);
-    assert_eq!(unexpected[0]["error"]["data"]["reason"], "unexpected-argument");
+    assert_eq!(
+        unexpected[0]["error"]["data"]["reason"],
+        "unexpected-argument"
+    );
 
     let missing = converse(&[call(2, "pdf_sign_preview", json!({"path": "x.pdf"}))]);
-    assert_eq!(missing[0]["error"]["data"]["reason"], "missing-required-argument");
+    assert_eq!(
+        missing[0]["error"]["data"]["reason"],
+        "missing-required-argument"
+    );
 
     let bad_type = converse(&[call(
         3,
         "pdf_sign_preview",
         json!({"path": 42, "output": "o", "certificate": "c"}),
     )]);
-    assert_eq!(bad_type[0]["error"]["data"]["reason"], "invalid-string-argument");
+    assert_eq!(
+        bad_type[0]["error"]["data"]["reason"],
+        "invalid-string-argument"
+    );
 
     // No frame ever carries secrets: scan the raw serialized responses
     // for sensitive-shaped content.
@@ -291,8 +332,14 @@ fn sign_tool_schemas_are_strict_and_honest() {
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params});
     let responses = converse(&[list]);
     let tools = responses[0]["result"]["tools"].as_array().unwrap();
-    let preview = tools.iter().find(|tool| tool["name"] == "pdf_sign_preview").unwrap();
-    let execute = tools.iter().find(|tool| tool["name"] == "pdf_sign_execute").unwrap();
+    let preview = tools
+        .iter()
+        .find(|tool| tool["name"] == "pdf_sign_preview")
+        .unwrap();
+    let execute = tools
+        .iter()
+        .find(|tool| tool["name"] == "pdf_sign_execute")
+        .unwrap();
     assert_eq!(preview["inputSchema"]["additionalProperties"], false);
     assert_eq!(
         preview["inputSchema"]["required"],
@@ -300,7 +347,10 @@ fn sign_tool_schemas_are_strict_and_honest() {
     );
     assert_eq!(preview["annotations"]["readOnlyHint"], true);
     assert_eq!(execute["inputSchema"]["additionalProperties"], false);
-    assert_eq!(execute["inputSchema"]["required"], json!(["plan", "authorization"]));
+    assert_eq!(
+        execute["inputSchema"]["required"],
+        json!(["plan", "authorization"])
+    );
     assert_eq!(
         execute["annotations"]["readOnlyHint"], false,
         "execute is honestly not read-only even while backends are unsupported"
