@@ -141,17 +141,17 @@ fn execute_item(
         Ok(ItemState::Succeeded { output_hash }) => ItemReceipt {
             output_sha256: Some(hex_bytes(&output_hash)),
             state: "succeeded".into(),
-            ..base_no_state(&item)
+            ..base_no_state(item)
         },
         Ok(ItemState::Failed) => ItemReceipt {
             detail: Some("operation-failed".into()),
             state: "failed".into(),
-            ..base_no_state(&item)
+            ..base_no_state(item)
         },
         Ok(ItemState::Unknown) | Err(_) => ItemReceipt {
             detail: Some("outcome-uncertain".into()),
             state: "unknown".into(),
-            ..base_no_state(&item)
+            ..base_no_state(item)
         },
         Ok(_) => unreachable!("journal yields only terminal states"),
     }

@@ -236,7 +236,7 @@ impl SyntheticSigner {
     /// binding compares exactly these bytes' digest against the manifest.
     pub fn certificate_der(&self) -> Vec<u8> {
         use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
-        let context = self.certificate.0 as *const CERT_CONTEXT;
+        let context = self.certificate.0;
         let info = unsafe { &*context };
         unsafe {
             std::slice::from_raw_parts(info.pbCertEncoded, info.cbCertEncoded as usize).to_vec()
