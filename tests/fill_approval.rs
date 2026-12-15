@@ -52,6 +52,7 @@ fn every_drift_rejects() {
     ];
     assert_eq!(
         verify_against_approval(&approval, &doc, &substituted, "C:/out/filled.pdf").unwrap_err(),
+        verify_against_approval(&approval, doc, &substituted, "C:/out/filled.pdf").unwrap_err(),
         "mappings-drifted-from-approval"
     );
     // Reordering.
@@ -60,6 +61,7 @@ fn every_drift_rejects() {
         ("full_name", "synthetic person"),
     ];
     assert!(verify_against_approval(&approval, &doc, &reordered, "C:/out/filled.pdf").is_err());
+    assert!(verify_against_approval(&approval, doc, &reordered, "C:/out/filled.pdf").is_err());
     // Addition.
     let added = [
         ("full_name", "synthetic person"),
@@ -67,6 +69,7 @@ fn every_drift_rejects() {
         ("extra", "x"),
     ];
     assert!(verify_against_approval(&approval, &doc, &added, "C:/out/filled.pdf").is_err());
+    assert!(verify_against_approval(&approval, doc, &added, "C:/out/filled.pdf").is_err());
     // Document change.
     let mappings = [
         ("full_name", "synthetic person"),
@@ -80,6 +83,7 @@ fn every_drift_rejects() {
     // Destination change.
     assert_eq!(
         verify_against_approval(&approval, &doc, &mappings, "C:/out/evil.pdf").unwrap_err(),
+        verify_against_approval(&approval, doc, &mappings, "C:/out/evil.pdf").unwrap_err(),
         "destination-drifted-from-approval"
     );
 }
