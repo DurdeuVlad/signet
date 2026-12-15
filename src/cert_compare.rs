@@ -67,7 +67,7 @@ fn filetime_to_epoch(filetime: i64) -> i64 {
 
 /// Decode public certificate fields through the platform decoder.
 /// Byte strings only — no store, no chain, no key access.
-fn public_view(der: &[u8]) -> Option<CertificatePublicView> {
+pub fn public_view(der: &[u8]) -> Option<CertificatePublicView> {
     use sha2::Digest as _;
     use windows_sys::Win32::Security::Cryptography::{
         CERT_NAME_SIMPLE_DISPLAY_TYPE, CertCreateCertificateContext, CertFreeCertificateContext,

@@ -15,6 +15,7 @@ use crate::{
     pdf_sign::{DocumentSignPreview, PdfSignPreview},
     pdf_verify::PdfVerifyReport,
     renewal_handoff::InstructionsDisplay,
+    renewal_preview::RenewalPreview,
     timestamp_preview::TimestampPreview,
     token::{DiscoveryReport, SelectionReport},
 };
@@ -147,6 +148,7 @@ pub enum ResultData {
     BatchExecution(Box<BatchExecution>),
     BatchPreview(Box<BatchPreview>),
     RenewalInstructions(Box<InstructionsDisplay>),
+    RenewalPreview(Box<RenewalPreview>),
     PdfSignPreview(Box<PdfSignPreview>),
     DocumentSignPreview(Box<DocumentSignPreview>),
     DocumentPreview(Box<DocumentPreview>),
@@ -300,6 +302,12 @@ data={}",
                 "
 data={}",
                 serde_json::to_string(&display).expect("instructions serialization")
+            )
+            .expect("writing to a string"),
+            ResultData::RenewalPreview(preview) => write!(
+                output,
+                "\ndata={}",
+                serde_json::to_string(&preview).expect("renewal preview serialization")
             )
             .expect("writing to a string"),
             ResultData::BatchPreview(preview) => write!(
@@ -571,6 +579,9 @@ export={}",
             }
             ResultData::RenewalInstructions(display) => {
                 serde_json::to_string(&display).expect("instructions serialization")
+            }
+            ResultData::RenewalPreview(preview) => {
+                serde_json::to_string(&preview).expect("renewal preview serialization")
             }
             ResultData::BatchPreview(preview) => {
                 serde_json::to_string(&sanitized_batch_preview(preview))

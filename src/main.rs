@@ -33,6 +33,7 @@ const RENEWAL_INSTRUCTIONS_WARNINGS: &[&str] = &[
     "provider-instructions-not-verified-guidance",
     "renewal-status-not-requested-approved-or-issued",
 ];
+const RENEWAL_PREVIEW_WARNINGS: &[&str] = &["eligibility-unknown-without-current-provider-rules"];
 const FILE_HASH_WARNINGS: &[&str] = &[
     "physical-locality-and-os-network-unverified",
     "pdf-validation-not-performed",
@@ -107,6 +108,9 @@ enum Invocation {
     BatchPreview,
     RenewalInstructions {
         online: bool,
+    },
+    RenewalPreview {
+        certificate: PathBuf,
     },
     BatchExecute {
         plan: PathBuf,
@@ -185,6 +189,7 @@ fn main() -> ExitCode {
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
             Invocation::RenewalInstructions { online } => renewal_instructions(online, json),
+            Invocation::RenewalPreview { certificate } => renewal_preview(&certificate, json),
             Invocation::BatchExecute {
                 plan,
                 on_error_stop,
@@ -600,6 +605,7 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let batch_preview_command = batch && subcommand == Some(OsStr::new("preview"));
     let renewal = first == Some(OsStr::new("renewal"));
     let renewal_instructions_command = renewal && subcommand == Some(OsStr::new("instructions"));
+    let renewal_preview_command = renewal && subcommand == Some(OsStr::new("preview"));
     let batch_execute_command = batch && subcommand == Some(OsStr::new("execute"));
     let token_list = first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("list"));
     let doctor = first == Some(OsStr::new("doctor"));
@@ -625,6 +631,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "batch-preview"
     } else if renewal_instructions_command {
         "renewal-instructions"
+    } else if renewal_preview_command {
+        "renewal-preview"
     } else if batch_execute_command {
         "batch-execute"
     } else if crypto_encrypt_preview {
@@ -686,6 +694,23 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     }
     if positional.len() == 2 && renewal_instructions_command {
         return Ok((Invocation::RenewalInstructions { online }, json));
+    }
+    if renewal_preview_command {
+        let mut certificate: Option<PathBuf> = None;
+        let mut index = 2;
+        while index < positional.len() {
+            if positional[index].as_os_str() == OsStr::new("--certificate")
+                && index + 1 < positional.len()
+            {
+                certificate = Some(PathBuf::from(positional[index + 1].as_os_str()));
+                index += 2;
+            } else {
+                index += 1;
+            }
+        }
+        if let Some(certificate) = certificate {
+            return Ok((Invocation::RenewalPreview { certificate }, json));
+        }
     }
     if batch_execute_command {
         let mut plan: Option<PathBuf> = None;
@@ -1456,6 +1481,36 @@ fn renewal_instructions(online: bool, json: bool) -> ExitCode {
         ResultData::RenewalInstructions(Box::new(display)),
         RENEWAL_INSTRUCTIONS_WARNINGS,
     );
+    emit(result, json)
+}
+
+fn renewal_preview(certificate_path: &std::path::Path, json: bool) -> ExitCode {
+    let result = match std::fs::read(certificate_path) {
+        Err(_) => ResultEnvelope::failure(
+            "renewal-preview",
+            SemanticError::with_code(ErrorKind::IoFailure, "certificate-unreadable"),
+        ),
+        Ok(der) => {
+            // Offline by construction: provider rules are never fetched in
+            // preview, so eligibility is honestly unknown — a local status
+            // implies nothing about renewal approval, payment or issuance.
+            match signet::renewal_preview::preview_renewal(
+                &der,
+                now_epoch() as i64,
+                &signet::renewal_preview::ProviderRules::Unavailable,
+            ) {
+                Err(error) => ResultEnvelope::failure(
+                    "renewal-preview",
+                    SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
+                ),
+                Ok(preview) => ResultEnvelope::success(
+                    "renewal-preview",
+                    ResultData::RenewalPreview(Box::new(preview)),
+                    RENEWAL_PREVIEW_WARNINGS,
+                ),
+            }
+        }
+    };
     emit(result, json)
 }
 
