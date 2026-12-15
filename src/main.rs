@@ -29,6 +29,10 @@ use signet::{
 };
 
 const INSPECT_WARNINGS: &[&str] = &["physical-locality-and-os-network-unverified"];
+const RENEWAL_INSTRUCTIONS_WARNINGS: &[&str] = &[
+    "provider-instructions-not-verified-guidance",
+    "renewal-status-not-requested-approved-or-issued",
+];
 const FILE_HASH_WARNINGS: &[&str] = &[
     "physical-locality-and-os-network-unverified",
     "pdf-validation-not-performed",
@@ -101,6 +105,9 @@ enum Invocation {
         output: PathBuf,
     },
     BatchPreview,
+    RenewalInstructions {
+        online: bool,
+    },
     BatchExecute {
         plan: PathBuf,
         on_error_stop: bool,
@@ -177,6 +184,7 @@ fn main() -> ExitCode {
             } => token_export(fixture, certificate, output, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
+            Invocation::RenewalInstructions { online } => renewal_instructions(online, json),
             Invocation::BatchExecute {
                 plan,
                 on_error_stop,
@@ -566,8 +574,12 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         // Verify-specific bare flag: consume only in pdf verify-integrity
         // context so other commands reject it as an invalid argument.
         if arg == OsStr::new("--online")
-            && positional.first().map(|a| a.as_os_str()) == Some(OsStr::new("pdf"))
-            && positional.get(1).map(|a| a.as_os_str()) == Some(OsStr::new("verify-integrity"))
+            && ((positional.first().map(|a| a.as_os_str()) == Some(OsStr::new("pdf"))
+                && positional.get(1).map(|a| a.as_os_str())
+                    == Some(OsStr::new("verify-integrity")))
+                || (positional.first().map(|a| a.as_os_str()) == Some(OsStr::new("renewal"))
+                    && positional.get(1).map(|a| a.as_os_str())
+                        == Some(OsStr::new("instructions"))))
         {
             online = true;
             continue;
@@ -586,6 +598,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let document_preview_command = document && subcommand == Some(OsStr::new("preview"));
     let pdf_verify = pdf && subcommand == Some(OsStr::new("verify-integrity"));
     let batch_preview_command = batch && subcommand == Some(OsStr::new("preview"));
+    let renewal = first == Some(OsStr::new("renewal"));
+    let renewal_instructions_command = renewal && subcommand == Some(OsStr::new("instructions"));
     let batch_execute_command = batch && subcommand == Some(OsStr::new("execute"));
     let token_list = first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("list"));
     let doctor = first == Some(OsStr::new("doctor"));
@@ -609,6 +623,8 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "pdf-sign-preview"
     } else if batch_preview_command {
         "batch-preview"
+    } else if renewal_instructions_command {
+        "renewal-instructions"
     } else if batch_execute_command {
         "batch-execute"
     } else if crypto_encrypt_preview {
@@ -667,6 +683,9 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     }
     if positional.len() == 2 && batch_preview_command {
         return Ok((Invocation::BatchPreview, json));
+    }
+    if positional.len() == 2 && renewal_instructions_command {
+        return Ok((Invocation::RenewalInstructions { online }, json));
     }
     if batch_execute_command {
         let mut plan: Option<PathBuf> = None;
@@ -1406,6 +1425,37 @@ fn batch_execute(plan_path: &std::path::Path, on_error_stop: bool, json: bool) -
             }
         },
     };
+    emit(result, json)
+}
+
+fn renewal_instructions(online: bool, json: bool) -> ExitCode {
+    // Honest provenance model: no verified provider guidance has ever been
+    // retrieved and verified by this application, so nothing is presented
+    // as current instructions. The source-of-truth pointer is the official
+    // origin itself; retrieval date is never; staleness is always.
+    let endpoint_disclosed = online;
+    let retrieval = if online {
+        // The fetch machinery refuses HTTPS by design — the honest
+        // capability boundary is reported, never simulated success.
+        "https-unsupported-by-fetch-machinery"
+    } else {
+        "not-requested"
+    };
+    let display = signet::renewal_handoff::InstructionsDisplay {
+        provider_source_url: signet::renewal_handoff::PROVIDER_ORIGIN,
+        verified_guidance_available: false,
+        retrieval_date: "never",
+        stale_information: true,
+        verify_at_source: true,
+        endpoint_disclosed,
+        online_lookup: retrieval,
+        nothing_sensitive_sent: true,
+    };
+    let result = ResultEnvelope::success(
+        "renewal-instructions",
+        ResultData::RenewalInstructions(Box::new(display)),
+        RENEWAL_INSTRUCTIONS_WARNINGS,
+    );
     emit(result, json)
 }
 
