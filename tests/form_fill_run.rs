@@ -10,7 +10,10 @@ fn workspace(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "signet-fillrun-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -85,8 +88,15 @@ fn approved_fill_writes_values_never_returns_them() {
     let input = valid_form_pdf();
     let plan = plan_for(&input, &[("full_name", "person.fullname")]);
     let output = dir.join("filled.pdf");
-    let receipt = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut scripted("fill"))
-        .expect("approved fill executes");
+    let receipt = run_fill(
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("fill"),
+    )
+    .expect("approved fill executes");
     assert!(receipt.persistent_write);
     assert_eq!(receipt.fields_filled, 1);
     // The output document carries the resolved value — extraction
@@ -126,8 +136,15 @@ fn decline_and_wrong_input_never_write() {
     let plan = plan_for(&input, &[("full_name", "person.fullname")]);
     let output = dir.join("out.pdf");
     // Decline at confirmation.
-    let error = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut scripted("no"))
-        .expect_err("decline refuses");
+    let error = run_fill(
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("no"),
+    )
+    .expect_err("decline refuses");
     assert_eq!(error, FillRunError::Declined);
     assert!(!output.exists(), "declined fill writes nothing");
     // Drifted input refuses before any confirmation prompt fires.
@@ -140,7 +157,10 @@ fn decline_and_wrong_input_never_write() {
     })
     .expect_err("mutated input refuses");
     assert_eq!(error, FillRunError::InputDrift);
-    assert!(!prompted, "drift rejection happens BEFORE any confirmation prompt");
+    assert!(
+        !prompted,
+        "drift rejection happens BEFORE any confirmation prompt"
+    );
     assert!(!output.exists());
 }
 
@@ -160,7 +180,10 @@ fn missing_reference_fails_before_confirmation() {
     })
     .expect_err("missing reference refuses");
     assert_eq!(error, FillRunError::ReferenceMissing);
-    assert!(!prompted, "missing references fail closed before the human is ever asked");
+    assert!(
+        !prompted,
+        "missing references fail closed before the human is ever asked"
+    );
     assert!(!output.exists());
 }
 
@@ -178,14 +201,26 @@ fn vault_mutation_during_confirmation_voids_the_approval() {
     let vault_copy = vault_dir.clone();
     let mut mutating_prompt = move |_: &str| {
         let mut vault = vault::load(&vault_copy).unwrap();
-        vault.set_field(IDENTITY, "person.fullname", "Substituted").unwrap();
+        vault
+            .set_field(IDENTITY, "person.fullname", "Substituted")
+            .unwrap();
         vault.save().unwrap();
         Ok("fill".to_string())
     };
-    let error = run_fill(&plan, &input, &output, &vault_dir, 1000, &mut mutating_prompt)
-        .expect_err("vault mutation voids the approval");
+    let error = run_fill(
+        &plan,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut mutating_prompt,
+    )
+    .expect_err("vault mutation voids the approval");
     assert_eq!(error, FillRunError::VaultChanged);
-    assert!(!output.exists(), "a voided approval never reaches the write");
+    assert!(
+        !output.exists(),
+        "a voided approval never reaches the write"
+    );
 }
 
 #[test]
@@ -196,16 +231,37 @@ fn malformed_and_oversized_plans_reject_distinctly() {
     enroll(&vault_dir, "person.fullname", "Sintetic");
     let input = valid_form_pdf();
     let output = dir.join("out.pdf");
-    let error = run_fill(b"{not json", &input, &output, &vault_dir, 1000, &mut scripted("fill"))
-        .expect_err("malformed refuses");
+    let error = run_fill(
+        b"{not json",
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("fill"),
+    )
+    .expect_err("malformed refuses");
     assert_eq!(error, FillRunError::PlanMalformed);
     let oversized = vec![b' '; 70 * 1024];
-    let error = run_fill(&oversized, &input, &output, &vault_dir, 1000, &mut scripted("fill"))
-        .expect_err("oversized refuses");
+    let error = run_fill(
+        &oversized,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("fill"),
+    )
+    .expect_err("oversized refuses");
     assert_eq!(error, FillRunError::PlanTooLarge);
     // Wrong schema version refuses as malformed, never interpreted.
     let wrong_schema = br#"{"schema":"signet.form.fill.plan.v2","input_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","identity_ref":"id:x","mappings":[{"target":"t","value_ref":"a.b"}]}"#;
-    let error = run_fill(wrong_schema, &input, &output, &vault_dir, 1000, &mut scripted("fill"))
-        .expect_err("wrong schema refuses");
+    let error = run_fill(
+        wrong_schema,
+        &input,
+        &output,
+        &vault_dir,
+        1000,
+        &mut scripted("fill"),
+    )
+    .expect_err("wrong schema refuses");
     assert_eq!(error, FillRunError::PlanMalformed);
 }
