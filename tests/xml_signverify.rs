@@ -178,9 +178,8 @@ fn wrapping_attack_never_covers_attacker_content() {
     // fails — but must never crash, hang, or misreport the attacker's amount
     // as signed. The decisive guard: attacker content inside coverage fails.
     let inside = text.replace("<amount>100</amount>", "<amount>999999</amount>");
-    match signet::xml_verify::verify_enveloped(inside.as_bytes()) {
-        Ok(v) => assert!(!v.digest_matches, "in-coverage tamper must break digest"),
-        Err(_) => {}
+    if let Ok(v) = signet::xml_verify::verify_enveloped(inside.as_bytes()) {
+        assert!(!v.digest_matches, "in-coverage tamper must break digest");
     }
     let _ = signet::xml_verify::verify_enveloped(attacked.as_bytes());
 }
