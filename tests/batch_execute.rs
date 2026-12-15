@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use signet::batch_execute::execute_batch;
-use signet::batch_journal::{FileJournal, recover_item_state, ItemState};
+use signet::batch_journal::{FileJournal, ItemState, recover_item_state};
 use signet::batch_preview::{BatchItem, BatchManifest};
 use signet::cms_sign::SyntheticSigner;
 use signet::plan::Parameter;
@@ -74,7 +74,10 @@ fn item(dir: &std::path::Path, index: usize, input_bytes: &[u8], cert_sha256: &s
         input_sha256: sha256_hex(input_bytes),
         item_id: format!("item-{index}"),
         operation: "pdf-sign".into(),
-        output_path: dir.join(format!("output{index}.pdf")).to_string_lossy().into(),
+        output_path: dir
+            .join(format!("output{index}.pdf"))
+            .to_string_lossy()
+            .into(),
         parameters: vec![],
         profile: "pades-baseline".into(),
     }
@@ -116,7 +119,10 @@ fn three_items_produce_three_outputs_and_matching_receipts() {
         // Receipt output hash matches the actual published bytes exactly.
         let index: usize = receipt.item_id.rsplit('-').next().unwrap().parse().unwrap();
         let output = std::fs::read(dir.join(format!("output{index}.pdf"))).unwrap();
-        assert_eq!(receipt.output_sha256.as_deref(), Some(sha256_hex(&output).as_str()));
+        assert_eq!(
+            receipt.output_sha256.as_deref(),
+            Some(sha256_hex(&output).as_str())
+        );
         assert_ne!(output.len(), 0);
         // Journal recovery agrees: durable success record per item.
         let recovered = recover_item_state(&journal_path, &receipt.item_id).unwrap();
@@ -128,7 +134,14 @@ fn three_items_produce_three_outputs_and_matching_receipts() {
     // Exactly three outputs exist — no more, no fewer.
     let outputs = std::fs::read_dir(&dir)
         .unwrap()
-        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("output"))
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("output")
+        })
         .count();
     assert_eq!(outputs, 3);
 }
@@ -156,9 +169,16 @@ fn changed_input_bytes_block_before_signing() {
         execution.receipts[0].detail.as_deref(),
         Some("input-changed-after-review")
     );
-    assert!(!std::path::Path::new(&output_path).exists(), "no output for a blocked item");
+    assert!(
+        !std::path::Path::new(&output_path).exists(),
+        "no output for a blocked item"
+    );
     let recovered = recover_item_state(&journal_path, "item-0").unwrap();
-    assert_eq!(recovered, ItemState::Blocked, "blocked is durably terminal, never corrupt");
+    assert_eq!(
+        recovered,
+        ItemState::Blocked,
+        "blocked is durably terminal, never corrupt"
+    );
     assert_eq!(execution.aggregate, "partial");
 }
 
@@ -232,7 +252,9 @@ fn field_name_parameter_reaches_operation() {
     assert_eq!(execution.receipts[0].state, "succeeded");
     let output = std::fs::read(&output_path).unwrap();
     assert!(
-        output.windows(b"BatchField-7".len()).any(|w| w == b"BatchField-7"),
+        output
+            .windows(b"BatchField-7".len())
+            .any(|w| w == b"BatchField-7"),
         "the custom field name appears in the signed output"
     );
 }
