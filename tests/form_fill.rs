@@ -61,7 +61,7 @@ fn approved_fill_round_trips() {
     let review = FillReview {
         document_sha256: HEX64,
         mappings: &mappings,
-        output_path: &output.display().to_string().leak(),
+        output_path: output.display().to_string().leak(),
     };
     // leak() is test-only convenience for static lifetime; production
     // uses owned paths.
