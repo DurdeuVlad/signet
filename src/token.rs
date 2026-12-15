@@ -590,3 +590,110 @@ pub fn select_fixture(
         private_key_exported: false,
     })
 }
+
+/// Export exactly one public certificate's DER bytes to a new path.
+/// The operation is byte-honest: the fixture's hex payload is decoded,
+/// its SHA-256 must equal the fingerprint under review, and publication
+/// is no-overwrite — a fixture whose bytes do not match the reviewed
+/// fingerprint is lying and the export refuses rather than writing
+/// unreviewed bytes. Only public certificate bytes are ever written;
+/// there is no private-key path in this operation by construction.
+pub fn export_fixture_certificate(
+    path: &Path,
+    certificate_sha256: &str,
+    output_path: &Path,
+) -> Result<ExportReport, ExportError> {
+    if !sha256_hex_shape(certificate_sha256) {
+        return Err(ExportError::InvalidCriteria);
+    }
+    let bytes = std::fs::read(path).map_err(|_| ExportError::FixtureUnreadable)?;
+    let fixture: Fixture =
+        serde_json::from_slice(&bytes).map_err(|_| ExportError::FixtureUnreadable)?;
+    let mut found: Option<Vec<u8>> = None;
+    let mut duplicates = false;
+    for token in &fixture.tokens {
+        for certificate in &token.certificates {
+            let der = hex_decode(&certificate.der_hex)?;
+            if sha256_hex(&der) == certificate_sha256 {
+                if found.is_some() {
+                    duplicates = true;
+                } else {
+                    found = Some(der);
+                }
+            }
+        }
+    }
+    if duplicates {
+        return Err(ExportError::AmbiguousCertificate);
+    }
+    let der = found.ok_or(ExportError::CertificateNotFound)?;
+    crate::publish::publish_new_file(output_path, &der).map_err(|error| match error.kind {
+        crate::publish::PublishErrorKind::Collision => ExportError::DestinationExists,
+        crate::publish::PublishErrorKind::Invalid | crate::publish::PublishErrorKind::Blocked => {
+            ExportError::DestinationRejected
+        }
+        crate::publish::PublishErrorKind::Failed | crate::publish::PublishErrorKind::Unknown => {
+            ExportError::PublishUncertain
+        }
+    })?;
+    Ok(ExportReport {
+        certificate_fingerprint: certificate_sha256.into(),
+        byte_len: der.len() as u64,
+        private_key_exported: false,
+    })
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>, ExportError> {
+    if !text.len().is_multiple_of(2) || text.len() > 2 * 16384 {
+        return Err(ExportError::FixtureUnreadable);
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or(ExportError::FixtureUnreadable)?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or(ExportError::FixtureUnreadable)?;
+        out.push((hi * 16 + lo) as u8);
+    }
+    Ok(out)
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!("{:x}", sha2::Sha256::digest(data))
+}
+
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
+pub struct ExportReport {
+    pub certificate_fingerprint: String,
+    pub byte_len: u64,
+    pub private_key_exported: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportError {
+    InvalidCriteria,
+    FixtureUnreadable,
+    CertificateNotFound,
+    AmbiguousCertificate,
+    DestinationExists,
+    DestinationRejected,
+    PublishUncertain,
+}
+
+impl ExportError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::InvalidCriteria => "invalid-export-criteria",
+            Self::FixtureUnreadable => "fixture-unreadable",
+            Self::CertificateNotFound => "certificate-not-found",
+            Self::AmbiguousCertificate => "certificate-ambiguous",
+            Self::DestinationExists => "destination-exists",
+            Self::DestinationRejected => "destination-rejected",
+            Self::PublishUncertain => "export-outcome-unknown",
+        }
+    }
+}
