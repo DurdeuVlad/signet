@@ -132,6 +132,8 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "pdf_sign_preview",
             "pdf_sign_execute",
             "install_preview",
+            "timestamp_preview",
+            "timestamp_execute",
             "identity_token_preview"
         ]
     );

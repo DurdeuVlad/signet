@@ -513,6 +513,37 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         },
         {
+            "name": "timestamp_preview",
+            "title": "Preview a timestamp operation without network access",
+            "description": "Produce the timestamp preview exactly as the CLI verb: input hash binding, profile parsing, endpoint host disclosure, loopback flagging, canonical unsigned plan when output is given. Zero network activity in preview — TSA contact happens only in authorized CLI execution. No writes, no token access. Arguments: path, profile, tsa_endpoint; optional output. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "profile", "tsa_endpoint"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "profile": {"type": "string", "maxLength": 64},
+                    "tsa_endpoint": {"type": "string", "maxLength": 1024},
+                    "output": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "timestamp_execute",
+            "title": "Execute an authorized timestamp plan",
+            "description": "Execute a review-approved timestamp plan, which contacts the timestamp authority. Authorization honesty: approval must originate from the human in the interactive CLI session — an MCP host cannot mint approval, and no interactive-origin binding exists yet, so every execute reports authorization-unavailable rather than degrading to unauthenticated network access. Arguments: plan (string). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["plan"],
+                "properties": {"plan": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
             "name": "identity_token_preview",
             "title": "Preview identity token link",
             "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
@@ -597,6 +628,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if name == "install_preview" {
         return call_install_preview_tool(params, id);
+    }
+    if matches!(name, "timestamp_preview" | "timestamp_execute") {
+        return call_timestamp_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -1218,6 +1252,92 @@ fn call_install_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
                 "preview": preview,
                 "preview_not_installation": true,
                 "execute_not_exposed": "installation execution requires separately authorized host enforcement"
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+/// Timestamp tools: preview delegates to the exact CLI machinery —
+/// zero network in preview, honest loopback/endpoint disclosure, canonical
+/// plan binding. Execute is structurally authorization-unavailable because
+/// approval must originate interactively and network access is a disclosed
+/// side effect requiring that approval.
+fn call_timestamp_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if name == "timestamp_execute" {
+        if arguments.keys().any(|k| k.as_str() != "plan") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        let payload = json!({
+            "error": "authorization-unavailable",
+            "detail": "Timestamp execution requires interactively-originated approval; an MCP host cannot mint it. Network contact with a timestamp authority is a disclosed side effect of execution and never happens in preview. The CLI is the supported path.",
+            "executed": false,
+            "network_access": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        );
+    }
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let profile = match arguments.get("profile") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 64 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-profile"),
+    };
+    let tsa_endpoint = match arguments.get("tsa_endpoint") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-endpoint"),
+    };
+    let output = match arguments.get("output") {
+        None => None,
+        Some(Value::String(value)) if value.len() <= 1024 => Some(value.clone()),
+        _ => return invalid_params(id, "missing-or-invalid-output"),
+    };
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "path" | "profile" | "tsa_endpoint" | "output"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32 + 900)
+        .unwrap_or(0);
+    match crate::timestamp_preview::preview_timestamp(
+        std::path::Path::new(&path),
+        output.as_deref(),
+        &profile,
+        &tsa_endpoint,
+        expires,
+    ) {
+        Ok((preview, plan)) => {
+            let payload = json!({
+                "preview": preview,
+                "plan": plan,
+                "preview_is_not_authorization": true
             });
             success_response(
                 id,
