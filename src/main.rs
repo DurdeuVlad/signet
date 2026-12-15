@@ -104,6 +104,11 @@ enum Invocation {
         targets: Vec<NetworkTarget>,
     },
     FormInspect(PathBuf),
+    FormPreview {
+        input: PathBuf,
+        mapping: PathBuf,
+        plan_out: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -153,6 +158,11 @@ fn main() -> ExitCode {
                 verify_pdf_path(path, anchors, crls, ocsps, online, json)
             }
             Invocation::FormInspect(path) => form_inspect(path, json),
+            Invocation::FormPreview {
+                input,
+                mapping,
+                plan_out,
+            } => form_preview(input, mapping, plan_out, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
                 ResultEnvelope::success(
@@ -368,6 +378,14 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             command if command == OsStr::new("setup") => Ok((Invocation::IdentitySetup, json)),
             _ => Err(invalid(operation)),
         };
+    }
+    if positional.len() >= 2
+        && first == Some(OsStr::new("form"))
+        && positional[1].as_os_str() == OsStr::new("preview")
+    {
+        return parse_form_preview(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("form-preview"));
     }
     if positional.len() == 3
         && first == Some(OsStr::new("form"))
@@ -586,6 +604,113 @@ fn parse_doctor_preview(args: &[OsString]) -> Option<Invocation> {
         checks: checks.unwrap_or_else(|| DEFAULT_CHECKS.to_vec()),
         targets,
     })
+}
+
+fn parse_form_preview(args: &[OsString]) -> Option<Invocation> {
+    let mut input = None;
+    let mut mapping = None;
+    let mut plan_out = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        if index + 1 >= args.len() {
+            return None;
+        }
+        let value = PathBuf::from(args[index + 1].as_os_str());
+        if flag == "--input" && input.is_none() {
+            input = Some(value);
+        } else if flag == "--mapping" && mapping.is_none() {
+            mapping = Some(value);
+        } else if flag == "--plan-out" && plan_out.is_none() {
+            plan_out = Some(value);
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    Some(Invocation::FormPreview {
+        input: input?,
+        mapping: mapping?,
+        plan_out,
+    })
+}
+
+/// Validate the reference-to-target mapping against the inspected form
+/// without vault access, value resolution or any write — the plan is
+/// persisted only when an explicit new-file destination is requested.
+fn form_preview(
+    input: PathBuf,
+    mapping: PathBuf,
+    plan_out: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
+    use signet::form_preview::{parse_mapping, preview_fill};
+    let fail = |reason: &'static str| {
+        emit(
+            ResultEnvelope::failure(
+                "form-preview",
+                SemanticError::with_code(ErrorKind::InvalidInput, reason),
+            ),
+            json,
+        )
+    };
+    let read = |path: &PathBuf| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    };
+    let result = (|| {
+        let mapping_text = match read(&mapping) {
+            Some(text) => text,
+            None => return Err("mapping-unreadable"),
+        };
+        let validated = match parse_mapping(&mapping_text) {
+            Ok(validated) => validated,
+            Err(error) => return Err(error.reason()),
+        };
+        let bytes = match signet::pdf_parse::read_path(&input) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(error.reason()),
+        };
+        use sha2::Digest as _;
+        let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+        let (_, document) = match signet::pdf_parse::parse_bytes(&bytes) {
+            Ok(parsed) => parsed,
+            Err(error) => return Err(error.reason()),
+        };
+        let inspection = match signet::form_inspect::inspect_forms(&document) {
+            Ok(inspection) => inspection,
+            Err(error) => return Err(error.reason()),
+        };
+        let mut preview = preview_fill(sha256, &inspection, &validated);
+        if let Some(destination) = plan_out {
+            let canonical = serde_json::json!({
+                "schema": "signet.form.fill.plan.v1",
+                "input_sha256": preview.input_sha256,
+                "identity_ref": preview.identity_ref,
+                "mappings": validated.entries.iter().map(|(target, value_ref)| {
+                    serde_json::json!({"target": target, "value_ref": value_ref})
+                }).collect::<Vec<_>>(),
+            });
+            let bytes = canonical.to_string();
+            match signet::publish::publish_new_file(&destination, bytes.as_bytes()) {
+                Ok(()) => preview.persistent_write = true,
+                Err(_) => return Err("plan-out-publish-failed"),
+            }
+        }
+        Ok(preview)
+    })();
+    match result {
+        Ok(preview) => emit(
+            ResultEnvelope::success(
+                "form-preview",
+                ResultData::FormPreview(Box::new(preview)),
+                &[],
+            ),
+            json,
+        ),
+        Err(reason) => fail(reason),
+    }
 }
 
 /// Offline read-only AcroForm structural inspection: field selectors,
