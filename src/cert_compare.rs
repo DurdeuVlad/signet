@@ -70,8 +70,8 @@ fn filetime_to_epoch(filetime: i64) -> i64 {
 fn public_view(der: &[u8]) -> Option<CertificatePublicView> {
     use sha2::Digest as _;
     use windows_sys::Win32::Security::Cryptography::{
-        CertCreateCertificateContext, CertFreeCertificateContext, CertGetNameStringW,
-        CERT_NAME_SIMPLE_DISPLAY_TYPE, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+        CERT_NAME_SIMPLE_DISPLAY_TYPE, CertCreateCertificateContext, CertFreeCertificateContext,
+        CertGetNameStringW, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
     if der.is_empty() || der.len() > 16 * 1024 {
         return None;
@@ -110,10 +110,7 @@ fn public_view(der: &[u8]) -> Option<CertificatePublicView> {
             String::from_utf16_lossy(&buffer[..(length - 1) as usize])
         };
         let serial = unsafe {
-            std::slice::from_raw_parts(
-                info.SerialNumber.pbData,
-                info.SerialNumber.cbData as usize,
-            )
+            std::slice::from_raw_parts(info.SerialNumber.pbData, info.SerialNumber.cbData as usize)
         };
         Some(CertificatePublicView {
             sha256: format!("{:x}", sha2::Sha256::digest(der)),
@@ -142,7 +139,11 @@ pub fn compare_certificates(
     let mut differences = Vec::new();
     let mut diff = |field: &'static str, old_value: String, new_value: String| {
         if old_value != new_value {
-            differences.push(Difference { field, old_value, new_value });
+            differences.push(Difference {
+                field,
+                old_value,
+                new_value,
+            });
         }
     };
     diff("sha256", old.sha256.clone(), new.sha256.clone());
