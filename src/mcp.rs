@@ -394,7 +394,13 @@ fn call_identity_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Va
     };
     let dir = match crate::identity::catalog_dir() {
         Ok(dir) => dir,
-        Err(_) => return success_response(id, json!({"content": [{"type": "text", "text": "{\"error\":\"catalog-unavailable\"}"}], "isError": true}), false),
+        Err(_) => {
+            return success_response(
+                id,
+                json!({"content": [{"type": "text", "text": "{\"error\":\"catalog-unavailable\"}"}], "isError": true}),
+                false,
+            );
+        }
     };
     let entries = crate::identity::list(&dir).unwrap_or_default();
     if name == "identity_list" {
