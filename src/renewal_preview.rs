@@ -114,8 +114,8 @@ pub fn preview_renewal(
     captured_at_epoch: i64,
 ) -> Result<RenewalPreview, RenewalPreviewError> {
     use sha2::Digest as _;
-    let not_after =
-        certificate_not_after_epoch(certificate_der).ok_or(RenewalPreviewError::CertificateMalformed)?;
+    let not_after = certificate_not_after_epoch(certificate_der)
+        .ok_or(RenewalPreviewError::CertificateMalformed)?;
     let seconds_remaining = not_after - captured_at_epoch;
     let days_remaining = seconds_remaining.div_euclid(86_400);
     let expiry_state = if seconds_remaining < 0 {

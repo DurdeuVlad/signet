@@ -41,7 +41,10 @@ fn utc_expiry_correct_across_window_positions() {
     let der = expiring_certificate();
 
     let before = preview_renewal(&der, None, WELL_BEFORE).expect("previews");
-    assert_eq!(before.not_after_epoch, EXPIRY_2030_06_15, "exact UTC expiry extracted");
+    assert_eq!(
+        before.not_after_epoch, EXPIRY_2030_06_15,
+        "exact UTC expiry extracted"
+    );
     assert_eq!(before.expiry_state, "valid-beyond-window");
     assert!(before.days_remaining > 30);
 
@@ -52,7 +55,10 @@ fn utc_expiry_correct_across_window_positions() {
     let after = preview_renewal(&der, None, AFTER_EXPIRY).expect("previews");
     assert_eq!(after.expiry_state, "expired");
     assert!(after.days_remaining < 0, "negative days after the date");
-    assert_eq!(after.not_after_epoch, before.not_after_epoch, "same cert same expiry");
+    assert_eq!(
+        after.not_after_epoch, before.not_after_epoch,
+        "same cert same expiry"
+    );
 }
 
 /// R02: stale or unavailable provider rules produce unknown eligibility
@@ -71,7 +77,9 @@ fn rules_freshness_and_unknown_eligibility() {
 
     let fresh = preview_renewal(
         &der,
-        Some(ProviderRules { retrieved_at_epoch: (now - 5 * 86_400) as u64 }),
+        Some(ProviderRules {
+            retrieved_at_epoch: (now - 5 * 86_400) as u64,
+        }),
         now,
     )
     .expect("previews");
@@ -84,7 +92,9 @@ fn rules_freshness_and_unknown_eligibility() {
 
     let stale = preview_renewal(
         &der,
-        Some(ProviderRules { retrieved_at_epoch: (now - 90 * 86_400) as u64 }),
+        Some(ProviderRules {
+            retrieved_at_epoch: (now - 90 * 86_400) as u64,
+        }),
         now,
     )
     .expect("previews");
@@ -104,14 +114,27 @@ fn offline_preview_has_no_side_effects() {
     assert!(!report.preview_browser_opened);
     assert!(!report.preview_token_session);
     assert!(!report.preview_persistent_write);
-    assert_eq!(report.renewal_status, "not_started", "preview never advances renewal");
+    assert_eq!(
+        report.renewal_status, "not_started",
+        "preview never advances renewal"
+    );
     let source = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/renewal_preview.rs"
     ))
     .unwrap();
-    for banned in ["TcpStream", "reqwest", "WinHttp", "ShellExecute", "ncrypt", "std::fs::write"] {
-        assert!(!source.contains(banned), "module must not reference {banned}");
+    for banned in [
+        "TcpStream",
+        "reqwest",
+        "WinHttp",
+        "ShellExecute",
+        "ncrypt",
+        "std::fs::write",
+    ] {
+        assert!(
+            !source.contains(banned),
+            "module must not reference {banned}"
+        );
     }
 }
 
@@ -119,7 +142,9 @@ fn offline_preview_has_no_side_effects() {
 #[test]
 fn malformed_certificate_rejects() {
     assert_eq!(
-        preview_renewal(b"not a certificate", None, 0).err().map(|e| e.reason()),
+        preview_renewal(b"not a certificate", None, 0)
+            .err()
+            .map(|e| e.reason()),
         Some("certificate-malformed")
     );
     assert_eq!(
