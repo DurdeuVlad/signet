@@ -131,6 +131,7 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "doctor_run",
             "pdf_sign_preview",
             "pdf_sign_execute",
+            "install_preview",
             "identity_token_preview"
         ]
     );

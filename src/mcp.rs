@@ -495,6 +495,24 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
         },
         {
+            "name": "install_preview",
+            "title": "Preview an installation candidate without writing",
+            "description": "Validate one installation candidate binary and report exact target-path states — the CLI install preview semantics: hash binding, occupied/parent-missing/free path classification, blocking facts. No writes, no network, no execution, no installation. Preview is not authorization and installation execution is not exposed through MCP at all. Arguments: candidate (absolute local path), targets (array of absolute paths, max 16), launcher_dir (absolute path); optional expected_sha256 (64 hex). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["candidate", "targets", "launcher_dir"],
+                "properties": {
+                    "candidate": {"type": "string", "maxLength": 1024},
+                    "targets": {"type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 1024}},
+                    "launcher_dir": {"type": "string", "maxLength": 1024},
+                    "expected_sha256": {"type": "string", "minLength": 64, "maxLength": 64}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
             "name": "identity_token_preview",
             "title": "Preview identity token link",
             "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
@@ -576,6 +594,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "pdf_sign_preview" | "pdf_sign_execute") {
         return call_pdf_sign_tool(name, params, id);
+    }
+    if name == "install_preview" {
+        return call_install_preview_tool(params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -1116,6 +1137,91 @@ fn call_pdf_sign_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Va
             success_response(
                 id,
                 json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+/// Install preview: the exact CLI preview machinery — hash binding,
+/// path-state classification, blocking facts. Preview-only by contract:
+/// no install execute tool exists through MCP because host-enforced
+/// installation authorization cannot be verified (slice 14.08).
+fn call_install_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let candidate = match arguments.get("candidate") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-candidate"),
+    };
+    if !scope_permits(std::path::Path::new(&candidate)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let targets: Vec<std::path::PathBuf> = match arguments.get("targets") {
+        Some(Value::Array(items)) if !items.is_empty() && items.len() <= 16 => {
+            let mut parsed = Vec::new();
+            for item in items {
+                match item.as_str() {
+                    Some(t) if !t.is_empty() && t.len() <= 1024 => {
+                        if !scope_permits_new_file(std::path::Path::new(t)) {
+                            return invalid_params(id, "path-out-of-scope");
+                        }
+                        parsed.push(std::path::PathBuf::from(t));
+                    }
+                    _ => return invalid_params(id, "missing-or-invalid-target"),
+                }
+            }
+            parsed
+        }
+        _ => return invalid_params(id, "missing-or-invalid-targets"),
+    };
+    let launcher_dir = match arguments.get("launcher_dir") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => {
+            if !scope_permits_new_file(std::path::Path::new(value)) {
+                return invalid_params(id, "path-out-of-scope");
+            }
+            std::path::PathBuf::from(value)
+        }
+        _ => return invalid_params(id, "missing-or-invalid-launcher-dir"),
+    };
+    let expected = match arguments.get("expected_sha256") {
+        None => None,
+        Some(Value::String(value)) if value.len() == 64 => Some(value.clone()),
+        _ => return invalid_params(id, "missing-or-invalid-hash"),
+    };
+    if arguments.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "candidate" | "targets" | "launcher_dir" | "expected_sha256"
+        )
+    }) {
+        return invalid_params(id, "unexpected-argument");
+    }
+    match crate::install_preview::preview_install(
+        std::path::Path::new(&candidate),
+        expected.as_deref(),
+        &targets,
+        &launcher_dir,
+    ) {
+        Ok(preview) => {
+            let payload = json!({
+                "preview": preview,
+                "preview_not_installation": true,
+                "execute_not_exposed": "installation execution requires separately authorized host enforcement"
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
                 false,
             )
         }
