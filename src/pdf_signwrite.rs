@@ -91,10 +91,11 @@ fn prepare_revision_typed(
     // The signing time is interpolated into the signature dictionary;
     // anything outside the PDF date charset could break out of the /M
     // string and inject dictionary content or a fake hole marker.
-    if !document_timestamp && (signing_time.len() > 32
-        || !signing_time
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'+' | b'-' | b'\'')))
+    if !document_timestamp
+        && (signing_time.len() > 32
+            || !signing_time.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'+' | b'-' | b'\'')
+            }))
     {
         return Err(WriteError::InvalidFieldName);
     }

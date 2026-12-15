@@ -68,7 +68,10 @@ fn seq(parts: &[&[u8]]) -> Vec<u8> {
 /// verification of CRLs requires CRL-issuance fixtures that do not
 /// exist, and this test never pretends otherwise.
 fn structural_crl() -> Vec<u8> {
-    let sha256_with_rsa = tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]);
+    let sha256_with_rsa = tlv(
+        0x06,
+        &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b],
+    );
     let algid = seq(&[&sha256_with_rsa, &tlv(0x05, &[])]);
     let version = tlv(0x02, &[1]);
     let empty_name = seq(&[]);
@@ -115,7 +118,8 @@ fn signed_document_carries_evidence_without_breaking_signature() {
     // preservation is cryptographic, not just structural.
     let embedded_path = dir.join("signed-with-evidence.pdf");
     std::fs::write(&embedded_path, &embedded).unwrap();
-    let after = signet::pdf_verify::verify_path(&embedded_path, &[], &[], &[]).expect("verify runs");
+    let after =
+        signet::pdf_verify::verify_path(&embedded_path, &[], &[], &[]).expect("verify runs");
     assert_eq!(
         after.signatures[0].integrity, "valid",
         "signature survives evidence embedding — preservation is cryptographic"

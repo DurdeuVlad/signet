@@ -21,8 +21,12 @@ const SIG_CERT_HEX: &str = "30820303308201eba00302010202142a3cfb67f4884065d5a6bc
 const ENVELOPE_HEX: &str = "308201b106092a864886f70d010703a08201a23082019e020100318201523082014e0201003036301e311c301a06035504030c1353796e74686574696320526563697069656e7402143e092842030535267942fe9b50ce74232f3f1a0a300d06092a864886f70d0101010500048201003a31971b7c5ad0dfc130a971f8540106eea254cc11e203ca7d1774dc0e1f20aa00f3f0a897150ba898227cd9cfc1b5e7e030c02186b28d92229b0e1b4d7455c55ba60c9fc170928c55383eea3dd978be57f98a2418c7932adf0c707bed6b222e6ff39fb21e11b8e903d65f3bbc32e45c87837f1e838551a8cdfda61be4d7bd3952cdcdd61a648dfc99a08e67b12454ad03f45e9c746f56e3825c8bdac3cd4550d06c9e08f765da721ab9f4a6bae920a286bbbfc857140bd78dcb9bb06416367423ba9d33dc6ac09afb3f98187278f2978382779990b0f1b216a6b3d6761293f52800cd46f9506e588a71941c7fe1907e0823a30bfa1d426a0b02bce8ce9e5d1e304306092a864886f70d010701301406082a864886f70d03070408e397b5828d50c8ee802031f35782e7cc8ca71ac68b240e3ad6940c88f0d89871b7e389121026e98f14d5";
 const NOW: i64 = 1_800_000_000; // 2027 — inside fixture validity
 
-fn enc_cert() -> Vec<u8> { hex_decode(ENC_CERT_HEX) }
-fn sig_cert() -> Vec<u8> { hex_decode(SIG_CERT_HEX) }
+fn enc_cert() -> Vec<u8> {
+    hex_decode(ENC_CERT_HEX)
+}
+fn sig_cert() -> Vec<u8> {
+    hex_decode(SIG_CERT_HEX)
+}
 
 /// Encryption-capable recipient reports capable usage with no problems;
 /// signing-only certificate reports incapable — the usage distinction
@@ -31,12 +35,22 @@ fn sig_cert() -> Vec<u8> { hex_decode(SIG_CERT_HEX) }
 fn recipient_usage_analysis_is_real() {
     let capable = analyze_recipient(&enc_cert(), NOW).expect("analyzes");
     assert_eq!(capable.encryption_usage, "capable");
-    assert!(capable.usage_problems.is_empty(), "no problems for valid encryption cert: {:?}", capable.usage_problems);
+    assert!(
+        capable.usage_problems.is_empty(),
+        "no problems for valid encryption cert: {:?}",
+        capable.usage_problems
+    );
     assert_eq!(capable.validity_at_capture, "valid");
     let incapable = analyze_recipient(&sig_cert(), NOW).expect("analyzes");
-    assert_eq!(incapable.encryption_usage, "incapable", "digitalSignature-only cert cannot encrypt");
+    assert_eq!(
+        incapable.encryption_usage, "incapable",
+        "digitalSignature-only cert cannot encrypt"
+    );
     assert!(
-        incapable.usage_problems.iter().any(|p| p.contains("key-usage")),
+        incapable
+            .usage_problems
+            .iter()
+            .any(|p| p.contains("key-usage")),
         "usage problem reported"
     );
 }
@@ -48,7 +62,10 @@ fn encrypt_preview_reports_selection_facts() {
     let input = b"content to encrypt eventually";
     let preview = preview_encrypt(input, &[enc_cert()], NOW).expect("previews");
     use sha2::Digest as _;
-    assert_eq!(preview.input_sha256, format!("{:x}", sha2::Sha256::digest(input)));
+    assert_eq!(
+        preview.input_sha256,
+        format!("{:x}", sha2::Sha256::digest(input))
+    );
     assert_eq!(preview.input_len, input.len() as u64);
     assert_eq!(preview.recipients.len(), 1);
     assert!(preview.recipients[0].sha256.len() == 64, "real fingerprint");
@@ -85,9 +102,18 @@ fn expired_recipient_reports_problem() {
 fn envelope_preview_never_decrypts() {
     let envelope = hex_decode(ENVELOPE_HEX);
     let preview = preview_envelope(&envelope).expect("parses");
-    assert!(preview.parses_as_enveloped, "openssl envelope recognized cross-tool");
-    assert_eq!(preview.recipient_count, 1, "one recipient visible without decryption");
-    assert!(!preview.plaintext_obtained, "plaintext never obtained in preview");
+    assert!(
+        preview.parses_as_enveloped,
+        "openssl envelope recognized cross-tool"
+    );
+    assert_eq!(
+        preview.recipient_count, 1,
+        "one recipient visible without decryption"
+    );
+    assert!(
+        !preview.plaintext_obtained,
+        "plaintext never obtained in preview"
+    );
     assert_eq!(preview.key_availability, "unknown-not-probed-in-preview");
     assert!(!preview.preview_network_access);
     // Non-envelope input reports structure honestly.
@@ -98,8 +124,20 @@ fn envelope_preview_never_decrypts() {
 /// Structural: the preview module holds no decryption or key machinery.
 #[test]
 fn preview_is_structurally_keyless() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/encrypt_preview.rs")).unwrap();
-    for forbidden in ["CryptDecryptMessage", "CryptDecrypt", "private_key", "C_Decrypt"] {
-        assert!(!source.contains(forbidden), "no {forbidden} machinery in preview");
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/encrypt_preview.rs"
+    ))
+    .unwrap();
+    for forbidden in [
+        "CryptDecryptMessage",
+        "CryptDecrypt",
+        "private_key",
+        "C_Decrypt",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "no {forbidden} machinery in preview"
+        );
     }
 }
