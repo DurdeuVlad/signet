@@ -365,10 +365,10 @@ pub fn inspect_certificates_fixture(
     path: &Path,
     fingerprint: Option<&str>,
 ) -> Result<CertInspection, InspectError> {
-    if let Some(fp) = fingerprint {
-        if !sha256_hex_shape(fp) {
-            return Err(InspectError::InvalidCriteria);
-        }
+    if let Some(fp) = fingerprint
+        && !sha256_hex_shape(fp)
+    {
+        return Err(InspectError::InvalidCriteria);
     }
     let discovery = discover_fixture(path).map_err(InspectError::Discovery)?;
     let mut certificates = Vec::new();
@@ -411,7 +411,6 @@ pub fn inspect_certificates_fixture(
         certificates,
     })
 }
-
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ExportPreview {
@@ -499,7 +498,8 @@ pub fn export_preview_fixture(
     if output.exists() {
         return Err(ExportError::DestinationExists);
     }
-    let fixture_bytes = std::fs::read(path).map_err(|_| ExportError::Discovery(TokenError::ReadFailed))?;
+    let fixture_bytes =
+        std::fs::read(path).map_err(|_| ExportError::Discovery(TokenError::ReadFailed))?;
     let discovery = discover_fixture_with_der(path).map_err(ExportError::Discovery)?;
     let (der, certificate_type) = resolve_certificate_der(&discovery, fingerprint)?;
     Ok(ExportPreview {
@@ -526,7 +526,8 @@ pub fn export_revalidate(
     if output.exists() {
         return Err(ExportError::DestinationExists);
     }
-    let fixture_bytes = std::fs::read(fixture_path).map_err(|_| ExportError::Discovery(TokenError::ReadFailed))?;
+    let fixture_bytes =
+        std::fs::read(fixture_path).map_err(|_| ExportError::Discovery(TokenError::ReadFailed))?;
     if sha256_hex(&fixture_bytes) != fixture_sha256 {
         return Err(ExportError::InvalidCriteria);
     }
