@@ -154,6 +154,7 @@ pub enum ResultData {
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
     TokenSelect(Box<SelectionReport>),
+    TokenExport(Box<crate::token::ExportReport>),
     Plan {
         digest: Box<str>,
     },
@@ -524,8 +525,6 @@ persistent_write={}",
             .expect("writing to a string"),
             ResultData::FormPreview(preview) => {
                 write!(
-                    output,
-                    "
 input_sha256={}
 identity_ref={}
 identity_existence={}
@@ -546,51 +545,31 @@ side_effects={}",
                     preview.values_resolved,
                     preview.persistent_write,
                     machine_or_redacted(preview.side_effects),
-                )
                 .expect("writing to a string");
                 for (index, entry) in preview.mappings.iter().take(128).enumerate() {
                     let number = index + 1;
-                    write!(
-                        output,
-                        "
 mapping.{number}.target={}
 mapping.{number}.value_ref={}
 mapping.{number}.eligibility={}",
                         display_or_redacted(&entry.target, 140),
                         machine_or_redacted(&entry.value_ref),
                         machine_or_redacted(entry.eligibility),
-                    )
-                    .expect("writing to a string");
                 }
-            }
             ResultData::FormInspection(inspection, sha256) => {
-                write!(
-                    output,
                     "\ninput_sha256={}\nhas_acroform={}\nneed_appearances={}\nxfa_present={}\nvalues_read={}",
                     machine_or_redacted(sha256),
                     inspection.has_acroform,
                     inspection.need_appearances,
                     inspection.xfa_present,
                     inspection.values_read
-                )
-                .expect("writing to a string");
                 for (index, field) in inspection.fields.iter().take(256).enumerate() {
-                    let number = index + 1;
-                    write!(
-                        output,
                         "\nfield.{number}.name={}\nfield.{number}.type={}\nfield.{number}.has_value={}\nfield.{number}.read_only={}\nfield.{number}.required={}",
                         display_or_redacted(&field.name, 80),
                         machine_or_redacted(&field.field_type),
                         field.has_value,
                         field.read_only,
                         field.required,
-                    )
-                    .expect("writing to a string");
-                }
-            }
             ResultData::DoctorRun(run) => {
-                write!(
-                    output,
                     "\nevaluation_time_utc={}\nchecks_run={}\nnetwork_mode={}\nnetwork_contact={}\ntoken_access={}\ntoken_login={}\nbrowser_launch={}\npersistent_write={}",
                     display_or_redacted(&run.evaluation_time_utc, 64),
                     run.checks_run,
@@ -600,12 +579,7 @@ mapping.{number}.eligibility={}",
                     run.token_login,
                     run.browser_launch,
                     run.persistent_write
-                )
-                .expect("writing to a string");
                 for (index, check) in run.results.iter().enumerate() {
-                    let number = index + 1;
-                    write!(
-                        output,
                         "\ncheck.{number}.id={}\ncheck.{number}.kind={}\ncheck.{number}.status={}\ncheck.{number}.reason={}\ncheck.{number}.elapsed_millis={}\ncheck.{number}.next_step={}",
                         machine_or_redacted(&check.id),
                         machine_or_redacted(check.kind),
@@ -613,19 +587,13 @@ mapping.{number}.eligibility={}",
                         machine_or_redacted(check.reason),
                         check.elapsed_millis,
                         display_or_redacted(check.next_step, MAX_DISPLAY_CHARS),
-                    )
-                    .expect("writing to a string");
                     for (obs_index, observation) in check.observations.iter().take(8).enumerate() {
-                        write!(
-                            output,
                             "\ncheck.{number}.observation.{}={}",
                             obs_index + 1,
                             display_or_redacted(observation, MAX_DISPLAY_CHARS),
-                        )
-                        .expect("writing to a string");
-                    }
-                }
-            }
+            ResultData::TokenExport(report) => write!(
+export={}",
+                serde_json::to_string(report).expect("export serialization")
             ResultData::DoctorPreview(preview) => {
                 write!(
                     output,
@@ -811,21 +779,20 @@ mapping.{number}.eligibility={}",
                 }
                 clean.identity_ref = display_or_redacted(&clean.identity_ref, 80).to_string();
                 serde_json::to_string(&clean).expect("preview serialization")
-            }
             ResultData::FormInspection(inspection, sha256) => {
                 let mut clean = inspection.clone();
                 for field in &mut clean.fields {
                     field.name = display_or_redacted(&field.name, 80).to_string();
                     field.field_type = machine_or_redacted(&field.field_type).to_string();
-                }
                 format!(
                     "{{\"input_sha256\":{},\"inspection\":{}}}",
                     json_string(machine_or_redacted(sha256)),
                     serde_json::to_string(&clean).expect("inspection serialization")
                 )
-            }
             ResultData::DoctorRun(run) => {
                 serde_json::to_string(&sanitized_run(run)).expect("run serialization")
+            ResultData::TokenExport(report) => {
+                serde_json::to_string(report).expect("export serialization")
             }
             ResultData::DoctorPreview(preview) => {
                 serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
