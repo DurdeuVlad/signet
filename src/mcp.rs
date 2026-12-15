@@ -592,6 +592,33 @@ fn tool_definitions() -> Value {
                 "properties": {"plan": {"type": "string", "maxLength": 1024}}
             },
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "audit_preview",
+            "title": "Preview local audit configuration without side effects",
+            "description": "Report the synthetic audit event structure, configured destination, retention and whether audit is enabled — exactly the CLI audit preview semantics. Never writes a log event, never accesses PIN or token. Arguments: config (path to the audit configuration file). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["config"],
+                "properties": {
+                    "config": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "audit_execute",
+            "title": "Apply an authorized audit configuration change",
+            "description": "Audit configuration changes are consequential host-local policy decisions. MCP cannot verify interactive user approval origin, so this tool is structurally unavailable through this channel: it always reports authorization-unavailable honestly. Apply configuration through the interactive CLI instead.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
         }
     ])
 }
@@ -677,6 +704,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "cms_preview" | "cms_inspect" | "cms_execute") {
         return call_cms_tool(name, params, id);
+    }
+    if matches!(name, "audit_preview" | "audit_execute") {
+        return call_audit_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -1717,6 +1747,66 @@ fn call_cms_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
         Ok(preview) => {
             let payload = json!({
                 "preview": preview,
+                "preview_is_not_authorization": true
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+/// Audit configuration preview through MCP: the machinery's exact
+/// semantics — event structure, destination, retention, enabled state.
+/// Execute is structurally authorization-unavailable: no interactive
+/// approval chain can be verified through this channel.
+fn call_audit_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    if name == "audit_execute" {
+        let payload = json!({
+            "error": "authorization-unavailable",
+            "detail": "Audit configuration changes require interactively-originated approval; an MCP host cannot mint it. The CLI is the supported path.",
+            "executed": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        );
+    }
+    let Some(arguments) = params.get("arguments").and_then(Value::as_object) else {
+        return invalid_params(id, "missing-arguments");
+    };
+    if arguments.keys().any(|k| k.as_str() != "config") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let Some(config) = arguments.get("config").and_then(Value::as_str) else {
+        return invalid_params(id, "missing-or-invalid-config");
+    };
+    if config.is_empty() || config.len() > 1024 {
+        return invalid_params(id, "missing-or-invalid-config");
+    }
+    if !scope_permits(std::path::Path::new(config)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    match crate::audit_config::preview_audit_config(std::path::Path::new(config)) {
+        Ok(preview) => {
+            let payload = json!({
+                "config_present": preview.config_present,
+                "current": preview.current,
+                "preview_sha256": preview.preview_sha256,
+                "audit_optional": preview.audit_optional,
+                "preview_persistent_write": preview.preview_persistent_write,
                 "preview_is_not_authorization": true
             });
             success_response(
