@@ -51,9 +51,21 @@ fn synthetic_tsa(dir: &std::path::Path) -> Option<()> {
             .unwrap_or(false)
     };
     if !run(&[
-        "req", "-x509", "-newkey", "rsa:2048", "-keyout", "tsa.key", "-out", "tsa.crt",
-        "-days", "3650", "-nodes", "-subj", "/CN=Synthetic TSA",
-        "-addext", "extendedKeyUsage=critical,timeStamping",
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-keyout",
+        "tsa.key",
+        "-out",
+        "tsa.crt",
+        "-days",
+        "3650",
+        "-nodes",
+        "-subj",
+        "/CN=Synthetic TSA",
+        "-addext",
+        "extendedKeyUsage=critical,timeStamping",
     ]) {
         return None;
     }
@@ -77,9 +89,15 @@ fn tsa_reply(dir: &std::path::Path, query: &[u8], tag: &str) -> Option<Vec<u8>> 
     std::fs::write(&query_path, query).ok()?;
     let output = std::process::Command::new("openssl")
         .args([
-            "ts", "-reply", "-config", "tsaca.cnf",
-            "-queryfile", query_path.to_str()?,
-            "-out", reply_path.to_str()?, "-token_out",
+            "ts",
+            "-reply",
+            "-config",
+            "tsaca.cnf",
+            "-queryfile",
+            query_path.to_str()?,
+            "-out",
+            reply_path.to_str()?,
+            "-token_out",
         ])
         .current_dir(dir)
         .output()
@@ -139,7 +157,11 @@ fn archival_timestamp_binds_to_exact_document_bytes() {
     let nonce = 0x42u64;
     let query = encode_timestamp_query(&digest.into(), nonce);
     let token = tsa_reply(&dir, &query, "archive").expect("synthetic TSA answers");
-    assert!(token.len() > 100, "a real token is substantial: {}", token.len());
+    assert!(
+        token.len() > 100,
+        "a real token is substantial: {}",
+        token.len()
+    );
 
     // Embed and validate: the token cryptographically binds to the
     // exact span bytes — not approximately, through the platform
@@ -155,13 +177,8 @@ fn archival_timestamp_binds_to_exact_document_bytes() {
     // authorization here); the dedicated validate tests already cover
     // authorization layering.
     let fingerprint = tsa_cert_fingerprint(&dir);
-    let validation = validate_timestamp_token(
-        &token,
-        &final_spans,
-        None,
-        &[fingerprint],
-    )
-    .expect("token validates cryptographically against the exact document bytes");
+    let validation = validate_timestamp_token(&token, &final_spans, None, &[fingerprint])
+        .expect("token validates cryptographically against the exact document bytes");
     assert!(validation.imprint_matches_data);
 
     // Structural proof: the document carries a DocTimeStamp dictionary
@@ -178,15 +195,23 @@ fn tsa_cert_fingerprint(dir: &std::path::Path) -> String {
     let der_path = dir.join("tsa.der");
     let status = std::process::Command::new("openssl")
         .args([
-            "x509", "-in", "tsa.crt", "-outform", "DER",
-            "-out", der_path.to_str().unwrap(),
+            "x509",
+            "-in",
+            "tsa.crt",
+            "-outform",
+            "DER",
+            "-out",
+            der_path.to_str().unwrap(),
         ])
         .current_dir(dir)
         .output()
         .expect("openssl runs");
     assert!(status.status.success());
     let der = std::fs::read(&der_path).unwrap();
-    sha2::Sha256::digest(&der).iter().map(|byte| format!("{byte:02x}")).collect()
+    sha2::Sha256::digest(&der)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[test]

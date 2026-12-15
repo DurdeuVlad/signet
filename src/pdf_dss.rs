@@ -50,11 +50,18 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn random_bytes(count: usize) -> Result<Vec<u8>, DssError> {
     use windows_sys::Win32::Security::Cryptography::{
-        CryptAcquireContextW, CryptGenRandom, CryptReleaseContext, PROV_RSA_FULL,
+        CRYPT_VERIFYCONTEXT, CryptAcquireContextW, CryptGenRandom, CryptReleaseContext,
+        PROV_RSA_FULL,
     };
     let mut provider = 0usize;
     let acquired = unsafe {
-        CryptAcquireContextW(&mut provider, std::ptr::null(), std::ptr::null(), PROV_RSA_FULL, 0)
+        CryptAcquireContextW(
+            &mut provider,
+            std::ptr::null(),
+            std::ptr::null(),
+            PROV_RSA_FULL,
+            CRYPT_VERIFYCONTEXT,
+        )
     };
     if acquired == 0 {
         return Err(DssError::Entropy);
@@ -243,8 +250,7 @@ fn serialize_object(object: &Object) -> Result<String, DssError> {
         Object::String(bytes, _) => format!("<{}>", hex_encode(bytes)),
         Object::Reference(id) => format!("{} {} R", id.0, id.1),
         Object::Array(items) => {
-            let inner: Result<Vec<String>, _> =
-                items.iter().map(serialize_object).collect();
+            let inner: Result<Vec<String>, _> = items.iter().map(serialize_object).collect();
             format!("[{}]", inner?.join(" "))
         }
         // Dictionaries and streams inside a catalog are rare and

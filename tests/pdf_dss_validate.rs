@@ -104,4 +104,3 @@ fn absent_dss_and_foreign_anchor_report_distinctly() {
         "a foreign anchor never closes the chain — byte-exact discipline"
     );
 }
-
