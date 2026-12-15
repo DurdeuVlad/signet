@@ -1,4 +1,3 @@
-pub mod timestamp_validate;
 pub mod auth;
 pub mod batch_journal;
 pub mod batch_preview;
@@ -31,6 +30,7 @@ pub mod sign_execute;
 pub mod sign_perform;
 pub mod signer;
 pub mod timestamp_preview;
+pub mod timestamp_validate;
 pub mod token;
 pub mod token_auth;
 pub mod vault;

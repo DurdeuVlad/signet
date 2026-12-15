@@ -12,8 +12,8 @@ use crate::{
     pdf_parse::{MAX_BYTE_RANGE_VALUES, MAX_OBJECTS, SignatureFieldReport},
     pdf_preview::DocumentPreview,
     pdf_sign::{DocumentSignPreview, PdfSignPreview},
-    timestamp_preview::TimestampPreview,
     pdf_verify::PdfVerifyReport,
+    timestamp_preview::TimestampPreview,
     token::{DiscoveryReport, SelectionReport},
 };
 
