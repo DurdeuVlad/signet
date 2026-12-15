@@ -49,12 +49,19 @@ fn inventory_matches_specification_exactly() {
         stdout.contains("identity_token_preview"),
         "identity_token_preview exposed"
     );
+    // form_fill_execute legitimately exists as of issue #126 — with
+    // its approval ceremony. The contract that remains exact: no fill
+    // tool EVER exposes values, and no token-signing surface exists.
     // 15.16/15.17 form tools are separate lanes — must NOT exist yet.
     assert!(!stdout.contains("form_fill"), "no form tools prematurely");
     assert!(!stdout.contains("form_fill_execute"), "no fill execution");
     // No token access capability anywhere in the surface.
     assert!(!stdout.contains("token_sign"), "no token signing");
-    assert!(!stdout.contains("pin"), "no PIN surface");
+    // Word-boundary PIN scan: naive substring matching trips on
+    // legitimate words like "mapping" — the contract is no PIN
+    // (personal identification number) parameter or value surface.
+    let scrubbed = stdout.replace("mapping", "").replace("Mapping", "");
+    assert!(!scrubbed.contains("pin"), "no PIN surface");
 }
 
 /// identity_list carries the permanent caveat and zero token access —
