@@ -2,7 +2,7 @@
 //! correctness of the emitted signature. Synthetic fixtures only.
 
 use signet::cms_sign::{SyntheticSigner, verify_rsa_sha256};
-use signet::xml_c14n::canonicalize_target;
+use signet::xml_c14n::{canonicalize_span, canonicalize_target};
 use signet::xml_sign::{base64_decode, sign_enveloped};
 
 const DOC: &[u8] = br#"<Invoice xmlns="urn:x" xml:id="inv-001"><Amount>100.00</Amount></Invoice>"#;
@@ -28,15 +28,18 @@ fn signature_structure_is_complete() {
     let Some(signer) = signer() else { return };
     let signed = sign_enveloped(DOC, "inv-001", &signer).expect("signs");
     let text = String::from_utf8(signed).unwrap();
-    assert!(text.contains("<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">"));
-    assert!(text.contains("<SignedInfo"));
+    assert!(text.contains("<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">"));
+    assert!(text.contains("<ds:SignedInfo"));
     assert!(
         text.contains("URI=\"#inv-001\""),
         "reference targets the node"
     );
-    assert!(text.contains("<DigestValue>"));
-    assert!(text.contains("<SignatureValue>"));
-    assert!(text.contains("<X509Certificate>"), "signer cert embedded");
+    assert!(text.contains("<ds:DigestValue>"));
+    assert!(text.contains("<ds:SignatureValue>"));
+    assert!(
+        text.contains("<ds:X509Certificate>"),
+        "signer cert embedded"
+    );
     assert!(
         text.contains("REC-xml-c14n-20010315"),
         "canonicalization algorithm declared"
@@ -53,14 +56,14 @@ fn signature_cryptographically_valid_over_canonical_signedinfo() {
     let signed = sign_enveloped(DOC, "inv-001", &signer).expect("signs");
     let text = String::from_utf8_lossy(&signed).to_string();
 
-    // extract the SignedInfo slice exactly as emitted
-    let si_start = text.find("<SignedInfo").unwrap();
-    let si_end = text.find("</SignedInfo>").unwrap() + "</SignedInfo>".len();
-    let signed_info_slice = &signed[si_start..si_end];
-    let canonical = canonicalize_target(signed_info_slice, None, false).unwrap();
+    // canonicalize SignedInfo in document context — the span key is
+    // the byte position immediately after its start tag
+    let open = "<ds:SignedInfo>";
+    let si_pos = text.find(open).unwrap() + open.len();
+    let canonical = canonicalize_span(&signed, si_pos, false).unwrap();
 
-    let sig_b64 = extract_between(&text, "<SignatureValue>", "</SignatureValue>").unwrap();
-    let cert_b64 = extract_between(&text, "<X509Certificate>", "</X509Certificate>").unwrap();
+    let sig_b64 = extract_between(&text, "<ds:SignatureValue>", "</ds:SignatureValue>").unwrap();
+    let cert_b64 = extract_between(&text, "<ds:X509Certificate>", "</ds:X509Certificate>").unwrap();
     let signature = base64_decode(sig_b64).unwrap();
     let certificate = base64_decode(cert_b64).unwrap();
 
@@ -79,7 +82,7 @@ fn digest_value_matches_canonical_target() {
     let Some(signer) = signer() else { return };
     let signed = sign_enveloped(DOC, "inv-001", &signer).expect("signs");
     let text = String::from_utf8_lossy(&signed).to_string();
-    let digest_b64 = extract_between(&text, "<DigestValue>", "</DigestValue>").unwrap();
+    let digest_b64 = extract_between(&text, "<ds:DigestValue>", "</ds:DigestValue>").unwrap();
     let reference_digest = base64_decode(digest_b64).unwrap();
 
     // recompute: canonicalize the unsigned target — the signature is
