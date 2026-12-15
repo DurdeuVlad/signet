@@ -13,7 +13,7 @@
 
 use std::ptr;
 
-use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
 use windows_sys::Win32::Security::Cryptography::{
     AT_SIGNATURE, CALG_SHA_256, CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET,
     CRYPT_SIGN_MESSAGE_PARA, CertCreateSelfSignCertificate, CertFreeCertificateContext,
@@ -22,6 +22,48 @@ use windows_sys::Win32::Security::Cryptography::{
     CryptSignMessage, CryptVerifySignatureW, PKCS_7_ASN_ENCODING, PROV_RSA_AES, X509_ASN_ENCODING,
     szOID_RSA_SHA256RSA,
 };
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+
+/// Cross-process provision serialization: first-ever creation of the
+/// persistent synthetic signer must be linearizable, or parallel creators
+/// generate divergent certificates and the fingerprint cache poisons.
+/// The lock is advisory-best-effort — failure to obtain it degrades to
+/// the unlocked behavior rather than blocking signing outright.
+struct ProvisionLock(*mut core::ffi::c_void);
+
+impl ProvisionLock {
+    fn acquire() -> Option<Self> {
+        let name: Vec<u16> = "signet-synthetic-provision-v1"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return None;
+        }
+        // Bounded wait: a crashed holder abandons the mutex (WAIT_ABANDONED
+        // is still acquisition), but a wedged holder must never deadlock
+        // signing — 30 seconds is far beyond any provision critical section.
+        const WAIT_OBJECT_0: u32 = 0;
+        const WAIT_ABANDONED: u32 = 0x80;
+        let status = unsafe { WaitForSingleObject(handle, 30_000) };
+        if status == WAIT_OBJECT_0 || status == WAIT_ABANDONED {
+            Some(Self(handle))
+        } else {
+            unsafe { CloseHandle(handle) };
+            None
+        }
+    }
+}
+
+impl Drop for ProvisionLock {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CmsError {
@@ -134,6 +176,10 @@ impl SyntheticSigner {
     /// reviewed certificate binding meaningful at all for synthetic material;
     /// the cache carries no private material and is user-local like the key.
     pub fn generate_persistent() -> Result<Self, CmsError> {
+        // Serialize the whole provision decision cross-process: cache read,
+        // consistency proof and certificate generation must be linearizable
+        // or parallel first-creators diverge (the cache-poisoning race).
+        let _provision_lock = ProvisionLock::acquire();
         if let Some(der) = cached_certificate()
             && let Ok(signer) = Self::persistent_with_certificate(&der)
         {
