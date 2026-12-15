@@ -73,3 +73,46 @@ The renewal machinery is implemented and instrumented at library level
   boundary (documented in the comparison tests).
 - A CLI surface for renewal operations is pending; the evidenced surface is
   the library API. This document will be updated when the CLI merges.
+
+## Inputs, outputs and failure behavior
+
+**Preview input** — certificate DER bytes plus optional provider-rules
+snapshot (retrieval epoch mandatory) and capture instant. Output:
+`RenewalPreview` — expiry state (`expired` / `expiring-within-window` /
+`valid-beyond-window`), signed days remaining, provider-rules freshness
+(`current` / `stale` / `unavailable`), always-`unknown` eligibility with
+its basis string, sourced guidance with age, and false attestations for
+network/browser/token/write. Malformed certificate input rejects
+`certificate-malformed` — nothing is inferred.
+
+**Handoff input** — a `HandoffPlan` (schema 1.0): certificate SHA-256,
+exact provider URL, validity deadline. Failure vocabulary:
+
+- `handoff-plan-malformed` — wrong schema or unparseable plan. Recovery:
+  regenerate the plan; never hand-edit.
+- `handoff-plan-expired` — validity deadline passed (boundary-inclusive).
+  Recovery: produce a fresh preview and plan; do not extend deadlines
+  manually.
+- `handoff-non-provider-url` — URL fails origin-exact validation,
+  including lookalikes and userinfo tricks. Recovery: use the official
+  `https://digisign.ro/` origin or strict paths beneath it.
+- `handoff-launch-failed` — the browser launch itself failed. Recovery:
+  open the URL manually; the handoff outcome is unchanged
+  (`handoff_required` either way — never assume completion).
+
+**Comparison input** — two certificate DER byte strings. Output:
+side-by-side public differences (fingerprint, validity endpoints,
+issuer, subject, serial), `certificates_differ`, `validity_extended`,
+`identity_visible_change`. Malformed input on either side rejects
+`certificate-malformed`. Identical inputs honestly report no-change —
+use this to detect a renewal that did not actually happen.
+
+## Recovery invariants
+
+- Nothing retries automatically anywhere in this surface. Every failure
+  is terminal for that invocation and safe to re-derive from scratch.
+- No state persists between operations — there is nothing to corrupt,
+  and nothing to clean up after a failure.
+- A handoff that already launched the browser cannot be un-launched;
+  the truthful outcome remains `handoff_required` and the user completes
+  or abandons the provider interaction themselves.
