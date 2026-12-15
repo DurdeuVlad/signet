@@ -1385,7 +1385,7 @@ fn batch_execute(plan_path: &std::path::Path, on_error_stop: bool, json: bool) -
                                 let execution =
                                     execute_batch(&manifest, &mut journal, &signer, on_error_stop);
                                 let data = ResultData::BatchExecution(Box::new(execution));
-                                if matches!(&data, ResultData::BatchExecution(exec) if exec.aggregate == "all-succeeded")
+                                if matches!(&data, ResultData::BatchExecution(exec) if exec.aggregate == "complete")
                                 {
                                     ResultEnvelope::success("batch-execute", data, &[])
                                 } else {

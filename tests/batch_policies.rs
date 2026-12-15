@@ -185,7 +185,7 @@ fn stop_policy_blocks_downstream_items_with_durable_receipts() {
     assert_eq!(receipts[1]["detail"], "not-reached-stop-policy");
     // B02 evidence: blocked items never write outputs.
     assert!(!fixture.dir.join("b.signed.pdf").exists());
-    assert_ne!(envelope["data"]["aggregate"], "all-succeeded");
+    assert_ne!(envelope["data"]["aggregate"], "complete");
 }
 
 #[test]
@@ -223,4 +223,20 @@ fn certificate_binding_mismatch_blocks_before_any_file_read() {
     assert_eq!(receipts[0]["item_id"], "item-a");
     assert_ne!(receipts[0]["state"], "succeeded");
     assert!(!fixture.dir.join("a.signed.pdf").exists());
+}
+
+#[test]
+fn fully_succeeding_batch_is_a_success_envelope_with_complete_aggregate() {
+    let fixture = fixture();
+    let fingerprint = provision_signer_fingerprint();
+    let (_, plan_path) = manifest(&fixture, &fingerprint, &fingerprint);
+    let envelope = run_execute(&plan_path, "stop");
+    let receipts = receipts(&envelope);
+    assert_eq!(receipts[0]["state"], "succeeded");
+    assert_eq!(receipts[1]["state"], "succeeded");
+    assert_eq!(envelope["data"]["aggregate"], "complete");
+    // Honest success: a complete batch is a success envelope — no error.
+    assert!(envelope["error"].is_null());
+    assert!(fixture.dir.join("a.signed.pdf").exists());
+    assert!(fixture.dir.join("b.signed.pdf").exists());
 }
