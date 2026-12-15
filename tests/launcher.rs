@@ -6,7 +6,7 @@
 //! bytes are pushed as u8 values so no escape sequence can be corrupted
 //! by authoring toolchains.
 
-use signet::launcher::{rollback_launcher, switch_launcher, LauncherError};
+use signet::launcher::{LauncherError, rollback_launcher, switch_launcher};
 
 fn workspace(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -49,7 +49,10 @@ fn switch_preserves_prior_and_verifies() {
     let backup = dir.join("signet.cmd.backup");
     let receipt = switch_launcher(&launcher, &staged, &backup).expect("switches");
     assert!(receipt.prior_existed);
-    assert!(receipt.prior_bytes_preserved, "python shim preserved, never discarded");
+    assert!(
+        receipt.prior_bytes_preserved,
+        "python shim preserved, never discarded"
+    );
     assert!(receipt.verified_after_write);
     assert_eq!(std::fs::read(&backup).unwrap(), shim, "exact preservation");
     let written = std::fs::read_to_string(&launcher).unwrap();
@@ -69,7 +72,11 @@ fn missing_staged_binary_touches_nothing() {
         switch_launcher(&launcher, &dir.join("absent.exe"), &backup).expect_err("refuses"),
         LauncherError::StagedBinaryMissing
     );
-    assert_eq!(std::fs::read(&launcher).unwrap(), b"precious existing", "untouched");
+    assert_eq!(
+        std::fs::read(&launcher).unwrap(),
+        b"precious existing",
+        "untouched"
+    );
     assert!(!backup.exists(), "no spurious backup");
 }
 
@@ -88,7 +95,11 @@ fn rollback_restores_exact_prior() {
     let backup = dir.join("backup");
     switch_launcher(&launcher, &staged, &backup).expect("switches");
     rollback_launcher(&launcher, &backup).expect("rolls back");
-    assert_eq!(std::fs::read(&launcher).unwrap(), prior, "byte-exact restoration");
+    assert_eq!(
+        std::fs::read(&launcher).unwrap(),
+        prior,
+        "byte-exact restoration"
+    );
     assert!(!backup.exists(), "backup consumed — no cascade");
 }
 

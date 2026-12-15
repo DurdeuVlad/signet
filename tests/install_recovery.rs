@@ -59,7 +59,10 @@ fn crash_matrix_distinguishes_every_position() {
     std::fs::write(t.launcher.with_extension("new"), b"new content").unwrap();
     let report = assess_installation(&t.launcher, &t.backup, &t.staging);
     assert_eq!(report.state, InstallState::SwitchInterruptedUncertain);
-    assert!(report.uncertain, "reported uncertain, never silently successful");
+    assert!(
+        report.uncertain,
+        "reported uncertain, never silently successful"
+    );
     assert!(report.safe_action.contains("never-guess"));
 
     // Completed switch: backup is the rollback asset.
@@ -84,7 +87,10 @@ fn crash_matrix_distinguishes_every_position() {
     let t = trio(&dir);
     let report = assess_installation(&t.launcher, &t.backup, &t.staging);
     assert_eq!(report.state, InstallState::NoDebris);
-    assert!(report.safe_action.contains("inspect-launcher-content"), "honest ambiguity admitted");
+    assert!(
+        report.safe_action.contains("inspect-launcher-content"),
+        "honest ambiguity admitted"
+    );
 }
 
 /// Composition proof: the assessment composes with real switch/rollback
@@ -100,12 +106,25 @@ fn composes_with_real_launcher_machinery() {
     // A completed real switch must assess as rollback-available.
     switch_launcher(&t.launcher, &staged, &t.backup).expect("switches");
     let report = assess_installation(&t.launcher, &t.backup, &t.staging);
-    assert_eq!(report.state, InstallState::RollbackAvailable, "real switch produces predicted state");
+    assert_eq!(
+        report.state,
+        InstallState::RollbackAvailable,
+        "real switch produces predicted state"
+    );
 }
 
 /// Structural: assessment never writes.
 #[test]
 fn assessment_is_read_only() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/install_recovery.rs")).unwrap();
-    assert!(!source.contains("fs::write") && !source.contains("fs::remove") && !source.contains("fs::rename"), "no mutation machinery");
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/install_recovery.rs"
+    ))
+    .unwrap();
+    assert!(
+        !source.contains("fs::write")
+            && !source.contains("fs::remove")
+            && !source.contains("fs::rename"),
+        "no mutation machinery"
+    );
 }

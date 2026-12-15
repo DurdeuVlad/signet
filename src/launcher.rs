@@ -5,7 +5,7 @@
 //! setup's files — anything unrecognized is backed up, never discarded.
 
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LauncherError {
@@ -102,7 +102,8 @@ pub fn switch_launcher(
     std::fs::rename(&temporary, launcher).map_err(|_| LauncherError::Io)?;
     // Verify after write: re-read and check the exact binary reference.
     let written = std::fs::read_to_string(launcher).map_err(|_| LauncherError::Io)?;
-    let verified = written == content && written.contains(&staged_binary.display().to_string().replace('"', ""));
+    let verified = written == content
+        && written.contains(&staged_binary.display().to_string().replace('"', ""));
     Ok(SwitchReceipt {
         launcher_path: launcher.display().to_string(),
         target_binary: staged_binary.display().to_string(),

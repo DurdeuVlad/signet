@@ -25,18 +25,31 @@ fn staging_verifies_byte_exact_copy() {
     std::fs::write(&candidate, &content).unwrap();
     let staging = dir.join("staging");
     let receipt = stage_binary(&candidate, &staging).expect("stages");
-    assert!(receipt.verified_after_copy, "verification is the foundation");
+    assert!(
+        receipt.verified_after_copy,
+        "verification is the foundation"
+    );
     assert!(!receipt.overwrote_anything);
     assert!(!receipt.executed_candidate);
     // The staged bytes are byte-exact — independent verification.
     let staged = std::fs::read(&receipt.staged_path).unwrap();
     assert_eq!(staged, content, "byte-exact copy");
     // Content-named: the path carries the hash.
-    assert!(receipt.staged_path.contains(&receipt.candidate_sha256[..32]));
+    assert!(
+        receipt
+            .staged_path
+            .contains(&receipt.candidate_sha256[..32])
+    );
     // No temporary debris.
     let debris: Vec<_> = std::fs::read_dir(&staging)
         .unwrap()
-        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        })
         .collect();
     assert!(debris.is_empty(), "no torn temporaries");
 }
@@ -54,7 +67,11 @@ fn occupied_target_rejects_without_overwrite() {
         stage_binary(&candidate, &staging).expect_err("must reject"),
         StagingError::TargetOccupied
     );
-    assert_eq!(std::fs::read(&first.staged_path).unwrap(), before, "never overwritten");
+    assert_eq!(
+        std::fs::read(&first.staged_path).unwrap(),
+        before,
+        "never overwritten"
+    );
 }
 
 /// Missing candidate is its own error; nothing appears in staging.
@@ -67,12 +84,17 @@ fn missing_candidate_stages_nothing() {
         stage_binary(&dir.join("nonexistent.exe"), &staging).expect_err("unreadable"),
         StagingError::CandidateUnreadable
     );
-    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0, "zero artifacts");
+    assert_eq!(
+        std::fs::read_dir(&staging).unwrap().count(),
+        0,
+        "zero artifacts"
+    );
 }
 
 /// Structural: staging never executes the candidate.
 #[test]
 fn no_execution_machinery() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/staging.rs")).unwrap();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/staging.rs")).unwrap();
     assert!(!source.contains("Command"), "no process execution");
 }
