@@ -8,7 +8,7 @@
 #![cfg(windows)]
 
 use signet::cms_sign::SyntheticSigner;
-use signet::cms_verify::{verify_detached, CmsVerifyError};
+use signet::cms_verify::{CmsVerifyError, verify_detached};
 
 /// Minimal base64 decoder for the embedded fixture — no new dependency.
 fn base64_decode(text: &str) -> Vec<u8> {
@@ -118,10 +118,16 @@ fn correct_content_verifies_independently() {
     assert_eq!(report.signers[0].crypto_error, None);
     assert_eq!(report.document_integrity, "valid");
     assert_ne!(report.signers[0].certificate_path, "trusted");
-    let fp = report.signers[0].certificate_sha256.as_ref().expect("fingerprint");
+    let fp = report.signers[0]
+        .certificate_sha256
+        .as_ref()
+        .expect("fingerprint");
     assert_eq!(fp.len(), 64);
     use sha2::Digest as _;
-    assert_eq!(report.content_sha256, format!("{:x}", sha2::Sha256::digest(content)));
+    assert_eq!(
+        report.content_sha256,
+        format!("{:x}", sha2::Sha256::digest(content))
+    );
 }
 
 /// C02: modified content fails cryptographic verification — the digest
@@ -131,9 +137,13 @@ fn correct_content_verifies_independently() {
 fn modified_content_fails() {
     let content = b"original content";
     let cms = signed_fixture(content);
-    let report = verify_detached(&cms, Some(b"modified content"), &[]).expect("verifies structurally");
+    let report =
+        verify_detached(&cms, Some(b"modified content"), &[]).expect("verifies structurally");
     assert_eq!(report.signers[0].integrity, "invalid");
-    assert!(report.signers[0].crypto_error.is_some(), "platform error detail present");
+    assert!(
+        report.signers[0].crypto_error.is_some(),
+        "platform error detail present"
+    );
     assert_eq!(report.document_integrity, "invalid");
     let truncated = &content[..content.len() - 1];
     let report = verify_detached(&cms, Some(truncated), &[]).unwrap();
@@ -150,12 +160,16 @@ fn missing_content_and_malformed_reject() {
         Some("cms-content-missing")
     );
     assert_eq!(
-        verify_detached(&cms, Some(&[]), &[]).err().map(|e| e.reason()),
+        verify_detached(&cms, Some(&[]), &[])
+            .err()
+            .map(|e| e.reason()),
         Some("cms-content-missing"),
         "empty content is missing content — never a vacuous verify"
     );
     assert_eq!(
-        verify_detached(b"garbage", Some(b"x"), &[]).err().map(|e| e.reason()),
+        verify_detached(b"garbage", Some(b"x"), &[])
+            .err()
+            .map(|e| e.reason()),
         Some("cms-malformed")
     );
     let _ = CmsVerifyError::Malformed;
@@ -184,7 +198,11 @@ fn multiple_signers_preserve_separate_results() {
     // Modified content invalidates BOTH signers — entries stay reported
     // rather than dropped, and the aggregate turns conservative.
     let tampered = verify_detached(&cms, Some(b"other content"), &[]).unwrap();
-    assert_eq!(tampered.signers.len(), 2, "even invalid signers are reported, not dropped");
+    assert_eq!(
+        tampered.signers.len(),
+        2,
+        "even invalid signers are reported, not dropped"
+    );
     assert_eq!(tampered.signers[0].integrity, "invalid");
     assert_eq!(tampered.signers[1].integrity, "invalid");
     assert_eq!(tampered.document_integrity, "invalid");

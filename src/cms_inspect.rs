@@ -10,9 +10,9 @@
 
 use std::ptr;
 use windows_sys::Win32::Security::Cryptography::{
-    CMSG_CERT_COUNT_PARAM, CMSG_CONTENT_PARAM, CMSG_SIGNER_COUNT_PARAM,
-    CMSG_TYPE_PARAM, CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate,
-    PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    CMSG_CERT_COUNT_PARAM, CMSG_CONTENT_PARAM, CMSG_SIGNER_COUNT_PARAM, CMSG_TYPE_PARAM,
+    CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate, PKCS_7_ASN_ENCODING,
+    X509_ASN_ENCODING,
 };
 
 const ENCODING: u32 = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
@@ -97,7 +97,11 @@ pub fn inspect(cms: &[u8]) -> Result<CmsInspection, InspectError> {
         if type_bytes.len() < 4 {
             return Err(InspectError::Malformed);
         }
-        let message_type = u32::from_le_bytes(type_bytes[..4].try_into().map_err(|_| InspectError::Malformed)?);
+        let message_type = u32::from_le_bytes(
+            type_bytes[..4]
+                .try_into()
+                .map_err(|_| InspectError::Malformed)?,
+        );
         const CMSG_SIGNED: u32 = 2;
         if message_type != CMSG_SIGNED {
             return Err(InspectError::UnsupportedType);

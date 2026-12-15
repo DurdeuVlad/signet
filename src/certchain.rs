@@ -77,7 +77,10 @@ pub fn signer_and_certificates(cms: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
 }
 
 /// Signer-certificate extraction for a specific signer index.
-pub fn signer_and_certificates_for(cms: &[u8], signer_index: u32) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+pub fn signer_and_certificates_for(
+    cms: &[u8],
+    signer_index: u32,
+) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
     let (certificates, signer_info) = extract_certificates(cms, signer_index)?;
     if signer_info.len() < mem::size_of::<CERT_INFO>() {
         return None;
@@ -170,7 +173,11 @@ pub fn evaluate_path(cms: &[u8], anchors: &[Vec<u8>]) -> ChainVerdict {
 
 /// Chain evaluation for a specific signer index — multi-signer CMS
 /// verification must never collapse signers into one verdict.
-pub fn evaluate_path_for_signer(cms: &[u8], anchors: &[Vec<u8>], signer_index: u32) -> ChainVerdict {
+pub fn evaluate_path_for_signer(
+    cms: &[u8],
+    anchors: &[Vec<u8>],
+    signer_index: u32,
+) -> ChainVerdict {
     let unknown = |reason| verdict("unknown", &[reason]);
     let Some((certificates, signer_info)) = extract_certificates(cms, signer_index) else {
         return unknown("certificate-extraction-failed");
