@@ -45,7 +45,7 @@ pub fn decrypt_envelope(
     if stores.is_empty() {
         return Err(DecryptError::NoMatchingKey);
     }
-    let mut para = CRYPT_DECRYPT_MESSAGE_PARA {
+    let para = CRYPT_DECRYPT_MESSAGE_PARA {
         cbSize: size_of::<CRYPT_DECRYPT_MESSAGE_PARA>() as u32,
         dwMsgAndCertEncodingType: X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
         cCertStore: stores.len() as u32,
@@ -74,7 +74,7 @@ pub fn decrypt_envelope(
     let mut buffer = vec![0u8; needed as usize];
     let decrypted = unsafe {
         CryptDecryptMessage(
-            &mut para,
+            &para,
             envelope.as_ptr(),
             envelope.len() as u32,
             buffer.as_mut_ptr(),
