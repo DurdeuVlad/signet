@@ -46,7 +46,10 @@ pub fn resolve_link(approved: &ApprovedLink, observed: &ObservedState) -> LinkRe
     if observed.token_identifier != approved.token_identifier {
         divergences.push("token-mismatch");
     }
-    if !observed.certificate_sha256.eq_ignore_ascii_case(&approved.certificate_sha256) {
+    if !observed
+        .certificate_sha256
+        .eq_ignore_ascii_case(&approved.certificate_sha256)
+    {
         divergences.push("certificate-mismatch");
     }
     LinkResolution {
