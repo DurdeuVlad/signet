@@ -232,23 +232,6 @@ impl SyntheticSigner {
         })
     }
 
-    /// The DER bytes of the ephemeral self-signed certificate — public
-    /// key material only, never private key bytes.
-    pub fn certificate_der(&self) -> Result<Vec<u8>, CmsError> {
-        let context = self.certificate.0;
-        if context.is_null() {
-            return Err(CmsError::InvalidOutput);
-        }
-        unsafe {
-            let encoded = (*context).pbCertEncoded;
-            let length = (*context).cbCertEncoded as usize;
-            if encoded.is_null() || length == 0 {
-                return Err(CmsError::InvalidOutput);
-            }
-            Ok(std::slice::from_raw_parts(encoded, length).to_vec())
-        }
-    }
-
     /// Produce a detached PKCS#7/CMS SignedData over the given content
     /// buffers with SHA-256. The content is never embedded — exactly the
     /// adbe.pkcs7.detached form PDF signing requires and the verifier's
