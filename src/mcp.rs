@@ -314,6 +314,66 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
         },
         {
+            "name": "form_inspect",
+            "title": "Inspect PDF AcroForm structure without reading values",
+            "description": "Exact CLI form-inspect semantics: offline read-only structural mapping of AcroForm fields — names, types, flags, presence — with input SHA-256. Never returns field values, never unlocks the identity vault, writes nothing. Arguments: path. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "form_preview",
+            "title": "Validate an identity mapping against a form without resolving values",
+            "description": "Exact CLI form-preview semantics: validates a reference-to-target mapping as untrusted data against the inspected form — per-target eligibility, fit unknown, identity existence unknown-until-private-execute. Never unlocks the vault, never resolves values. Optional plan_out publishes the canonical fill plan atomically without overwrite. Arguments: input, mapping; optional plan_out. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["input", "mapping"],
+                "properties": {
+                    "input": {"type": "string", "maxLength": 1024},
+                    "mapping": {"type": "string", "maxLength": 1024},
+                    "plan_out": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "doctor_preview",
+            "title": "List proposed offline diagnostics without running them",
+            "description": "Exact CLI doctor-preview semantics: proposed checks with descriptions, data disclosure and side effects — nothing executes, no network, no token, no writes. Arguments: optional checks (comma-separated ids). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "checks": {"type": "string", "maxLength": 256}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "doctor_run",
+            "title": "Execute selected read-only offline diagnostic checks",
+            "description": "Exact CLI doctor-run semantics: executes only the selected read-only local checks with one UTC evaluation time, per-check status/reason/elapsed/next-step. Offline by construction — network opt-in is unimplemented and rejects as an unexpected argument; no token login, no writes, no repair. Arguments: optional checks (comma-separated ids). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "checks": {"type": "string", "maxLength": 256}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
             "name": "document_preview",
             "title": "Preview a PDF document page with optional raster artifact",
             "description": "Read-only metadata preview of one PDF page: digest, geometry, placement validation and honesty flags — the exact CLI document-preview semantics. When preview_out is supplied, additionally rasterizes the page with the unsigned-preview overlay and publishes atomically without overwrite (persistent_write reported true). No network, no token access, document content grants no authority. Arguments: path, page (1-based); optional rect, preview_out. No other properties accepted.",
@@ -400,10 +460,229 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     if name == "document_preview" {
         return call_document_preview_tool(params, id);
     }
+    if name == "form_inspect" {
+        return call_form_inspect_tool(params, id);
+    }
+    if name == "form_preview" {
+        return call_form_preview_tool(params, id);
+    }
+    if name == "doctor_preview" {
+        return call_doctor_preview_tool(params, id);
+    }
+    if name == "doctor_run" {
+        return call_doctor_run_tool(params, id);
+    }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Form tools within the identity privacy boundary: structural
+/// inspection and reference-mapping preview — never vault access,
+/// never values, never a filled document. plan-out writes only
+/// through the atomic no-overwrite publisher to a scoped destination.
+fn call_form_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if arguments.keys().any(|k| k != "path") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let bytes = match crate::pdf_parse::read_path(std::path::Path::new(&path)) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("input-read-failed"),
+    };
+    use sha2::Digest as _;
+    let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let (_, document) = match crate::pdf_parse::parse_bytes(&bytes) {
+        Ok(parsed) => parsed,
+        Err(_) => return fail("form-inspect-unsupported"),
+    };
+    match crate::form_inspect::inspect_forms(&document) {
+        Ok(inspection) => {
+            let payload = json!({
+                "input_sha256": sha256,
+                "inspection": serde_json::to_value(&inspection).unwrap_or(json!({})),
+                "values_read": false,
+                "vault_unlocked": false
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
+fn call_form_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let input = match arguments.get("input") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-input"),
+    };
+    let mapping = match arguments.get("mapping") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-mapping"),
+    };
+    let plan_out = match arguments.get("plan_out") {
+        None => None,
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => {
+            if !scope_permits_new_file(std::path::Path::new(value)) {
+                return invalid_params(id, "path-out-of-scope");
+            }
+            Some(value.clone())
+        }
+        _ => return invalid_params(id, "missing-or-invalid-plan-out"),
+    };
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "input" | "mapping" | "plan_out"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if !scope_permits(std::path::Path::new(&input))
+        || !scope_permits(std::path::Path::new(&mapping))
+    {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let mapping_text = match std::fs::read_to_string(&mapping) {
+        Ok(text) => text,
+        Err(_) => return fail("mapping-unreadable"),
+    };
+    let validated = match crate::form_preview::parse_mapping(&mapping_text) {
+        Ok(validated) => validated,
+        Err(error) => return fail(error.reason()),
+    };
+    let bytes = match crate::pdf_parse::read_path(std::path::Path::new(&input)) {
+        Ok(bytes) => bytes,
+        Err(_) => return fail("input-read-failed"),
+    };
+    use sha2::Digest as _;
+    let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let (_, document) = match crate::pdf_parse::parse_bytes(&bytes) {
+        Ok(parsed) => parsed,
+        Err(_) => return fail("preview-input-unsupported"),
+    };
+    let inspection = match crate::form_inspect::inspect_forms(&document) {
+        Ok(inspection) => inspection,
+        Err(error) => return fail(error.reason()),
+    };
+    let mut preview = crate::form_preview::preview_fill(sha256, &inspection, &validated);
+    if let Some(destination) = plan_out {
+        let canonical = json!({
+            "schema": "signet.form.fill.plan.v1",
+            "input_sha256": preview.input_sha256,
+            "identity_ref": preview.identity_ref,
+            "mappings": validated.entries.iter().map(|(target, value_ref)| {
+                json!({"target": target, "value_ref": value_ref})
+            }).collect::<Vec<_>>(),
+        });
+        match crate::publish::publish_new_file(
+            std::path::Path::new(&destination),
+            canonical.to_string().as_bytes(),
+        ) {
+            Ok(()) => preview.persistent_write = true,
+            Err(_) => return fail("plan-out-publish-failed"),
+        }
+    }
+    let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
+}
+
+/// Diagnostic tools: exact CLI semantics. Both are read-only — no
+/// approval ceremony applies because neither signing, writing, token
+/// use nor network access can occur: offline is structural in the run
+/// machinery, and preview executes nothing at all. There is no fix or
+/// repair tool and none may be invented.
+fn call_doctor_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let checks = match parse_doctor_checks(arguments, id) {
+        Ok(checks) => checks,
+        Err(response) => return response,
+    };
+    if arguments.keys().any(|k| k != "checks") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let preview = crate::diagnostics::preview(&checks, Vec::new());
+    let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
+}
+
+fn call_doctor_run_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let checks = match parse_doctor_checks(arguments, id) {
+        Ok(checks) => checks,
+        Err(response) => return response,
+    };
+    if arguments.keys().any(|k| k != "checks") {
+        // Strictness matters most for "online": the network opt-in has
+        // no implementation, so it must reject as an unexpected
+        // argument rather than be silently ignored.
+        return invalid_params(id, "unexpected-argument");
+    }
+    let run = crate::diagnostics::run(&checks);
+    let text = serde_json::to_string(&run).unwrap_or_else(|_| "{}".into());
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
+}
+
+fn parse_doctor_checks(
+    arguments: &Map<String, Value>,
+    id: &Value,
+) -> Result<Vec<crate::diagnostics::LocalCheck>, Value> {
+    match arguments.get("checks") {
+        None => Ok(crate::diagnostics::DEFAULT_CHECKS.to_vec()),
+        Some(Value::String(list)) if !list.is_empty() && list.len() <= 256 => {
+            match crate::diagnostics::LocalCheck::parse_list(list) {
+                Some(checks) => Ok(checks),
+                None => Err(invalid_params(id, "unknown-check-name")),
+            }
+        }
+        Some(_) => Err(invalid_params(id, "missing-or-invalid-checks")),
+    }
 }
 
 /// Document preview through MCP: the exact CLI contract — metadata

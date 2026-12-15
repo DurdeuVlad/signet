@@ -22,6 +22,7 @@ pub mod file_hash;
 pub mod fill_approval;
 pub mod form_fill;
 pub mod form_inspect;
+pub mod form_preview;
 pub mod identity;
 pub mod identity_ui;
 pub mod install_preview;
