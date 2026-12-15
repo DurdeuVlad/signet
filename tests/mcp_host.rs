@@ -48,20 +48,30 @@ fn legacy_handshake_negotiates_and_dispatches() {
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
     ]);
-    assert!(stdout.contains("\"protocolVersion\":\"2025-11-25\""), "version negotiated");
+    assert!(
+        stdout.contains("\"protocolVersion\":\"2025-11-25\""),
+        "version negotiated"
+    );
     assert!(stdout.contains("\"serverInfo\""), "real server info");
-    assert!(stdout.contains("pdf_verify_inspect"), "tools dispatch post-negotiation");
-    assert!(!stdout.contains("legacy-initialize-unsupported"), "no rejection");
+    assert!(
+        stdout.contains("pdf_verify_inspect"),
+        "tools dispatch post-negotiation"
+    );
+    assert!(
+        !stdout.contains("legacy-initialize-unsupported"),
+        "no rejection"
+    );
 }
 
 /// The strict 2026-native contract is unchanged: meta-free requests
 /// WITHOUT legacy negotiation still reject exactly.
 #[test]
 fn strict_native_contract_preserved() {
-    let stdout = exchange(&[
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
-    ]);
-    assert!(stdout.contains("missing-or-invalid"), "strict meta still enforced for native mode");
+    let stdout = exchange(&[r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#]);
+    assert!(
+        stdout.contains("missing-or-invalid"),
+        "strict meta still enforced for native mode"
+    );
 }
 
 /// Legacy validation does not relax the call layer: out-of-scope or
@@ -72,5 +82,8 @@ fn legacy_mode_never_relaxes_call_layer() {
         LEGACY_INIT,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pdf_verify_inspect","arguments":{"path":"x","unexpected":"y"}}}"#,
     ]);
-    assert!(stdout.contains("unexpected-argument"), "argument strictness identical in legacy mode");
+    assert!(
+        stdout.contains("unexpected-argument"),
+        "argument strictness identical in legacy mode"
+    );
 }
