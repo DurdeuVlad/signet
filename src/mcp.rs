@@ -677,6 +677,33 @@ fn tool_definitions() -> Value {
                 }
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "renewal_preview",
+            "title": "Preview certificate expiry facts offline",
+            "description": "Report certificate expiry facts exactly as the CLI renewal preview verb: UTC capture time, expiry epoch, seconds remaining, expired flag — eligibility honestly unknown offline since no verified current provider rules exist. Zero network, token or browser activity; preview is not a renewal request. Arguments: path (certificate DER file). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "renewal_handoff",
+            "title": "Hand off to the official renewal provider",
+            "description": "Provider handoff opens the official renewal origin in the user browser — a consequential action requiring interactively-originated approval. MCP cannot verify approval origin, so this tool is structurally unavailable through this channel: it always reports authorization-unavailable honestly and never opens anything. The interactive CLI remains the supported path.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
         }
     ])
 }
@@ -771,6 +798,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "form_inspect" | "form_preview") {
         return call_form_tool(name, params, id);
+    }
+    if matches!(name, "renewal_preview" | "renewal_handoff") {
+        return call_renewal_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -1958,6 +1988,73 @@ fn batch_error_reason(error: &crate::batch_preview::BatchPreviewError) -> &'stat
         Blocked(reason) => reason,
         Hash(_) => "input-hash-failed",
         Path(_) => "path-boundary-violation",
+    }
+}
+
+/// Renewal preview through MCP: exact CLI semantics — offline expiry facts,
+/// eligibility honestly unknown, zero network/token/browser activity.
+/// Handoff is structurally authorization-unavailable: opening the provider
+/// origin is consequential and no interactive approval chain can be
+/// verified through this channel — nothing is ever opened here.
+fn call_renewal_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    if name == "renewal_handoff" {
+        let payload = json!({
+            "error": "authorization-unavailable",
+            "detail": "Provider handoff opens an external browser flow and requires interactively-originated approval; an MCP host cannot mint it. Nothing was opened or contacted.",
+            "executed": false,
+            "browser_opened": false,
+            "network_access": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        );
+    }
+    let Some(arguments) = params.get("arguments").and_then(Value::as_object) else {
+        return invalid_params(id, "missing-arguments");
+    };
+    if arguments.keys().any(|k| k.as_str() != "path") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let der = match std::fs::read(std::path::Path::new(&path)) {
+        Ok(bytes) if bytes.len() <= 64 * 1024 => bytes,
+        Ok(_) => return fail("input-too-large"),
+        Err(_) => return fail("input-unreadable"),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match crate::renewal_preview::preview_renewal(
+        &der,
+        now,
+        &crate::renewal_preview::ProviderRules::Unavailable,
+    ) {
+        Ok(preview) => {
+            let payload = serde_json::to_value(&preview).expect("renewal preview serialization");
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
     }
 }
 
