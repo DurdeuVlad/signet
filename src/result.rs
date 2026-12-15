@@ -459,10 +459,13 @@ integrity={}",
             ResultData::CryptoEncryptExecute {
                 recipient_count,
                 byte_length,
-            } => write!(output, "
+            } => write!(
+                output,
+                "
 recipients={recipient_count}
-byte_length={byte_length}")
-                .expect("writing to a string"),
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
             ResultData::CryptoDecryptPreview(preview) => write!(
                 output,
                 "
@@ -472,15 +475,22 @@ plaintext_obtained={}",
                 preview.recipient_count, preview.key_availability, preview.plaintext_obtained
             )
             .expect("writing to a string"),
-            ResultData::CryptoDecryptExecute { byte_length } => {
-                write!(output, "
-byte_length={byte_length}").expect("writing to a string")
-            }
-            ResultData::CryptoApprove { token, expires_epoch } => {
-                write!(output, "
+            ResultData::CryptoDecryptExecute { byte_length } => write!(
+                output,
+                "
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
+            ResultData::CryptoApprove {
+                token,
+                expires_epoch,
+            } => write!(
+                output,
+                "
 token={token}
-expires_epoch={expires_epoch}").expect("writing to a string")
-            }
+expires_epoch={expires_epoch}"
+            )
+            .expect("writing to a string"),
             ResultData::TokenSelect(report) => write!(
                 output,
                 "\nselection={}",
@@ -705,14 +715,14 @@ mapping.{number}.eligibility={}",
             ),
             ResultData::PdfInspect(inspect) => sanitized_inspect(inspect).to_string(),
             ResultData::PdfVerify(verify) => sanitized_verify(verify).to_string(),
-            ResultData::CertExportPreview(preview, plan_written) => serde_json::to_string(&
-                serde_json::json!({
+            ResultData::CertExportPreview(preview, plan_written) => {
+                serde_json::to_string(&serde_json::json!({
                     "preview": preview,
                     "plan_written": plan_written,
                     "certificate_written": false,
-                })
-            )
-            .expect("preview serialization"),
+                }))
+                .expect("preview serialization")
+            }
             ResultData::CertExport {
                 fingerprint,
                 output,
@@ -740,8 +750,14 @@ mapping.{number}.eligibility={}",
             ResultData::CryptoDecryptExecute { byte_length } => {
                 format!("{{\"byte_length\":{byte_length}}}")
             }
-            ResultData::CryptoApprove { token, expires_epoch } => {
-                format!("{{\"token\":{},\"expires_epoch\":{expires_epoch}}}", json_string(token))
+            ResultData::CryptoApprove {
+                token,
+                expires_epoch,
+            } => {
+                format!(
+                    "{{\"token\":{},\"expires_epoch\":{expires_epoch}}}",
+                    json_string(token)
+                )
             }
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
