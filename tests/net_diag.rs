@@ -38,7 +38,7 @@ fn start_server(body: &'static [u8]) -> HarnessServer {
                 Ok((mut stream, _)) => {
                     let mut buffer = [0u8; 4096];
                     let _ = stream.read(&mut buffer);
-                    let mut response = format!(
+                    let response = format!(
                         "HTTP/1.1 200 OK{0}{1}Content-Length: {2}{0}{1}Connection: close{0}{1}{0}{1}",
                         char::from(13u8),
                         char::from(10u8),
