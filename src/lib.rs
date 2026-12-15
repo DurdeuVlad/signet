@@ -47,4 +47,5 @@ pub mod timestamp_request;
 pub mod timestamp_validate;
 pub mod token;
 pub mod token_auth;
+pub mod tsa_transport;
 pub mod vault;
