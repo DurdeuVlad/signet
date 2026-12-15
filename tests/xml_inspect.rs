@@ -5,7 +5,7 @@
 
 #![cfg(windows)]
 
-use signet::xml_inspect::{inspect_target, MAX_XML_DEPTH};
+use signet::xml_inspect::{MAX_XML_DEPTH, inspect_target};
 
 const DOC: &str = r##"<?xml version="1.0"?>
 <Invoice xmlns="urn:example">
@@ -52,7 +52,9 @@ fn duplicate_ids_fail_closed() {
     // A document with unique ids but a missing target reports absence.
     let unique = r#"<R><A id="present"/></R>"#;
     assert_eq!(
-        inspect_target(unique.as_bytes(), "missing").err().map(|e| e.reason()),
+        inspect_target(unique.as_bytes(), "missing")
+            .err()
+            .map(|e| e.reason()),
         Some("xml-target-not-found")
     );
 }
@@ -65,13 +67,17 @@ fn unsafe_directives_rejected() {
 <!DOCTYPE lolz [<!ENTITY lol "laugh"><!ENTITY lol2 "&lol;&lol;&lol;">]>
 <Root Id="t">&lol2;</Root>"#;
     assert_eq!(
-        inspect_target(laughs.as_bytes(), "t").err().map(|e| e.reason()),
+        inspect_target(laughs.as_bytes(), "t")
+            .err()
+            .map(|e| e.reason()),
         Some("xml-unsafe-directives"),
         "entity-expansion surface eliminated before parsing"
     );
     let external_entity = r#"<!DOCTYPE r [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><r Id="t"/>"#;
     assert_eq!(
-        inspect_target(external_entity.as_bytes(), "t").err().map(|e| e.reason()),
+        inspect_target(external_entity.as_bytes(), "t")
+            .err()
+            .map(|e| e.reason()),
         Some("xml-unsafe-directives")
     );
 }
@@ -82,13 +88,17 @@ fn external_references_rejected() {
     let doc = r#"<R><S xmlns="http://www.w3.org/2000/09/xmldsig#">
       <Reference URI="https://attacker.example/evil.xml"/></S><T Id="t"/></R>"#;
     assert_eq!(
-        inspect_target(doc.as_bytes(), "t").err().map(|e| e.reason()),
+        inspect_target(doc.as_bytes(), "t")
+            .err()
+            .map(|e| e.reason()),
         Some("xml-external-reference")
     );
     // Even a protocol-relative or bare-path reference is external.
     let path_ref = r#"<R><S><Reference URI="/local/other.xml"/></S><T Id="t"/></R>"#;
     assert_eq!(
-        inspect_target(path_ref.as_bytes(), "t").err().map(|e| e.reason()),
+        inspect_target(path_ref.as_bytes(), "t")
+            .err()
+            .map(|e| e.reason()),
         Some("xml-external-reference")
     );
 }
@@ -107,7 +117,9 @@ fn bounds_enforced() {
         deep.push_str(&format!("</N{level}>"));
     }
     assert_eq!(
-        inspect_target(deep.as_bytes(), "t").err().map(|e| e.reason()),
+        inspect_target(deep.as_bytes(), "t")
+            .err()
+            .map(|e| e.reason()),
         Some("xml-bounds-exceeded")
     );
     assert_eq!(
@@ -115,14 +127,20 @@ fn bounds_enforced() {
         Some("xml-empty-or-oversized")
     );
     assert_eq!(
-        inspect_target(b"not xml at all", "t").err().map(|e| e.reason()),
+        inspect_target(b"not xml at all", "t")
+            .err()
+            .map(|e| e.reason()),
         Some("xml-malformed")
     );
     // Structural side-effect proof: the module cannot reach network or
     // token — no such constructs exist in its source.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/xml_inspect.rs"))
-        .unwrap();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/xml_inspect.rs"))
+            .unwrap();
     for banned in ["TcpStream", "reqwest", "WinHttp", "ncrypt", "http::"] {
-        assert!(!source.contains(banned), "module must not reference {banned}");
+        assert!(
+            !source.contains(banned),
+            "module must not reference {banned}"
+        );
     }
 }

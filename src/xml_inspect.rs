@@ -98,7 +98,10 @@ pub fn inspect_target(xml: &[u8], target_id: &str) -> Result<XmlTargetInspection
         let depth = node.ancestors().count() as u32;
         max_depth = max_depth.max(depth);
         attribute_total += node.attributes().count();
-        if element_count > 100_000 || max_depth as usize > MAX_XML_DEPTH || attribute_total > MAX_XML_ATTRIBUTES {
+        if element_count > 100_000
+            || max_depth as usize > MAX_XML_DEPTH
+            || attribute_total > MAX_XML_ATTRIBUTES
+        {
             return Err(XmlInspectError::BoundsExceeded);
         }
         for attribute in node.attributes() {
