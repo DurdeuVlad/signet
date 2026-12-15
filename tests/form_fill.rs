@@ -9,7 +9,10 @@ fn workspace(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "signet-fill-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -55,7 +58,11 @@ fn approved_fill_round_trips() {
     let input = valid_form_pdf();
     let mappings = [("full_name", "synthetic private person")];
     let output = dir.join("filled.pdf");
-    let review = FillReview { document_sha256: HEX64, mappings: &mappings, output_path: &output.display().to_string().leak() };
+    let review = FillReview {
+        document_sha256: HEX64,
+        mappings: &mappings,
+        output_path: &output.display().to_string().leak(),
+    };
     // leak() is test-only convenience for static lifetime; production
     // uses owned paths.
     let approval = approve_fill(&review, true, 1000).expect("approves");
@@ -63,7 +70,11 @@ fn approved_fill_round_trips() {
     // Reload and verify the field carries the exact value.
     let reloaded = lopdf::Document::load(&output).expect("reloadable");
     let inspection = signet::form_inspect::inspect_forms(&reloaded).expect("inspects");
-    let field = inspection.fields.iter().find(|f| f.name == "full_name").expect("field present");
+    let field = inspection
+        .fields
+        .iter()
+        .find(|f| f.name == "full_name")
+        .expect("field present");
     assert!(field.has_value, "filled field reports value presence");
     // The output bytes legitimately contain the value — the privacy
     // boundary protects against AGENT visibility, not the user's own
@@ -78,7 +89,11 @@ fn drifted_execution_refuses() {
     let approved = [("full_name", "approved value")];
     let output = dir.join("out.pdf");
     let path_static: &'static str = output.display().to_string().leak();
-    let review = FillReview { document_sha256: HEX64, mappings: &approved, output_path: path_static };
+    let review = FillReview {
+        document_sha256: HEX64,
+        mappings: &approved,
+        output_path: path_static,
+    };
     let approval = approve_fill(&review, true, 1000).expect("approves");
     // Substituted values at execution time.
     let evil = [("full_name", "EVIL substitution")];
@@ -98,11 +113,18 @@ fn output_never_overwritten() {
     let output = dir.join("exists.pdf");
     std::fs::write(&output, b"precious existing document").unwrap();
     let path_static: &'static str = output.display().to_string().leak();
-    let review = FillReview { document_sha256: HEX64, mappings: &mappings, output_path: path_static };
+    let review = FillReview {
+        document_sha256: HEX64,
+        mappings: &mappings,
+        output_path: path_static,
+    };
     let approval = approve_fill(&review, true, 1000).expect("approves");
     assert_eq!(
         execute_fill(&input, &approval, &mappings, HEX64, &output).unwrap_err(),
         FillError::OutputExists
     );
-    assert_eq!(std::fs::read(&output).unwrap(), b"precious existing document");
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        b"precious existing document"
+    );
 }
