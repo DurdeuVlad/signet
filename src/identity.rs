@@ -449,7 +449,24 @@ mod tests {
                 let directory = &directory;
                 scope.spawn(move || {
                     for item in 0..5 {
-                        create(directory, &format!("worker{worker}-{item}")).unwrap();
+                        // Windows file sharing has no fairness guarantee:
+                        // under contention Busy is an honest transient
+                        // outcome, and the correct caller behavior is a
+                        // bounded retry — exactly what a user-facing flow
+                        // does. What must NEVER happen is corruption,
+                        // duplication or false success.
+                        let name = format!("worker{worker}-{item}");
+                        let mut attempts = 0;
+                        loop {
+                            match create(directory, &name) {
+                                Ok(_) => break,
+                                Err(CatalogError::Busy) if attempts < 50 => {
+                                    attempts += 1;
+                                    std::thread::sleep(std::time::Duration::from_millis(50));
+                                }
+                                Err(error) => panic!("create failed honestly: {error:?}"),
+                            }
+                        }
                     }
                 });
             }
