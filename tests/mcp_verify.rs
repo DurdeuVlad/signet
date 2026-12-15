@@ -134,7 +134,10 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "install_preview",
             "timestamp_preview",
             "timestamp_execute",
-            "identity_token_preview"
+            "identity_token_preview",
+            "cms_preview",
+            "cms_inspect",
+            "cms_execute"
         ]
     );
     assert_eq!(tools[1]["inputSchema"]["additionalProperties"], false);
