@@ -54,16 +54,15 @@ fn type_comes_from_structure_never_extension() {
 /// all reject without panic.
 #[test]
 fn malformed_inputs_reject_closed() {
-    assert_eq!(
-        inspect(&[]).map_err(|e| e.reason()),
-        Err("cms-malformed")
-    );
+    assert_eq!(inspect(&[]).map_err(|e| e.reason()), Err("cms-malformed"));
     assert_eq!(
         inspect(b"definitely not cms").map_err(|e| e.reason()),
         Err("cms-malformed")
     );
     let signer = SyntheticSigner::generate().expect("signer");
-    let cms = signer.sign_detached(&[b"truncation target"]).expect("signs");
+    let cms = signer
+        .sign_detached(&[b"truncation target"])
+        .expect("signs");
     let truncated = &cms[..cms.len() / 2];
     assert!(
         inspect(truncated).is_err(),
