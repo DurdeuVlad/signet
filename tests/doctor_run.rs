@@ -28,11 +28,20 @@ fn offline_run_executes_selected_checks_with_distinct_statuses() {
     assert_eq!(envelope["operation"], "doctor-run");
     assert_eq!(envelope["status"], "success");
     let data = &envelope["data"];
-    assert_eq!(data["checks_run"], true, "run actually executes, unlike preview");
+    assert_eq!(
+        data["checks_run"], true,
+        "run actually executes, unlike preview"
+    );
     assert_eq!(data["network_mode"], "offline");
-    assert_eq!(data["network_contact"], false, "offline run makes zero network contact");
+    assert_eq!(
+        data["network_contact"], false,
+        "offline run makes zero network contact"
+    );
     assert_eq!(data["token_access"], false);
-    assert_eq!(data["token_login"], false, "diagnostics never log in to a token");
+    assert_eq!(
+        data["token_login"], false,
+        "diagnostics never log in to a token"
+    );
     assert_eq!(data["persistent_write"], false);
     assert!(
         data["evaluation_time_utc"].as_str().unwrap().ends_with('Z'),
@@ -52,15 +61,25 @@ fn offline_run_executes_selected_checks_with_distinct_statuses() {
         assert!(result["elapsed_millis"].is_number());
         assert!(!result["next_step"].as_str().unwrap().is_empty());
     }
-    let reasons: Vec<&str> = results.iter().map(|r| r["reason"].as_str().unwrap()).collect();
+    let reasons: Vec<&str> = results
+        .iter()
+        .map(|r| r["reason"].as_str().unwrap())
+        .collect();
     let unique: std::collections::HashSet<_> = reasons.iter().collect();
-    assert_eq!(unique.len(), reasons.len(), "per-check reasons are distinct, never shared boilerplate");
+    assert_eq!(
+        unique.len(),
+        reasons.len(),
+        "per-check reasons are distinct, never shared boilerplate"
+    );
     // Clock must pass on any working host.
     let clock = results.iter().find(|r| r["id"] == "clock").unwrap();
     assert_eq!(clock["status"], "pass");
     // Honest unknowns: unimplemented observation machinery reports
     // unknown, never a fabricated pass.
-    let token = results.iter().find(|r| r["id"] == "token-visibility").unwrap();
+    let token = results
+        .iter()
+        .find(|r| r["id"] == "token-visibility")
+        .unwrap();
     assert_eq!(token["status"], "unknown");
     assert_eq!(token["reason"], "token-observation-unavailable");
 }
@@ -93,7 +112,13 @@ fn check_selection_is_exact_and_offline_network_opt_in_is_refused() {
 
 #[test]
 fn certificate_observation_is_real_and_coherent() {
-    let output = run(&["doctor", "run", "--checks", "certificate-selection", "--json"]);
+    let output = run(&[
+        "doctor",
+        "run",
+        "--checks",
+        "certificate-selection",
+        "--json",
+    ]);
     let envelope: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
     let result = &envelope["data"]["results"][0];
     let status = result["status"].as_str().unwrap();
@@ -104,16 +129,23 @@ fn certificate_observation_is_real_and_coherent() {
             assert_eq!(reason, "public-certificates-visible");
             let observations = result["observations"].as_array().unwrap();
             assert!(
-                observations.iter().any(|o| o.as_str().unwrap().starts_with("certificates=")),
+                observations
+                    .iter()
+                    .any(|o| o.as_str().unwrap().starts_with("certificates=")),
                 "pass cites the real enumeration count"
             );
             assert!(
-                observations.iter().any(|o| o.as_str().unwrap() == "private-key-use=never-attempted"),
+                observations
+                    .iter()
+                    .any(|o| o.as_str().unwrap() == "private-key-use=never-attempted"),
                 "public visibility never implies private-key use"
             );
         }
         "fail" => assert!(
-            matches!(reason, "no-public-certificates" | "certificates-expired-or-not-yet-valid"),
+            matches!(
+                reason,
+                "no-public-certificates" | "certificates-expired-or-not-yet-valid"
+            ),
             "failure reason exact: {reason}"
         ),
         "unknown" => assert_eq!(reason, "certificate-observation-unavailable"),
@@ -127,7 +159,9 @@ fn output_contains_no_secret_markers_and_text_matches_json_semantics() {
     let text_out = stdout(&run(&["doctor", "run"]));
     for marker in ["pin", "PIN", "private-key-value", "password", "secret"] {
         assert!(
-            !json_out.to_lowercase().contains(&marker.to_lowercase().replace("private-key-value", "xyzzy")),
+            !json_out
+                .to_lowercase()
+                .contains(&marker.to_lowercase().replace("private-key-value", "xyzzy")),
             "json output carries no secret marker {marker}"
         );
     }
@@ -135,7 +169,13 @@ fn output_contains_no_secret_markers_and_text_matches_json_semantics() {
     assert!(text_out.contains("operation=doctor-run"));
     assert!(text_out.contains("checks_run=true"));
     assert!(text_out.contains("network_contact=false"));
-    for id in ["pkcs11-module", "token-visibility", "certificate-selection", "clock", "trust-source"] {
+    for id in [
+        "pkcs11-module",
+        "token-visibility",
+        "certificate-selection",
+        "clock",
+        "trust-source",
+    ] {
         assert!(text_out.contains(id), "text output names check {id}");
         assert!(json_out.contains(id), "json output names check {id}");
     }

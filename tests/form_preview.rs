@@ -100,10 +100,7 @@ fn every_smuggling_shape_rejects_distinctly() {
             r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:a","fields":[{"target":"acroform:name","value_ref":"person.x"}],"extra":1}"#,
             MappingError::Malformed,
         ),
-        (
-            "not json",
-            MappingError::Malformed,
-        ),
+        ("not json", MappingError::Malformed),
     ];
     for (json, expected) in cases {
         assert_eq!(
@@ -132,7 +129,15 @@ fn eligibility_evaluation_is_exact_per_shape() {
     .unwrap();
     let preview = preview_fill("f".repeat(64), &form, &mapping);
     let eligibility: Vec<&str> = preview.mappings.iter().map(|m| m.eligibility).collect();
-    assert_eq!(eligibility, vec!["eligible", "target-missing", "target-unsupported-type", "target-read-only"]);
+    assert_eq!(
+        eligibility,
+        vec![
+            "eligible",
+            "target-missing",
+            "target-unsupported-type",
+            "target-read-only"
+        ]
+    );
     assert!(!preview.all_eligible);
     assert_eq!(preview.fit, "unknown");
     assert_eq!(preview.identity_existence, "unknown-until-private-execute");
