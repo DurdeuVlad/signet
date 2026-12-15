@@ -236,7 +236,36 @@ impl SyntheticSigner {
     /// buffers with SHA-256. The content is never embedded — exactly the
     /// adbe.pkcs7.detached form PDF signing requires and the verifier's
     /// two-buffer verification consumes.
+    /// Produce an encapsulated PKCS#7/CMS SignedData over the given
+    /// content — the content rides inside the message (the P7M shape).
+    /// Exists for fixture generation; the round-trip extraction tests
+    /// depend on byte-exact recovery of whatever is embedded here.
+    pub fn sign_encapsulated(&self, content: &[u8]) -> Result<Vec<u8>, CmsError> {
+        self.sign_with_detached_flag(&[content], 0)
+    }
+
+    /// The certificate's DER bytes — public material only, for
+    /// inspection, comparison and fixture composition.
+    pub fn certificate_der(&self) -> Result<Vec<u8>, CmsError> {
+        let context = unsafe { &*self.certificate.0 };
+        if context.cbCertEncoded == 0 || context.pbCertEncoded.is_null() {
+            return Err(CmsError::PlatformFailed("certificate-encoded-absent", 0));
+        }
+        Ok(unsafe {
+            std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize)
+        }
+        .to_vec())
+    }
+
     pub fn sign_detached(&self, contents: &[&[u8]]) -> Result<Vec<u8>, CmsError> {
+        self.sign_with_detached_flag(contents, 1)
+    }
+
+    fn sign_with_detached_flag(
+        &self,
+        contents: &[&[u8]],
+        detached: i32,
+    ) -> Result<Vec<u8>, CmsError> {
         let hash_algorithm =
             windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
                 pszObjId: szOID_RSA_SHA256RSA as *mut u8,
@@ -269,7 +298,7 @@ impl SyntheticSigner {
         let sized = unsafe {
             CryptSignMessage(
                 &raw const parameters,
-                1,
+                detached,
                 count,
                 buffer_ptrs.as_ptr(),
                 buffer_lens.as_ptr(),
@@ -286,7 +315,7 @@ impl SyntheticSigner {
         let signed = unsafe {
             CryptSignMessage(
                 &raw const parameters,
-                1,
+                detached,
                 count,
                 buffer_ptrs.as_ptr(),
                 buffer_lens.as_ptr(),

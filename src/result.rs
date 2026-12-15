@@ -138,6 +138,7 @@ pub enum ResultData {
     IdentityList(Vec<IdentityEntry>),
     TokenList(Box<DiscoveryReport>),
     TokenSelect(Box<SelectionReport>),
+    TokenExport(Box<crate::token::ExportReport>),
     Plan {
         digest: Box<str>,
     },
@@ -379,6 +380,13 @@ limit_bytes={limit_bytes}"
                 serde_json::to_string(report).expect("selection serialization")
             )
             .expect("writing to a string"),
+            ResultData::TokenExport(report) => write!(
+                output,
+                "
+export={}",
+                serde_json::to_string(report).expect("export serialization")
+            )
+            .expect("writing to a string"),
             ResultData::DoctorPreview(preview) => {
                 write!(
                     output,
@@ -502,6 +510,9 @@ limit_bytes={limit_bytes}"
             }
             ResultData::TokenSelect(report) => {
                 serde_json::to_string(report).expect("selection serialization")
+            }
+            ResultData::TokenExport(report) => {
+                serde_json::to_string(report).expect("export serialization")
             }
             ResultData::DoctorPreview(preview) => {
                 serde_json::to_string(&sanitized_preview(preview)).expect("preview serialization")
