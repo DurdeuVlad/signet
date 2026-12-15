@@ -167,7 +167,7 @@ fn intent_without_outcome_is_the_honest_crash_shape() {
 fn records_carry_no_secret_material() {
     let serialized = signet::audit_log::serialize_record(&record(RecordKind::Outcome, "c"));
     assert!(!serialized.contains("pin") && !serialized.contains("PIN"));
-    assert!(!serialized.contains("key") || serialized.contains("monkey") == false);
+    assert!(!serialized.contains("key") || !serialized.contains("monkey"));
     let source =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/audit_log.rs")).unwrap();
     let struct_body = source.split("pub struct AuditRecord").nth(1).unwrap();
