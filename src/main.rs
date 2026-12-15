@@ -939,8 +939,12 @@ fn timestamp_preview(
         ),
         Err(error) => ResultEnvelope::failure(
             "timestamp-preview",
-            SemanticError::new(ErrorKind::InvalidInput, error.reason(), "Timestamp preview input is invalid."),
-        )
+            SemanticError::new(
+                ErrorKind::InvalidInput,
+                error.reason(),
+                "Timestamp preview input is invalid.",
+            ),
+        ),
     };
     emit(result, json)
 }
