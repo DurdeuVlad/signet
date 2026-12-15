@@ -51,3 +51,4 @@ pub mod token;
 pub mod token_auth;
 pub mod tsa_transport;
 pub mod vault;
+pub mod xml_inspect;
