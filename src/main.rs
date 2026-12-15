@@ -103,6 +103,7 @@ enum Invocation {
         checks: Vec<LocalCheck>,
         targets: Vec<NetworkTarget>,
     },
+    FormInspect(PathBuf),
 }
 
 fn main() -> ExitCode {
@@ -151,6 +152,7 @@ fn main() -> ExitCode {
             Invocation::PdfVerifyIntegrity(path, anchors, crls, ocsps, online) => {
                 verify_pdf_path(path, anchors, crls, ocsps, online, json)
             }
+            Invocation::FormInspect(path) => form_inspect(path, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
                 ResultEnvelope::success(
@@ -367,6 +369,16 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             _ => Err(invalid(operation)),
         };
     }
+    if positional.len() == 3
+        && first == Some(OsStr::new("form"))
+        && positional[1].as_os_str() == OsStr::new("inspect")
+        && !positional[2].to_string_lossy().starts_with('-')
+    {
+        return Ok((
+            Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())),
+            json,
+        ));
+    }
     if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("preview") {
         return parse_doctor_preview(&positional[2..])
             .map(|invocation| (invocation, json))
@@ -574,6 +586,32 @@ fn parse_doctor_preview(args: &[OsString]) -> Option<Invocation> {
         checks: checks.unwrap_or_else(|| DEFAULT_CHECKS.to_vec()),
         targets,
     })
+}
+
+/// Offline read-only AcroForm structural inspection: field selectors,
+/// types, flags and input digest — never values, never vault access,
+/// never writes. Active content is structural data only.
+fn form_inspect(path: PathBuf, json: bool) -> ExitCode {
+    use signet::form_inspect::inspect_forms;
+    let result = match signet::pdf_parse::read_path(&path).and_then(|bytes| {
+        use sha2::Digest as _;
+        let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+        signet::pdf_parse::parse_bytes(&bytes).map(|(_, document)| (sha256, document))
+    }) {
+        Err(error) => ResultEnvelope::failure("form-inspect", pdf_error(error)),
+        Ok((sha256, document)) => match inspect_forms(&document) {
+            Ok(inspection) => ResultEnvelope::success(
+                "form-inspect",
+                ResultData::FormInspection(Box::new(inspection), sha256),
+                &[],
+            ),
+            Err(error) => ResultEnvelope::failure(
+                "form-inspect",
+                SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
+            ),
+        },
+    };
+    emit(result, json)
 }
 
 fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
