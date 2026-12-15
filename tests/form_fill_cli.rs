@@ -11,7 +11,10 @@ fn workspace(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "signet-fillcli-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -22,7 +25,10 @@ fn cli(args: &[&str]) -> (serde_json::Value, Vec<u8>) {
         .args(args)
         .output()
         .unwrap();
-    (serde_json::from_slice(&output.stdout).unwrap_or(serde_json::json!({"unparsed": true})), output.stderr)
+    (
+        serde_json::from_slice(&output.stdout).unwrap_or(serde_json::json!({"unparsed": true})),
+        output.stderr,
+    )
 }
 
 #[test]
@@ -37,17 +43,25 @@ fn non_terminal_invocation_refuses_as_authorization_unavailable() {
     std::fs::write(&input, b"%PDF-1.7").unwrap();
     let output_path = dir.join("out.pdf");
     let (envelope, _) = cli(&[
-        "form", "fill", "--json",
-        "--plan", plan.to_str().unwrap(),
-        "--input", input.to_str().unwrap(),
-        "--output", output_path.to_str().unwrap(),
+        "form",
+        "fill",
+        "--json",
+        "--plan",
+        plan.to_str().unwrap(),
+        "--input",
+        input.to_str().unwrap(),
+        "--output",
+        output_path.to_str().unwrap(),
     ]);
     assert_eq!(envelope["status"], "failed", "piped invocation refuses");
     assert_eq!(
         envelope["error"]["code"], "authorization-unavailable",
         "the exact honest reason — the trusted local path is absent"
     );
-    assert!(!output_path.exists(), "nothing ever writes without the ceremony");
+    assert!(
+        !output_path.exists(),
+        "nothing ever writes without the ceremony"
+    );
 }
 
 #[test]

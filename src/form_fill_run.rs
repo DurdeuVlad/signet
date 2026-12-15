@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::fill_approval::{FillReview, approve_fill, verify_against_approval};
 use crate::form_fill::{FillError, execute_fill};
-use crate::vault::{self, Vault};
+use crate::vault::{self};
 
 const MAX_PLAN_BYTES: usize = 64 * 1024;
 const PLAN_SCHEMA: &str = "signet.form.fill.plan.v1";
@@ -80,10 +80,9 @@ pub(crate) fn parse_plan(text: &str) -> Result<PlanShape, FillRunError> {
     let document: serde_json::Value =
         serde_json::from_str(text).map_err(|_| FillRunError::PlanMalformed)?;
     let object = document.as_object().ok_or(FillRunError::PlanMalformed)?;
-    if object
-        .keys()
-        .any(|key| key != "schema" && key != "input_sha256" && key != "identity_ref" && key != "mappings")
-    {
+    if object.keys().any(|key| {
+        key != "schema" && key != "input_sha256" && key != "identity_ref" && key != "mappings"
+    }) {
         return Err(FillRunError::PlanMalformed);
     }
     if object.get("schema").and_then(|v| v.as_str()) != Some(PLAN_SCHEMA) {
@@ -120,7 +119,11 @@ pub(crate) fn parse_plan(text: &str) -> Result<PlanShape, FillRunError> {
             .to_string();
         mappings.push((target, value_ref));
     }
-    Ok(PlanShape { input_sha256, identity_ref, mappings })
+    Ok(PlanShape {
+        input_sha256,
+        identity_ref,
+        mappings,
+    })
 }
 
 /// Execute the private fill. The prompt callback is the private local
@@ -199,21 +202,32 @@ where
     }
     // The approval binds the exact resolved values, document digest
     // and destination — then execution verifies before touching bytes.
-    let mapping_refs: Vec<(&str, &str)> =
-        resolved.iter().map(|(t, v)| (t.as_str(), v.as_str())).collect();
+    let mapping_refs: Vec<(&str, &str)> = resolved
+        .iter()
+        .map(|(t, v)| (t.as_str(), v.as_str()))
+        .collect();
     let output_string = output_path.display().to_string();
     let review = FillReview {
         document_sha256: &plan.input_sha256,
         mappings: &mapping_refs,
         output_path: &output_string,
     };
-    let approval =
-        approve_fill(&review, true, now_epoch).map_err(|_| FillRunError::AuthorizationUnavailable)?;
+    let approval = approve_fill(&review, true, now_epoch)
+        .map_err(|_| FillRunError::AuthorizationUnavailable)?;
     verify_against_approval(&approval, &plan.input_sha256, &mapping_refs, &output_string)
         .map_err(|_| FillRunError::AuthorizationUnavailable)?;
-    execute_fill(input_bytes, &approval, &mapping_refs, &plan.input_sha256, output_path)
-        .map_err(FillRunError::Fill)?;
-    Ok(FillReceipt { fields_filled: resolved.len(), persistent_write: true })
+    execute_fill(
+        input_bytes,
+        &approval,
+        &mapping_refs,
+        &plan.input_sha256,
+        output_path,
+    )
+    .map_err(FillRunError::Fill)?;
+    Ok(FillReceipt {
+        fields_filled: resolved.len(),
+        persistent_write: true,
+    })
 }
 
 /// The human side of delegated execution (issue #126): identical
@@ -350,8 +364,10 @@ pub fn execute_fill_delegated(
         };
         resolved.push((target.clone(), value));
     }
-    let mapping_refs: Vec<(&str, &str)> =
-        resolved.iter().map(|(t, v)| (t.as_str(), v.as_str())).collect();
+    let mapping_refs: Vec<(&str, &str)> = resolved
+        .iter()
+        .map(|(t, v)| (t.as_str(), v.as_str()))
+        .collect();
     // Representation discipline: the registry digest binds the
     // canonical destination, but the inner fill approval must match
     // what execute_fill itself verifies — the display string of the
@@ -364,7 +380,16 @@ pub fn execute_fill_delegated(
     };
     let approval = crate::fill_approval::approve_fill(&review, true, now_epoch)
         .map_err(|_| FillRunError::AuthorizationUnavailable)?;
-    execute_fill(input_bytes, &approval, &mapping_refs, &plan.input_sha256, output_path)
-        .map_err(FillRunError::Fill)?;
-    Ok(FillReceipt { fields_filled: resolved.len(), persistent_write: true })
+    execute_fill(
+        input_bytes,
+        &approval,
+        &mapping_refs,
+        &plan.input_sha256,
+        output_path,
+    )
+    .map_err(FillRunError::Fill)?;
+    Ok(FillReceipt {
+        fields_filled: resolved.len(),
+        persistent_write: true,
+    })
 }
