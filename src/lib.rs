@@ -1,4 +1,3 @@
-pub mod renewal_handoff;
 pub mod auth;
 pub mod batch_journal;
 pub mod batch_preview;
@@ -23,6 +22,7 @@ pub mod pdf_signwrite;
 pub mod pdf_verify;
 pub mod plan;
 pub mod publish;
+pub mod renewal_handoff;
 pub mod result;
 pub mod revision;
 pub mod revocation;

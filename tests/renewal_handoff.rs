@@ -3,9 +3,7 @@
 //! browser action; authorized handoff reports handoff_required, never
 //! completed_verified.
 
-use signet::renewal_handoff::{
-    HandoffError, HandoffPlan, execute_handoff, validate_handoff_plan,
-};
+use signet::renewal_handoff::{HandoffError, HandoffPlan, execute_handoff, validate_handoff_plan};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -33,13 +31,23 @@ fn authorized_handoff_reports_handoff_required_only() {
     })
     .expect("handoff succeeds");
     assert_eq!(outcome.status, "handoff_required");
-    assert!(!outcome.renewal_completed, "renewal is never completed by a handoff");
+    assert!(
+        !outcome.renewal_completed,
+        "renewal is never completed by a handoff"
+    );
     assert!(!outcome.certificate_replaced);
-    assert_eq!(launches, vec!["https://digisign.ro/"], "exactly one launch, exact URL");
+    assert_eq!(
+        launches,
+        vec!["https://digisign.ro/"],
+        "exactly one launch, exact URL"
+    );
     // The vocabulary proof: no serialized outcome can claim verification.
     let json = serde_json::to_string(&outcome).unwrap();
     assert!(!json.contains("completed_verified"));
-    assert!(json.contains("\"renewal_completed\":false"), "completion is asserted false, never true");
+    assert!(
+        json.contains("\"renewal_completed\":false"),
+        "completion is asserted false, never true"
+    );
 }
 
 /// R04 matrix: expired plans and non-provider URLs reject with ZERO
@@ -70,8 +78,7 @@ fn invalid_plans_never_launch() {
     );
     // Suffix lookalike.
     assert_eq!(
-        attempt(&plan("https://digisign.ro.evil.example/", NOW + 3600))
-            .expect_err("lookalike"),
+        attempt(&plan("https://digisign.ro.evil.example/", NOW + 3600)).expect_err("lookalike"),
         HandoffError::NonProviderUrl
     );
     // Userinfo trick.
@@ -102,7 +109,10 @@ fn malformed_and_altered_plans_reject() {
     );
     // Launch failure surfaces honestly — never hidden as success.
     let outcome = execute_handoff(&valid_plan(), NOW, |_| Err(()));
-    assert_eq!(outcome.expect_err("launch failure surfaces"), HandoffError::LaunchFailed);
+    assert_eq!(
+        outcome.expect_err("launch failure surfaces"),
+        HandoffError::LaunchFailed
+    );
 }
 
 /// Structural: the plan carries no PIN, identity scan or payment fields.
