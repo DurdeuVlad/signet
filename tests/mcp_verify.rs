@@ -121,6 +121,8 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "pdf_verify_run",
             "document_preview",
             "identity_list",
+            "xml_preview",
+            "xml_execute",
             "identity_token_preview"
         ]
     );

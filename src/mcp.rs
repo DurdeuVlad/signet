@@ -339,6 +339,37 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         },
         {
+            "name": "xml_preview",
+            "title": "Preview an XML sign or verify operation",
+            "description": "Preview one XMLDSig sign or verify operation against a unique target node — the exact CLI xml preview semantics: bounded input, target existence and uniqueness, algorithm bindings, certificate fingerprint, mechanism-proof-only scope. No writes, no network, no token access; the plan artifact returns inline as data. Arguments: path, operation (sign|verify), target_id; optional output. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "operation", "target_id"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "operation": {"type": "string", "enum": ["sign", "verify"]},
+                    "target_id": {"type": "string", "maxLength": 256},
+                    "output": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "xml_execute",
+            "title": "Execute an authorized XML plan",
+            "description": "Execute a review-approved XML plan. Authorization honesty: approval must originate from the human in the interactive CLI session — an MCP host cannot mint approval, and no interactive-origin binding exists yet, so every execute reports authorization-unavailable rather than degrading to unauthenticated signing. The CLI xml execute verb remains the supported path. Arguments: plan (string, absolute local plan path). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["plan"],
+                "properties": {"plan": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
             "name": "identity_token_preview",
             "title": "Preview identity token link",
             "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
@@ -402,6 +433,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
+    }
+    if matches!(name, "xml_preview" | "xml_execute") {
+        return call_xml_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -522,6 +556,116 @@ fn call_document_preview_tool(params: &Map<String, Value>, id: &Value) -> Value 
 }
 
 /// Crypto preview tools: same service machinery as the CLI verbs —
+/// XML tools: preview delegates to the exact plan-flow machinery as the
+/// CLI — bounded input, unique-target validation, algorithm and
+/// certificate binding. Execute is structurally authorization-unavailable:
+/// approval must originate interactively (contract item 3) and no
+/// interactive-origin binding exists for MCP-channeled plans.
+fn call_xml_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if name == "xml_execute" {
+        if arguments.keys().any(|k| k.as_str() != "plan") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        let payload = json!({
+            "error": "authorization-unavailable",
+            "detail": "XML signing execution requires interactively-originated approval; an MCP host cannot mint it. The CLI xml execute verb is the supported path.",
+            "executed": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        );
+    }
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let operation = match arguments.get("operation") {
+        Some(Value::String(value)) if value == "sign" || value == "verify" => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-operation"),
+    };
+    let target_id = match arguments.get("target_id") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 256 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-target-id"),
+    };
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "path" | "operation" | "target_id" | "output"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let bytes = match std::fs::read(std::path::Path::new(&path)) {
+        Ok(b) if b.len() <= crate::xml_plan::MAX_XML_INPUT_BYTES => b,
+        _ => return fail("input-unreadable-or-oversized"),
+    };
+    if operation == "verify" {
+        return match crate::xml_plan::preview_verify(&bytes, &target_id) {
+            Ok(preview) => {
+                let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
+            }
+            Err(error) => fail(error.reason()),
+        };
+    }
+    let signer = match crate::cms_sign::SyntheticSigner::generate_persistent() {
+        Ok(s) => s,
+        Err(_) => return fail("signer-unavailable"),
+    };
+    let cert = match signer.certificate_der() {
+        Ok(c) => c,
+        Err(_) => return fail("certificate-unavailable"),
+    };
+    let output_identity = arguments
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match crate::xml_plan::preview_sign(
+        &bytes,
+        &target_id,
+        &cert,
+        path.clone(),
+        output_identity,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    ) {
+        Ok((preview, plan)) => {
+            let payload = json!({
+                "preview": preview,
+                "plan": plan,
+                "plan_is_data_not_authorization": true,
+                "mechanism_proof_scope": true
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
+}
+
 /// Identity tools: same semantics as the CLI envelope — catalog entries
 /// are hints, never authorization. The token preview is structurally
 /// incapable of token access: it reports link-hint presence only.
