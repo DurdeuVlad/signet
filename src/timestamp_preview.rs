@@ -67,7 +67,7 @@ impl TimestampProfile {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
 pub struct TimestampPreview {
     pub input_sha256: String,
     pub profile_requested: String,
@@ -82,6 +82,15 @@ pub struct TimestampPreview {
     pub discloses_to_network: String,
     pub executable: bool,
     pub non_executable_reason: Option<String>,
+    /// Canonical unsigned plan embedded in the report when executable —
+    /// the exact bytes execute would revalidate.
+    pub plan_canonical_json: Option<String>,
+    pub plan_sha256: Option<String>,
+    /// Side-effect attestations — always false for a preview, asserted
+    /// in the report rather than implied.
+    pub preview_token_access: bool,
+    pub preview_network_access: bool,
+    pub preview_persistent_write: bool,
 }
 
 fn parse_endpoint(url: &str) -> Result<(String, bool), TimestampPreviewError> {
@@ -139,6 +148,11 @@ pub fn preview_timestamp(
         } else {
             Some("output-required".into())
         },
+        plan_canonical_json: None,
+        plan_sha256: None,
+        preview_token_access: false,
+        preview_network_access: false,
+        preview_persistent_write: false,
     };
     let plan = output.map(|destination| CanonicalPlan {
         // TSA certificate is unknowable offline — zeros mean unbound,
@@ -173,6 +187,17 @@ pub fn preview_timestamp(
         policy_trust: "required".into(),
         schema_version: PLAN_SCHEMA_VERSION.into(),
     });
+    // Canonicalize through validation so the report carries the exact
+    // byte form execute would revalidate, never a re-serialization drift.
+    let mut preview = preview;
+    if let Some(plan) = &plan {
+        let text =
+            serde_json::to_string(plan).map_err(|_| TimestampPreviewError::InvalidEndpoint)?;
+        if let Ok((canonical, digest)) = CanonicalPlan::validate_text(&text, None) {
+            preview.plan_canonical_json = Some(canonical);
+            preview.plan_sha256 = Some(digest);
+        }
+    }
     Ok((preview, plan))
 }
 
