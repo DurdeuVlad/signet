@@ -46,11 +46,11 @@ pub struct MigrationProbeReport {
 /// when they mutate, None on platform failure. The entry is always
 /// deleted — even on failure paths.
 fn roundtrip(blob: &[u8], tag: &str) -> Option<bool> {
+    use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Security::Credentials::{
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredReadW,
         CredWriteW,
     };
-    use windows_sys::Win32::Foundation::GetLastError;
     let target_name = format!(
         "signet-migration-probe-{}-{}-{tag}",
         std::process::id(),
@@ -59,7 +59,10 @@ fn roundtrip(blob: &[u8], tag: &str) -> Option<bool> {
             .ok()?
             .as_nanos()
     );
-    let mut wide: Vec<u16> = target_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut wide: Vec<u16> = target_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let credential = CREDENTIALW {
         Flags: 0,
         Type: CRED_TYPE_GENERIC,
@@ -87,7 +90,8 @@ fn roundtrip(blob: &[u8], tag: &str) -> Option<bool> {
     } else {
         let recovered = unsafe {
             let cred = &*read_ptr;
-            std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize).to_vec()
+            std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+                .to_vec()
         };
         unsafe {
             windows_sys::Win32::Security::Credentials::CredFree(read_ptr as *const _);

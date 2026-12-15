@@ -51,12 +51,28 @@ fn full_pipeline_preserves_credentials_and_audit() {
     let staged_path = std::path::PathBuf::from(&receipt.staged_path);
     switch_launcher(&launcher, &staged_path, &backup).expect("switches");
     // Mid-pipeline verification: audit/credentials intact after switch.
-    assert_eq!(std::fs::read(&audit_record).unwrap(), audit_content, "audit intact after switch");
-    assert_eq!(std::fs::read(&cred_file).unwrap(), cred_content, "credentials intact after switch");
+    assert_eq!(
+        std::fs::read(&audit_record).unwrap(),
+        audit_content,
+        "audit intact after switch"
+    );
+    assert_eq!(
+        std::fs::read(&cred_file).unwrap(),
+        cred_content,
+        "credentials intact after switch"
+    );
     rollback_launcher(&launcher, &backup).expect("rolls back");
     // Post-rollback: still byte-exact.
-    assert_eq!(std::fs::read(&audit_record).unwrap(), audit_content, "audit intact after rollback");
-    assert_eq!(std::fs::read(&cred_file).unwrap(), cred_content, "credentials intact after rollback");
+    assert_eq!(
+        std::fs::read(&audit_record).unwrap(),
+        audit_content,
+        "audit intact after rollback"
+    );
+    assert_eq!(
+        std::fs::read(&cred_file).unwrap(),
+        cred_content,
+        "credentials intact after rollback"
+    );
 }
 
 /// Structural disjointness: neither staging nor launcher modules
@@ -64,14 +80,22 @@ fn full_pipeline_preserves_credentials_and_audit() {
 #[test]
 fn structural_disjointness() {
     for module in ["staging.rs", "launcher.rs"] {
-        let source = std::fs::read_to_string(format!("{}/src/{}", env!("CARGO_MANIFEST_DIR"), module)).unwrap();
+        let source =
+            std::fs::read_to_string(format!("{}/src/{}", env!("CARGO_MANIFEST_DIR"), module))
+                .unwrap();
         let code: String = source
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
             .collect();
         assert!(!code.contains("audit"), "{module} never references audit");
-        assert!(!code.contains("credential"), "{module} never references credentials");
-        assert!(!code.contains("CredRead") && !code.contains("CredWrite"), "{module} never touches credential APIs");
+        assert!(
+            !code.contains("credential"),
+            "{module} never references credentials"
+        );
+        assert!(
+            !code.contains("CredRead") && !code.contains("CredWrite"),
+            "{module} never touches credential APIs"
+        );
     }
 }
 
@@ -90,5 +114,8 @@ fn probe_and_pipeline_are_independent() {
     std::fs::write(&candidate2, b"different binary").unwrap();
     stage_binary(&candidate2, &staging).expect("stage two coexists");
     let count = std::fs::read_dir(&staging).unwrap().count();
-    assert_eq!(count, 2, "content-named staging is non-destructive across artifacts");
+    assert_eq!(
+        count, 2,
+        "content-named staging is non-destructive across artifacts"
+    );
 }
