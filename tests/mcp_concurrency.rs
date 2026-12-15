@@ -63,7 +63,11 @@ fn pipelined_requests_answer_in_strict_order() {
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let responses: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
     // 2 list responses, each complete JSON.
-    assert_eq!(responses.len(), 2, "exact response count — no loss, no duplication");
+    assert_eq!(
+        responses.len(),
+        2,
+        "exact response count — no loss, no duplication"
+    );
     for line in &responses {
         serde_json::from_str::<serde_json::Value>(line).expect("each line complete JSON");
     }
@@ -72,8 +76,14 @@ fn pipelined_requests_answer_in_strict_order() {
     let pos2 = stdout.find("\"id\":2").expect("second response");
     let pos3 = stdout.find("\"id\":3").expect("third response");
     assert!(pos2 < pos3, "strict arrival ordering");
-    assert!(stdout.contains("\"result\""), "successful results, not error paths");
-    assert!(!stdout.contains("\"error\""), "no errors — the evidence covers real success paths");
+    assert!(
+        stdout.contains("\"result\""),
+        "successful results, not error paths"
+    );
+    assert!(
+        !stdout.contains("\"error\""),
+        "no errors — the evidence covers real success paths"
+    );
 }
 
 /// Malformed mid-stream input: parse-error responses are per-line but
@@ -88,8 +98,10 @@ fn malformed_lines_cannot_desynchronize() {
     let mut stdin = child.stdin.take().unwrap();
     let mut outgoing = Vec::new();
     outgoing.extend_from_slice(&lines(&request(1, "tools/list", "")));
-    outgoing.extend_from_slice(b"this is not json
-");
+    outgoing.extend_from_slice(
+        b"this is not json
+",
+    );
     outgoing.extend_from_slice(&lines(&request(9, "tools/list", "")));
     stdin.write_all(&outgoing).unwrap();
     drop(stdin);
@@ -97,7 +109,10 @@ fn malformed_lines_cannot_desynchronize() {
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     // The id-9 response exists and is correctly attributed — line
     // framing makes misalignment structurally impossible.
-    assert!(stdout.contains("\"id\":9"), "post-garbage request answered with correct id");
+    assert!(
+        stdout.contains("\"id\":9"),
+        "post-garbage request answered with correct id"
+    );
     // Every response line is complete parseable JSON.
     for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
         serde_json::from_str::<serde_json::Value>(line).expect("no torn output lines");
@@ -115,15 +130,22 @@ fn unterminated_eof_reports_invalid() {
     let output = child.wait_with_output().expect("completes");
     assert_eq!(output.status.code(), Some(2), "framing-invalid exit");
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    assert!(stdout.contains("unterminated-message"), "the uncertainty is reported exactly");
+    assert!(
+        stdout.contains("unterminated-message"),
+        "the uncertainty is reported exactly"
+    );
 }
 
 /// Structural: the server loop has no threading or concurrency
 /// primitives — serialization is construction, not discipline.
 #[test]
 fn serialization_is_structural() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/mcp.rs")).unwrap();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/mcp.rs")).unwrap();
     for forbidden in ["thread::spawn", "std::thread", "Arc<", "Mutex", "mpsc"] {
-        assert!(!source.contains(forbidden), "no {forbidden} — serial by construction");
+        assert!(
+            !source.contains(forbidden),
+            "no {forbidden} — serial by construction"
+        );
     }
 }
