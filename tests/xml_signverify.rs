@@ -105,12 +105,33 @@ fn signature_element_excluded_from_coverage() {
     let text = String::from_utf8_lossy(&signed);
     // the signature lives inside the target element (enveloped)
     assert!(
-        text.contains("<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">"),
+        text.contains("<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">"),
         "signature element present"
     );
     let verification = verify_enveloped(&signed).expect("verifies");
     assert!(
         verification.digest_matches,
         "enveloped transform excludes signature from digest"
+    );
+}
+
+/// Cross-validation regression: a document signed by SignXML (the
+/// independent Python implementation documented in the spec as the
+/// cross-validator) must verify in this implementation. The fixture is
+/// fully synthetic — generated with a throwaway key, CN "Synthetic
+/// Crossval", no identity material. Forward direction (SignXML
+/// verifying this implementation's output) was validated interactively
+/// during development; it cannot run in CI without a Python runtime.
+#[test]
+fn signxml_signed_document_verifies() {
+    let fixture = include_bytes!("signxml_enveloped_fixture.xml");
+    let verification = verify_enveloped(fixture).expect("verifies structurally");
+    assert!(
+        verification.digest_matches,
+        "independent implementation's coverage digest recomputes"
+    );
+    assert!(
+        verification.signature_valid,
+        "independent implementation's RSA signature verifies"
     );
 }

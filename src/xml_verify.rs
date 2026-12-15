@@ -36,8 +36,7 @@ struct SignedParts {
     digest_value: String,
     signature_value: String,
     certificate: String,
-    signed_info_start: usize,
-    signed_info_end: usize,
+    signed_info_pos_after_tag: usize,
 }
 
 /// Extract the XMLDSig parts textually — positions are byte offsets of
@@ -51,8 +50,7 @@ fn extract_parts(xml: &[u8]) -> Result<SignedParts, XmlSignError> {
         digest_value: String::new(),
         signature_value: String::new(),
         certificate: String::new(),
-        signed_info_start: 0,
-        signed_info_end: 0,
+        signed_info_pos_after_tag: 0,
     };
     let mut capture: Option<&'static str> = None;
     let mut in_signed_info = false;
@@ -65,14 +63,10 @@ fn extract_parts(xml: &[u8]) -> Result<SignedParts, XmlSignError> {
                 match local {
                     "SignedInfo" => {
                         in_signed_info = true;
-                        // buffer_position is just past the start tag's `>`;
-                        // the element's `<` is the closest preceding
-                        // occurrence of the tag open in the original text.
-                        let tag_end = reader.buffer_position() as usize;
-                        let needle = format!("<{name}");
-                        parts.signed_info_start = text[..tag_end]
-                            .rfind(&needle)
-                            .unwrap_or(tag_end.saturating_sub(needle.len()));
+                        // buffer_position at the start event is exactly the
+                        // byte position after the start tag — the span key
+                        // both sides of the protocol measure identically.
+                        parts.signed_info_pos_after_tag = reader.buffer_position() as usize;
                     }
                     "Reference" => {
                         for attr in e.attributes().flatten() {
@@ -107,9 +101,7 @@ fn extract_parts(xml: &[u8]) -> Result<SignedParts, XmlSignError> {
                 let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
                 let local = name.rsplit(':').next().unwrap_or(&name);
                 if local == "SignedInfo" && in_signed_info {
-                    parts.signed_info_end = reader.buffer_position() as usize;
-                    // do NOT break — SignatureValue and KeyInfo follow
-                    // SignedInfo in document order and still need capture
+                    in_signed_info = false;
                 }
             }
             Event::Eof => break,
@@ -120,7 +112,7 @@ fn extract_parts(xml: &[u8]) -> Result<SignedParts, XmlSignError> {
         || parts.digest_value.is_empty()
         || parts.signature_value.is_empty()
         || parts.certificate.is_empty()
-        || parts.signed_info_end <= parts.signed_info_start
+        || parts.signed_info_pos_after_tag == 0
     {
         return Err(XmlSignError::Structure);
     }
@@ -144,10 +136,13 @@ pub fn verify_enveloped(xml: &[u8]) -> Result<XmlVerification, XmlSignError> {
     let reference_digest = base64_decode(&parts.digest_value)?;
     let digest_matches = digest.as_slice() == reference_digest.as_slice();
 
-    // signature: canonicalize the exact SignedInfo slice and verify
-    let signed_info_slice = &xml[parts.signed_info_start..parts.signed_info_end];
-    let signed_info_canonical = canonicalize_target(signed_info_slice, None, false)
-        .map_err(|_| XmlSignError::Canonicalization)?;
+    // signature: canonicalize SignedInfo IN DOCUMENT CONTEXT — the
+    // span key is the byte position immediately after its start tag,
+    // the same measurement the signer used. Inclusive C14N inherits
+    // ancestor namespaces; a byte-isolated slice cannot reproduce them.
+    let signed_info_canonical =
+        crate::xml_c14n::canonicalize_span(xml, parts.signed_info_pos_after_tag, false)
+            .map_err(|_| XmlSignError::Canonicalization)?;
     let signature = base64_decode(&parts.signature_value)?;
     let certificate = base64_decode(&parts.certificate)?;
     let signature_valid =

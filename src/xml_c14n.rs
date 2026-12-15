@@ -104,9 +104,43 @@ fn in_scope_at(stack: &[OpenElement], declared: &[(String, String)]) -> Vec<(Str
 /// `target_id` is `None`, the whole document emits (used for subtree
 /// inputs already isolated textually). `skip_signature` omits any
 /// element whose local name is `Signature` — the enveloped transform.
+/// Canonicalize with the emission window defined by byte span: the
+/// element whose start tag begins at `span_start` in the original
+/// document opens the window; its end tag closes it. Namespace context
+/// accumulates from the document root regardless — inclusive C14N
+/// requires ancestor context, and a byte-isolated slice cannot provide
+/// it. This is the correct primitive for SignedInfo canonicalization.
+pub fn canonicalize_span(
+    document: &[u8],
+    span_start: usize,
+    skip_signature: bool,
+) -> Result<Vec<u8>, C14nError> {
+    canonicalize_impl(document, TargetSpec::Span(span_start), skip_signature)
+}
+
+/// Canonicalize `document`, emitting only the subtree rooted at the
+/// unique element bearing `target_id` on any ID spelling.
 pub fn canonicalize_target(
     document: &[u8],
     target_id: Option<&str>,
+    skip_signature: bool,
+) -> Result<Vec<u8>, C14nError> {
+    let spec = match target_id {
+        Some(id) => TargetSpec::Id(id.to_string()),
+        None => TargetSpec::Whole,
+    };
+    canonicalize_impl(document, spec, skip_signature)
+}
+
+enum TargetSpec {
+    Whole,
+    Id(String),
+    Span(usize),
+}
+
+fn canonicalize_impl(
+    document: &[u8],
+    spec: TargetSpec,
     skip_signature: bool,
 ) -> Result<Vec<u8>, C14nError> {
     let text = std::str::from_utf8(document).map_err(|_| C14nError::Malformed)?;
@@ -147,16 +181,18 @@ pub fn canonicalize_target(
                     } else if let Some(prefix) = key.strip_prefix("xmlns:") {
                         declared.push((prefix.to_string(), value));
                     } else {
-                        if is_id_attribute(&key) && Some(value.as_str()) == target_id {
-                            target_hit = true;
+                        if let TargetSpec::Id(want) = &spec {
+                            target_hit |= is_id_attribute(&key) && value == *want;
                         }
                         attrs.push((key.clone(), key.clone(), value));
                     }
                 }
 
-                let is_target = match target_id {
-                    None => depth == 1,
-                    Some(_) => target_hit,
+                let pos_after_tag = reader.buffer_position() as usize;
+                let is_target = match &spec {
+                    TargetSpec::Whole => depth == 1,
+                    TargetSpec::Id(_) => target_hit,
+                    TargetSpec::Span(s) => pos_after_tag == *s,
                 };
                 if is_target && window_depth.is_none() {
                     window_depth = Some(depth);

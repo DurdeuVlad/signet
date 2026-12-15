@@ -168,6 +168,14 @@ fn find_end_tag_start(xml: &[u8], after: usize) -> Option<usize> {
 
 /// Sign the unique element bearing `target_id` with an enveloped
 /// XMLDSig signature using `signer`. Returns the signed document.
+///
+/// Multi-pass construction: the signature skeleton (with the digest
+/// filled, signature value empty) is inserted first, then SignedInfo
+/// is canonicalized IN DOCUMENT CONTEXT — inclusive C14N pulls in-scope
+/// ancestor namespaces onto the subtree root, so slice-isolated
+/// canonicalization produces different bytes than any independent
+/// verifier. The ds:-prefixed form follows the universal interop
+/// convention (SignXML, Java, .NET all emit prefixed signatures).
 pub fn sign_enveloped(
     xml: &[u8],
     target_id: &str,
@@ -176,31 +184,52 @@ pub fn sign_enveloped(
     // bounded validation first — reuse the inspection profile
     inspect_target(xml, target_id).map_err(XmlSignError::Inspect)?;
 
-    let canonical = canonicalize_target(xml, Some(target_id), false)
+    let canonical = canonicalize_target(xml, Some(target_id), true)
         .map_err(|_| XmlSignError::Canonicalization)?;
     let digest = sha2::Sha256::digest(&canonical);
-
-    let signed_info = format!(
-        "<SignedInfo xmlns=\"{XMLDSIG_NS}\"><CanonicalizationMethod Algorithm=\"{C14N_ALG}\"/><SignatureMethod Algorithm=\"{RSA_SHA256_ALG}\"/><Reference URI=\"#{target_id}\"><Transforms><Transform Algorithm=\"{ENVELOPED_ALG}\"/><Transform Algorithm=\"{C14N_ALG}\"/></Transforms><DigestMethod Algorithm=\"{SHA256_ALG}\"/><DigestValue>{}</DigestValue></Reference></SignedInfo>",
-        base64_encode(&digest)
-    );
-    let signed_info_canonical = canonicalize_target(signed_info.as_bytes(), None, false)
-        .map_err(|_| XmlSignError::Canonicalization)?;
-    let signature_value = signer
-        .sign_rsa_sha256(&signed_info_canonical)
-        .map_err(|_| XmlSignError::Crypto)?;
     let certificate = signer.certificate_der().map_err(|_| XmlSignError::Crypto)?;
 
-    let signature_xml = format!(
-        "<Signature xmlns=\"{XMLDSIG_NS}\">{signed_info}<SignatureValue>{}</SignatureValue><KeyInfo><X509Data><X509Certificate>{}</X509Certificate></X509Data></KeyInfo></Signature>",
-        base64_encode(&signature_value),
+    // pass 1: assemble the document with the skeleton — digest filled,
+    // signature value empty. The SignedInfo canonical form does not
+    // depend on SignatureValue content (it sits outside SignedInfo),
+    // so positions measured here stay valid in the final document.
+    let signed_info_open = "<ds:SignedInfo>";
+    let skeleton_signed_info = format!(
+        "{signed_info_open}<ds:CanonicalizationMethod Algorithm=\"{C14N_ALG}\"/><ds:SignatureMethod Algorithm=\"{RSA_SHA256_ALG}\"/><ds:Reference URI=\"#{target_id}\"><ds:Transforms><ds:Transform Algorithm=\"{ENVELOPED_ALG}\"/><ds:Transform Algorithm=\"{C14N_ALG}\"/></ds:Transforms><ds:DigestMethod Algorithm=\"{SHA256_ALG}\"/><ds:DigestValue>{}</ds:DigestValue></ds:Reference></ds:SignedInfo>",
+        base64_encode(&digest)
+    );
+    let skeleton = format!(
+        "<ds:Signature xmlns:ds=\"{XMLDSIG_NS}\">{skeleton_signed_info}<ds:SignatureValue></ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>{}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature>",
         base64_encode(&certificate)
     );
 
     let end = target_end_position(xml, target_id).ok_or(XmlSignError::TargetPosition)?;
-    let mut out = Vec::with_capacity(xml.len() + signature_xml.len());
-    out.extend_from_slice(&xml[..end]);
-    out.extend_from_slice(signature_xml.as_bytes());
-    out.extend_from_slice(&xml[end..]);
-    Ok(out)
+    let mut assembled = Vec::with_capacity(xml.len() + skeleton.len() + 512);
+    assembled.extend_from_slice(&xml[..end]);
+    assembled.extend_from_slice(skeleton.as_bytes());
+    assembled.extend_from_slice(&xml[end..]);
+
+    // pass 2: canonicalize SignedInfo in document context — the span
+    // key is the byte position immediately after its start tag
+    let text = std::str::from_utf8(&assembled).map_err(|_| XmlSignError::Structure)?;
+    let si_tag_start = text.find(signed_info_open).ok_or(XmlSignError::Structure)?;
+    let si_pos_after_tag = si_tag_start + signed_info_open.len();
+    let signed_info_canonical =
+        crate::xml_c14n::canonicalize_span(&assembled, si_pos_after_tag, false)
+            .map_err(|_| XmlSignError::Canonicalization)?;
+
+    let signature_value = signer
+        .sign_rsa_sha256(&signed_info_canonical)
+        .map_err(|_| XmlSignError::Crypto)?;
+
+    // pass 3: fill the signature value — positions outside SignedInfo
+    // shift, but the signed bytes are already fixed
+    let empty_sv = "<ds:SignatureValue></ds:SignatureValue>";
+    let filled_sv = format!(
+        "<ds:SignatureValue>{}</ds:SignatureValue>",
+        base64_encode(&signature_value)
+    );
+    let assembled_text = std::str::from_utf8(&assembled).map_err(|_| XmlSignError::Structure)?;
+    let final_text = assembled_text.replacen(empty_sv, &filled_sv, 1);
+    Ok(final_text.into_bytes())
 }
