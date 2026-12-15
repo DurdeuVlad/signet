@@ -312,6 +312,20 @@ fn tool_definitions() -> Value {
                 }
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
+        },
+        {
+            "name": "identity_list",
+            "title": "List identity catalog hints",
+            "description": "Return the local identity catalog entries — names and identifiers exactly as the CLI identity-list envelope reports them, with the same permanent caveat: catalog entries are HINTS, never authorization or possession evidence. Offline, read-only, no token access. Entries carry no secret material by design.",
+            "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "identity_token_preview",
+            "title": "Preview identity token link",
+            "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
+            "inputSchema": {"$schema": SCHEMA, "type": "object", "additionalProperties": false, "required": ["identity_id"], "properties": {"identity_id": {"type": "string", "maxLength": 128}}},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
         }
     ])
 }
@@ -362,10 +376,72 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
             false,
         );
     }
+    if matches!(name, "identity_list" | "identity_token_preview") {
+        return call_identity_tool(name, params, id);
+    }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
+}
+
+/// Identity tools: same semantics as the CLI envelope — catalog entries
+/// are hints, never authorization. The token preview is structurally
+/// incapable of token access: it reports link-hint presence only.
+fn call_identity_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let dir = match crate::identity::catalog_dir() {
+        Ok(dir) => dir,
+        Err(_) => {
+            return success_response(
+                id,
+                json!({"content": [{"type": "text", "text": "{\"error\":\"catalog-unavailable\"}"}], "isError": true}),
+                false,
+            );
+        }
+    };
+    let entries = crate::identity::list(&dir).unwrap_or_default();
+    if name == "identity_list" {
+        if !arguments.is_empty() {
+            return invalid_params(id, "unexpected-argument");
+        }
+        let serialized: Vec<Value> = entries
+            .iter()
+            .map(|e| json!({"id": e.id, "name": e.name}))
+            .collect();
+        let payload = json!({
+            "entries": serialized,
+            "warning": "catalog-hints-not-authorization",
+            "token_access": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+            false,
+        );
+    }
+    // identity_token_preview: strict single-argument shape.
+    if arguments.keys().any(|k| k != "identity_id") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let Some(identity_id) = arguments.get("identity_id").and_then(Value::as_str) else {
+        return invalid_params(id, "missing-or-invalid-identity-id");
+    };
+    let found = entries.iter().find(|e| e.id == identity_id);
+    let payload = json!({
+        "identity_id": identity_id,
+        "identity_present": found.is_some(),
+        "token_access": false,
+        "live_discovery": "unsupported",
+        "pin_involvement": "none-ever",
+    });
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+        false,
+    )
 }
 
 /// Execute pdf_verify_inspect/pdf_verify_run through the same envelope
