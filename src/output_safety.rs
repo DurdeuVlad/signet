@@ -44,6 +44,7 @@ const OPERATIONS: &[&str] = &[
     "token-auth",
     "token-list",
     "token-select",
+    "token-export-certificate",
     "version",
 ];
 
@@ -194,6 +195,10 @@ const REASONS: &[&str] = &[
     "sharing-violation",
     "certificate-ambiguous",
     "certificate-not-found",
+    "invalid-export-criteria",
+    "fixture-unreadable",
+    "export-outcome-unknown",
+    "destination-rejected",
     "invalid-selection-criteria",
     "key-association-ambiguous-or-missing",
     "authentication-unavailable",
@@ -221,6 +226,7 @@ const REASONS: &[&str] = &[
 
 const MESSAGES: &[&str] = &[
     "Batch partially failed.",
+    "Certificate export failed.",
     "Duplicate normalized identity name.",
     "Encrypted PDFs are unsupported; no document content is returned.",
     "Authentication is unavailable in this version.",
