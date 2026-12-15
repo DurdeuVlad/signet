@@ -86,7 +86,7 @@ fn attached_p7s_verifies_and_extracts_byte_exact() {
     }
     let dir = workspace("attached");
     let signer = SyntheticSigner::generate().expect("signer");
-    let signature = signer.sign_encapsulated(&[CONTENT]).expect("signs");
+    let signature = signer.sign_encapsulated(CONTENT).expect("signs");
     assert!(
         signature.len() > CONTENT.len(),
         "encapsulated form carries content inside"
@@ -146,7 +146,7 @@ fn binary_content_round_trips() {
     let dir = workspace("binary");
     let signer = SyntheticSigner::generate().expect("signer");
     let binary: Vec<u8> = (0..=255u8).collect();
-    let signature = signer.sign_encapsulated(&[&binary]).expect("signs binary");
+    let signature = signer.sign_encapsulated(&binary).expect("signs binary");
     let p7s = dir.join("bin.p7s");
     std::fs::write(&p7s, &signature).unwrap();
     let extracted = dir.join("extracted.bin");
@@ -170,7 +170,7 @@ fn detached_form_excludes_content() {
         "detached signature does not embed content: {} bytes for 64k input",
         detached.len()
     );
-    let encapsulated = signer.sign_encapsulated(&[&large]).expect("signs");
+    let encapsulated = signer.sign_encapsulated(&large).expect("signs");
     assert!(
         encapsulated.len() > 64 * 1024,
         "encapsulated form embeds the content"
