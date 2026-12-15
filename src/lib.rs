@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod batch_journal;
 pub mod batch_preview;
+pub mod cert_compare;
 pub mod certchain;
 pub mod cms_envelope;
 pub mod cms_sign;
@@ -23,6 +24,7 @@ pub mod pdf_sign;
 pub mod pdf_signwrite;
 pub mod pdf_verify;
 pub mod plan;
+pub mod provider_diag;
 pub mod publish;
 pub mod result;
 pub mod revision;
