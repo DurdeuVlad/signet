@@ -28,7 +28,10 @@ fn two_certificates() -> (Vec<u8>, Vec<u8>) {
 fn replacement_certificate_displays_public_differences() {
     let (old_der, new_der) = two_certificates();
     let report = compare_certificates(&old_der, &new_der).expect("compares");
-    assert!(report.certificates_differ, "distinct keys are distinct certificates");
+    assert!(
+        report.certificates_differ,
+        "distinct keys are distinct certificates"
+    );
     let fields: Vec<&str> = report.differences.iter().map(|d| d.field).collect();
     assert!(fields.contains(&"sha256"), "fingerprint change displayed");
     assert!(fields.contains(&"serial_hex"), "serial change displayed");
@@ -38,7 +41,10 @@ fn replacement_certificate_displays_public_differences() {
         "validity difference displayed"
     );
     // Identity-visible change: subject/serial divergence is surfaced.
-    assert!(report.identity_visible_change, "key/serial change is visible");
+    assert!(
+        report.identity_visible_change,
+        "key/serial change is visible"
+    );
     // Inertness: nothing replaced, nothing deleted, nothing written.
     assert!(!report.signing_identity_replaced);
     assert!(!report.old_certificate_deleted);
@@ -52,7 +58,10 @@ fn replacement_certificate_displays_public_differences() {
 fn identical_certificates_report_no_change() {
     let (old_der, _) = two_certificates();
     let report = compare_certificates(&old_der, &old_der.clone()).expect("compares");
-    assert!(!report.certificates_differ, "same bytes are the same certificate");
+    assert!(
+        !report.certificates_differ,
+        "same bytes are the same certificate"
+    );
     assert!(report.differences.is_empty(), "no fabricated differences");
     assert!(!report.validity_extended);
     assert!(!report.identity_visible_change);
@@ -76,11 +85,9 @@ fn malformed_input_rejects() {
 /// store or token machinery at all.
 #[test]
 fn comparison_is_structurally_inert() {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/cert_compare.rs"
-    ))
-    .unwrap();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cert_compare.rs"))
+            .unwrap();
     for forbidden in [
         "remove_file",
         "CertDelete",
