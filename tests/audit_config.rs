@@ -43,7 +43,11 @@ fn preview_writes_nothing_and_reports_state() {
     let preview = preview_audit_config(&path).expect("reads");
     assert!(preview.config_present);
     assert_eq!(preview.current.as_ref().unwrap().retention_days, 30);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before, "zero writes");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        before,
+        "zero writes"
+    );
     // Invalid content is an error — never a silent fabricated default.
     std::fs::write(&path, "not json").unwrap();
     assert_eq!(
@@ -65,7 +69,11 @@ fn unauthorized_and_stale_authorization_reject() {
         apply_audit_config(&path, &config(true), "deadbeef").expect_err("must reject"),
         AuditError::AuthorizationMismatch
     );
-    assert_eq!(std::fs::read(&path).unwrap(), original, "no write on rejection");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original,
+        "no write on rejection"
+    );
     // Correct authorization succeeds with verified persistence.
     let preview = preview_audit_config(&path).unwrap();
     apply_audit_config(&path, &config(true), &preview.preview_sha256).expect("authorized");
@@ -92,7 +100,8 @@ fn no_secret_material_in_surface() {
     assert!(!serialized.contains("PIN") && !serialized.contains("pin"));
     // Structural: the module never references credentials or PINs.
     let source =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/audit_config.rs")).unwrap();
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/audit_config.rs"))
+            .unwrap();
     assert!(!source.contains("PIN"), "no PIN in audit configuration");
     assert!(!source.contains("credential"), "no credential access");
 }
@@ -110,7 +119,13 @@ fn success_requires_verified_persistence() {
     // No temporary debris remains.
     let debris = std::fs::read_dir(&dir)
         .unwrap()
-        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".tmp."))
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".tmp.")
+        })
         .count();
     assert_eq!(debris, 0, "no temporary files left behind");
 }
