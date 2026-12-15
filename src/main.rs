@@ -832,7 +832,7 @@ fn crypto_decrypt_execute(
 ) -> ExitCode {
     let result = match (|| {
         let bytes = read_crypto_input(&input)?;
-        let mut store = open_decrypt_store(store_pfx, pfx_password)?;
+        let store = open_decrypt_store(store_pfx, pfx_password)?;
         let plaintext = {
             let outcome = signet::cms_decrypt::decrypt_envelope(&bytes, &mut [store]);
             unsafe {
