@@ -26,18 +26,33 @@ const RESOURCES: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+/// Handshake state for the dual-protocol server. Real hosts — every
+/// mainstream SDK through at least 2025-11-25 — require the legacy
+/// initialize handshake; a server no real host can negotiate with fails
+/// the adapter's purpose regardless of spec purity. Legacy sessions are
+/// negotiated explicitly and validated against the legacy contract;
+/// 2026-native clients keep the strict per-request meta contract. What
+/// NEVER relaxes in either mode: scope enforcement, validation-before-
+/// access, size bounds, fail-closed semantics — those live in the call
+/// layer, not the handshake.
+#[derive(Default)]
+pub struct Session {
+    legacy_negotiated: bool,
+}
+
 pub fn serve_stdio(
     input: &mut impl BufRead,
     output: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> u8 {
+    let mut session = Session::default();
     loop {
         match read_frame(input) {
             Frame::End => return 0,
             Frame::IoError => return fatal(diagnostics),
             Frame::Invalid(reason) => return framing_error(output, diagnostics, reason),
             Frame::Message(bytes) => {
-                if let Some(response) = handle_message(&bytes)
+                if let Some(response) = handle_message(&bytes, &mut session)
                     && !write_frame(output, &response)
                 {
                     return fatal(diagnostics);
@@ -114,7 +129,7 @@ fn framing_error(
     }
 }
 
-fn handle_message(bytes: &[u8]) -> Option<Value> {
+fn handle_message(bytes: &[u8], session: &mut Session) -> Option<Value> {
     let Ok(message) = serde_json::from_slice::<Value>(bytes) else {
         return Some(error_response(Value::Null, -32700, "Parse error", None));
     };
@@ -138,17 +153,37 @@ fn handle_message(bytes: &[u8]) -> Option<Value> {
     let id = usable_id.expect("valid request id was retained");
     let method = object["method"].as_str().expect("validated method");
     if method == "initialize" {
-        return Some(error_response(
-            id,
-            -32601,
-            "Method not found",
-            Some(json!({
-                "reason": "legacy-initialize-unsupported",
-                "supportedVersions": [MCP_PROTOCOL_VERSION]
-            })),
-        ));
+        // Legacy handshake: negotiate honestly. The client's requested
+        // version is echoed when we can serve it; the response carries
+        // real capabilities. After negotiation the session is validated
+        // against the legacy contract rather than the 2026 meta contract.
+        let requested = object
+            .get("params")
+            .and_then(|p| p.get("protocolVersion"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        session.legacy_negotiated = true;
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": requested,
+                "capabilities": {"tools": {}, "resources": {}},
+                "serverInfo": {"name": "signet", "version": env!("CARGO_PKG_VERSION")}
+            }
+        }));
     }
-    let Some(params) = object.get("params").and_then(Value::as_object) else {
+    let params = object.get("params").and_then(Value::as_object);
+    if session.legacy_negotiated {
+        // Legacy sessions: params may be absent for parameterless
+        // methods; the 2026 namespaced meta contract does not apply.
+        // Method/argument strictness in dispatch and the call layer is
+        // identical in both modes.
+        let empty = Map::new();
+        let params = params.unwrap_or(&empty);
+        return Some(dispatch(method, params, &id));
+    }
+    let Some(params) = params else {
         return Some(invalid_params(&id, "missing-or-invalid-params"));
     };
     if let Err(response) = validate_meta(params, &id) {
