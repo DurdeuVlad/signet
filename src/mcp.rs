@@ -417,7 +417,11 @@ fn call_document_preview_tool(params: &Map<String, Value>, id: &Value) -> Value 
     };
     let fail = |reason: &str| {
         let payload = json!({"error": reason});
-        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
     };
     let path = match arguments.get("path") {
         Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
@@ -448,7 +452,10 @@ fn call_document_preview_tool(params: &Map<String, Value>, id: &Value) -> Value 
         }
         _ => return invalid_params(id, "missing-or-invalid-preview-out"),
     };
-    if arguments.keys().any(|k| !matches!(k.as_str(), "path" | "page" | "rect" | "preview_out")) {
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "path" | "page" | "rect" | "preview_out"))
+    {
         return invalid_params(id, "unexpected-argument");
     }
     if let Some(out) = preview_out {
@@ -467,28 +474,47 @@ fn call_document_preview_tool(params: &Map<String, Value>, id: &Value) -> Value 
             use sha2::Digest as _;
             format!("{:x}", sha2::Sha256::digest(&bytes))
         };
-        let mut preview = match crate::pdf_preview::preview_loaded(&document, sha256, page, rect.as_deref()) {
-            Ok(preview) => preview,
-            Err(_) => return fail("preview-input-unsupported"),
-        };
+        let mut preview =
+            match crate::pdf_preview::preview_loaded(&document, sha256, page, rect.as_deref()) {
+                Ok(preview) => preview,
+                Err(_) => return fail("preview-input-unsupported"),
+            };
         let placement_units = preview
             .placement_rect_millionths
             .map(|rect| rect.map(|value| value as f64 / 1_000_000.0));
-        match crate::pdf_preview_image::publish_preview_png(&bytes, page, placement_units, 1024, std::path::Path::new(&out)) {
+        match crate::pdf_preview_image::publish_preview_png(
+            &bytes,
+            page,
+            placement_units,
+            1024,
+            std::path::Path::new(&out),
+        ) {
             Ok(_) => {
                 preview.rendering = "rasterized-with-unsigned-overlay";
                 preview.persistent_write = true;
                 preview.artifact_path = Some(out.clone());
                 let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
-                success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
             }
             Err(_) => fail("preview-render-failed"),
         }
     } else {
-        match crate::pdf_preview::preview_document(std::path::Path::new(&path), page, rect.as_deref()) {
+        match crate::pdf_preview::preview_document(
+            std::path::Path::new(&path),
+            page,
+            rect.as_deref(),
+        ) {
             Ok(preview) => {
                 let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
-                success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
             }
             Err(_) => fail("preview-input-unsupported"),
         }
@@ -505,7 +531,13 @@ fn call_identity_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Va
     };
     let dir = match crate::identity::catalog_dir() {
         Ok(dir) => dir,
-        Err(_) => return success_response(id, json!({"content": [{"type": "text", "text": "{\"error\":\"catalog-unavailable\"}"}], "isError": true}), false),
+        Err(_) => {
+            return success_response(
+                id,
+                json!({"content": [{"type": "text", "text": "{\"error\":\"catalog-unavailable\"}"}], "isError": true}),
+                false,
+            );
+        }
     };
     let entries = crate::identity::list(&dir).unwrap_or_default();
     if name == "identity_list" {
@@ -648,7 +680,10 @@ fn scope_permits_new_file(path: &std::path::Path) -> bool {
     let Ok(configured) = std::env::var("SIGNET_MCP_ALLOWED_ROOTS") else {
         return true;
     };
-    let roots: Vec<&str> = configured.split(';').filter(|root| !root.is_empty()).collect();
+    let roots: Vec<&str> = configured
+        .split(';')
+        .filter(|root| !root.is_empty())
+        .collect();
     if roots.is_empty() {
         return true;
     }
