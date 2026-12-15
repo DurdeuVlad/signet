@@ -417,7 +417,7 @@ pub fn export_fixture_certificate(
 }
 
 fn hex_decode(text: &str) -> Result<Vec<u8>, ExportError> {
-    if text.len() % 2 != 0 || text.len() > 2 * 16384 {
+    if !text.len().is_multiple_of(2) || text.len() > 2 * 16384 {
         return Err(ExportError::FixtureUnreadable);
     }
     let mut out = Vec::with_capacity(text.len() / 2);
