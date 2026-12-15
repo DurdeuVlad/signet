@@ -463,6 +463,38 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
         },
         {
+            "name": "pdf_sign_preview",
+            "title": "Preview a PDF signing operation",
+            "description": "Produce the canonical unsigned signing plan for one PDF — the exact CLI pdf-sign preview semantics: source hash binding, real page geometry, field naming, certificate fingerprint, expiry. No token, network or write activity; preview is not authorization. Arguments: path, output (string identity), certificate_sha256 (64 hex); optional page+rect together for visible placement. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "output", "certificate_sha256"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "output": {"type": "string", "maxLength": 1024},
+                    "certificate_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                    "page": {"type": "integer", "minimum": 1, "maximum": 100000},
+                    "rect": {"type": "string", "maxLength": 128}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "pdf_sign_execute",
+            "title": "Execute an authorized PDF signing plan",
+            "description": "Execute a review-approved PDF signing plan. Authorization honesty: approval must originate from the human in the interactive CLI session — an MCP host cannot mint approval, and no interactive-origin binding exists yet, so every execute reports authorization-unavailable rather than degrading to unauthenticated signing. Arguments: plan (string). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["plan"],
+                "properties": {"plan": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
             "name": "identity_token_preview",
             "title": "Preview identity token link",
             "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
@@ -541,6 +573,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "doctor_preview" | "doctor_run") {
         return call_doctor_tool(name, params, id);
+    }
+    if matches!(name, "pdf_sign_preview" | "pdf_sign_execute") {
+        return call_pdf_sign_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -992,6 +1027,100 @@ fn call_doctor_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Valu
         json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
         false,
     )
+}
+
+/// PDF sign tools: preview delegates to the exact CLI plan machinery —
+/// fail-closed input validation, real page geometry, canonical plan.
+/// Execute is structurally authorization-unavailable: approval must
+/// originate interactively and no MCP-origin binding exists.
+fn call_pdf_sign_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    if name == "pdf_sign_execute" {
+        if arguments.keys().any(|k| k.as_str() != "plan") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        let payload = json!({
+            "error": "authorization-unavailable",
+            "detail": "PDF signing execution requires interactively-originated approval; an MCP host cannot mint it. The CLI signing flow is the supported path.",
+            "executed": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        );
+    }
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let output = match arguments.get("output") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-output"),
+    };
+    let certificate = match arguments.get("certificate_sha256") {
+        Some(Value::String(value)) if value.len() == 64 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-certificate"),
+    };
+    let page = match arguments.get("page") {
+        None => None,
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .filter(|v| *v >= 1 && *v <= 100000)
+            .map(|v| v as u32),
+        _ => return invalid_params(id, "missing-or-invalid-page"),
+    };
+    let rect = match arguments.get("rect") {
+        None => None,
+        Some(Value::String(value)) if value.len() <= 128 => Some(value.clone()),
+        _ => return invalid_params(id, "missing-or-invalid-rect"),
+    };
+    if arguments.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "path" | "output" | "certificate_sha256" | "page" | "rect"
+        )
+    }) {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if arguments.contains_key("page") && page.is_none() {
+        return invalid_params(id, "missing-or-invalid-page");
+    }
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32 + 900)
+        .unwrap_or(0);
+    match crate::pdf_sign::preview_signing(
+        std::path::Path::new(&path),
+        &output,
+        &certificate,
+        page,
+        rect.as_deref(),
+        expires,
+    ) {
+        Ok(preview) => {
+            let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
 }
 
 /// Identity tools: same semantics as the CLI envelope — catalog entries
