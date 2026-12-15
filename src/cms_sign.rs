@@ -249,7 +249,8 @@ impl SyntheticSigner {
     pub fn certificate_der(&self) -> Vec<u8> {
         unsafe {
             let context = &*self.certificate.0;
-            std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize).to_vec()
+            std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize)
+                .to_vec()
         }
     }
 
@@ -335,14 +336,17 @@ impl SyntheticSigner {
             ..Default::default()
         };
         signer_info.Anonymous.hCryptProv = self._provider.handle;
-        let countersigned = unsafe { CryptMsgCountersign(handle, signer_index, 1, &raw const signer_info) };
+        let countersigned =
+            unsafe { CryptMsgCountersign(handle, signer_index, 1, &raw const signer_info) };
         if countersigned == 0 {
             return Err(CmsError::PlatformFailed("countersign-encode", unsafe {
                 GetLastError()
             }));
         }
         let mut size = 0u32;
-        let sized = unsafe { CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size) };
+        let sized = unsafe {
+            CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size)
+        };
         if sized == 0 || size == 0 {
             return Err(CmsError::PlatformFailed("countersign-size", unsafe {
                 GetLastError()
