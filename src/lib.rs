@@ -14,6 +14,7 @@ pub mod cms_preview;
 pub mod cms_sign;
 pub mod cms_verify;
 pub mod cred_migrate;
+pub mod diag_report;
 pub mod diagnostics;
 pub mod encrypt_preview;
 pub mod envelopes;
