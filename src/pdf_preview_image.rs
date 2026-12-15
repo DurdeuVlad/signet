@@ -27,7 +27,7 @@ impl From<RenderError> for PreviewImageError {
         match error {
             RenderError::UnsupportedPage => Self::InvalidPage,
             RenderError::UnrenderableInput => Self::InputUnsupported,
-            RenderError::RendererFailed => Self::RendererFailed,
+            RenderError::RendererFailed | RenderError::Timeout => Self::RendererFailed,
         }
     }
 }

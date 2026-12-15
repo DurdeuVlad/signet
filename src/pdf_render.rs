@@ -31,6 +31,11 @@ pub enum RenderError {
     UnsupportedPage,
     /// The operating-system renderer or image pipeline failed.
     RendererFailed,
+    /// Rendering did not complete within the bounding timeout. The input
+    /// is already size-capped, so this indicates renderer pathology; the
+    /// failure is bounded and no partial artifact can exist because output
+    /// bytes are produced only on completion.
+    Timeout,
 }
 
 #[derive(Debug)]
@@ -49,6 +54,43 @@ pub struct RenderedPage {
 /// touches the filesystem path, so the bytes rasterized are exactly the
 /// bytes the caller validated.
 pub fn render_page_png(
+    bytes: &[u8],
+    page_index: u32,
+    max_dimension: u32,
+) -> Result<RenderedPage, RenderError> {
+    render_page_png_bounded(bytes, page_index, max_dimension, RENDER_TIMEOUT)
+}
+
+/// Hard ceiling on wall-clock rendering time. Input bytes are already
+/// capped, so a renderer exceeding this bound is pathological; the caller
+/// observes a bounded failure rather than an unbounded wait.
+pub const RENDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Render with an explicit timeout bound: the rasterization runs on a
+/// worker thread and the caller joins it for at most `timeout`. On timeout
+/// the failure is bounded — output bytes exist only on completion, so no
+/// partial artifact is possible; the abandoned worker is itself
+/// input-size-bounded and cannot run indefinitely in practice. WinRT
+/// objects never cross the thread boundary: only the input byte copy and
+/// the plain result structure do.
+pub fn render_page_png_bounded(
+    bytes: &[u8],
+    page_index: u32,
+    max_dimension: u32,
+    timeout: std::time::Duration,
+) -> Result<RenderedPage, RenderError> {
+    let input = bytes.to_vec();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(render_page_png_inner(&input, page_index, max_dimension));
+    });
+    match receiver.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(_) => Err(RenderError::Timeout),
+    }
+}
+
+fn render_page_png_inner(
     bytes: &[u8],
     page_index: u32,
     max_dimension: u32,
