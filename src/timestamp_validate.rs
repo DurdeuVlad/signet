@@ -173,7 +173,11 @@ pub fn validate_timestamp_token(
             // INTEGER content may carry a leading zero padding byte —
             // compare after stripping at most one leading zero.
             fn stripped(bytes: &[u8]) -> &[u8] {
-                if bytes.len() > 1 && bytes[0] == 0 { &bytes[1..] } else { bytes }
+                if bytes.len() > 1 && bytes[0] == 0 {
+                    &bytes[1..]
+                } else {
+                    bytes
+                }
             }
             stripped(expected) == stripped(echoed)
         }
@@ -197,8 +201,8 @@ pub fn validate_timestamp_token(
 /// decoder — the TSTInfo bytes for a timestamp token.
 fn extract_signed_content(cms: &[u8]) -> Option<Vec<u8>> {
     use windows_sys::Win32::Security::Cryptography::{
-        CMSG_CONTENT_PARAM, CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode,
-        CryptMsgUpdate, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+        CMSG_CONTENT_PARAM, CryptMsgClose, CryptMsgGetParam, CryptMsgOpenToDecode, CryptMsgUpdate,
+        PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
     let message = unsafe {
         CryptMsgOpenToDecode(
@@ -221,8 +225,15 @@ fn extract_signed_content(cms: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut size = 0u32;
-    let sized =
-        unsafe { CryptMsgGetParam(message, CMSG_CONTENT_PARAM, 0, std::ptr::null_mut(), &mut size) };
+    let sized = unsafe {
+        CryptMsgGetParam(
+            message,
+            CMSG_CONTENT_PARAM,
+            0,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
     if sized == 0 || size == 0 || size > 1024 * 1024 {
         unsafe {
             CryptMsgClose(message);

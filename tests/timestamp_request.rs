@@ -46,10 +46,15 @@ const TSA_CERT_SHA256: &str = "d356c74766d29bebb3427a15f96e1acf9796b2cb23bdea374
 /// runs `openssl ts -reply` against the synthetic TSA configuration and
 /// returns the token bytes. Asserts the endpoint it receives is the
 /// plan's exact endpoint — the binding is executable, not decorative.
-fn openssl_tsa_transport(expected_endpoint: &str) -> impl FnOnce(&str, &[u8]) -> Result<Vec<u8>, ()> {
+fn openssl_tsa_transport(
+    expected_endpoint: &str,
+) -> impl FnOnce(&str, &[u8]) -> Result<Vec<u8>, ()> {
     let expected = expected_endpoint.to_string();
     move |endpoint: &str, query: &[u8]| {
-        assert_eq!(endpoint, expected, "transport receives exactly the plan endpoint");
+        assert_eq!(
+            endpoint, expected,
+            "transport receives exactly the plan endpoint"
+        );
         if std::env::var("SIGNET_TEST_OPENSSL_TSA").is_err() {
             // Environment without the synthetic TSA fixtures: report
             // transport failure honestly rather than fabricating.
@@ -63,10 +68,14 @@ fn openssl_tsa_transport(expected_endpoint: &str) -> impl FnOnce(&str, &[u8]) ->
         let base = std::env::var("SIGNET_TEST_OPENSSL_TSA").unwrap();
         let output = std::process::Command::new("openssl")
             .args([
-                "ts", "-reply",
-                "-config", &format!("{base}/tsaca.cnf"),
-                "-queryfile", query_path.to_str().unwrap(),
-                "-out", reply_path.to_str().unwrap(),
+                "ts",
+                "-reply",
+                "-config",
+                &format!("{base}/tsaca.cnf"),
+                "-queryfile",
+                query_path.to_str().unwrap(),
+                "-out",
+                reply_path.to_str().unwrap(),
                 "-token_out",
             ])
             .current_dir(&base)
@@ -137,30 +146,53 @@ fn invalid_plans_never_reach_transport() {
     };
     // Expired.
     assert_eq!(
-        execute_timestamp_request(&plan("https://tsa.example.test/", NOW - 1), DATA, NOW, 1, counting_transport)
-            .expect_err("expired rejects"),
+        execute_timestamp_request(
+            &plan("https://tsa.example.test/", NOW - 1),
+            DATA,
+            NOW,
+            1,
+            counting_transport
+        )
+        .expect_err("expired rejects"),
         RequestError::PlanExpired
     );
     // Boundary.
     assert_eq!(
-        execute_timestamp_request(&plan("https://tsa.example.test/", NOW), DATA, NOW, 1, counting_transport)
-            .expect_err("boundary rejects"),
+        execute_timestamp_request(
+            &plan("https://tsa.example.test/", NOW),
+            DATA,
+            NOW,
+            1,
+            counting_transport
+        )
+        .expect_err("boundary rejects"),
         RequestError::PlanExpired
     );
     // Wrong data.
     assert_eq!(
-        execute_timestamp_request(&plan("https://tsa.example.test/", NOW + 3600), b"other data", NOW, 1, counting_transport)
-            .expect_err("data mismatch rejects"),
+        execute_timestamp_request(
+            &plan("https://tsa.example.test/", NOW + 3600),
+            b"other data",
+            NOW,
+            1,
+            counting_transport
+        )
+        .expect_err("data mismatch rejects"),
         RequestError::DataMismatch
     );
     // Malformed schema.
     let mut bad = plan("https://tsa.example.test/", NOW + 3600);
     bad.schema_version = "9.9".into();
     assert_eq!(
-        execute_timestamp_request(&bad, DATA, NOW, 1, counting_transport).expect_err("schema rejects"),
+        execute_timestamp_request(&bad, DATA, NOW, 1, counting_transport)
+            .expect_err("schema rejects"),
         RequestError::PlanMalformed
     );
-    assert_eq!(transport_calls.get(), 0, "no invalid plan ever reached the transport");
+    assert_eq!(
+        transport_calls.get(),
+        0,
+        "no invalid plan ever reached the transport"
+    );
 }
 
 /// No silent downgrade: a transport returning garbage or empty bytes
@@ -169,7 +201,8 @@ fn invalid_plans_never_reach_transport() {
 fn garbage_responses_never_downgrade() {
     let p = plan("https://tsa.example.test/", NOW + 3600);
     assert_eq!(
-        execute_timestamp_request(&p, DATA, NOW, 1, |_, _| Ok(Vec::new())).expect_err("empty rejects"),
+        execute_timestamp_request(&p, DATA, NOW, 1, |_, _| Ok(Vec::new()))
+            .expect_err("empty rejects"),
         RequestError::NoToken
     );
     assert_eq!(
@@ -178,7 +211,8 @@ fn garbage_responses_never_downgrade() {
         RequestError::ResponseInvalid
     );
     assert_eq!(
-        execute_timestamp_request(&p, DATA, NOW, 1, |_, _| Err(())).expect_err("transport failure surfaces"),
+        execute_timestamp_request(&p, DATA, NOW, 1, |_, _| Err(()))
+            .expect_err("transport failure surfaces"),
         RequestError::TransportFailed
     );
 }
