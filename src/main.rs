@@ -410,7 +410,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         && positional[1].as_os_str() == OsStr::new("inspect")
         && !positional[2].to_string_lossy().starts_with('-')
     {
-        return Ok((Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())), json));
+        return Ok((
+            Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())),
+            json,
+        ));
     }
     if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("preview") {
         return parse_doctor_preview(&positional[2..])
@@ -675,7 +678,12 @@ fn parse_form_preview(args: &[OsString]) -> Option<Invocation> {
 /// Validate the reference-to-target mapping against the inspected form
 /// without vault access, value resolution or any write — the plan is
 /// persisted only when an explicit new-file destination is requested.
-fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, json: bool) -> ExitCode {
+fn form_preview(
+    input: PathBuf,
+    mapping: PathBuf,
+    plan_out: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
     use signet::form_preview::{parse_mapping, preview_fill};
     let fail = |reason: &'static str| {
         emit(
@@ -687,7 +695,9 @@ fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, jso
         )
     };
     let read = |path: &PathBuf| {
-        std::fs::read(path).ok().and_then(|bytes| String::from_utf8(bytes).ok())
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
     };
     let result = (|| {
         let mapping_text = match read(&mapping) {

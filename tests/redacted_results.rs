@@ -11,7 +11,10 @@ fn workspace(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "signet-redact-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -61,7 +64,11 @@ fn agent_visible_surfaces_carry_zero_value_bytes() {
     let mappings = [("full_name", SECRET)];
     let output = dir.join("filled.pdf");
     let path_static: &'static str = output.display().to_string().leak();
-    let review = FillReview { document_sha256: HEX64, mappings: &mappings, output_path: path_static };
+    let review = FillReview {
+        document_sha256: HEX64,
+        mappings: &mappings,
+        output_path: path_static,
+    };
 
     // AGENT SURFACE 1: the approval token — what an agent coordinating
     // the flow would hold.
@@ -70,15 +77,21 @@ fn agent_visible_surfaces_carry_zero_value_bytes() {
 
     // AGENT SURFACE 2: the fill execution result — success path.
     let fill_result = execute_fill(&input, &approval, &mappings, HEX64, &output);
-    captured.push_str(&format!("
-{:?}", fill_result));
+    captured.push_str(&format!(
+        "
+{:?}",
+        fill_result
+    ));
 
     // AGENT SURFACE 3: error vocabulary — the rejection shapes an
     // agent sees when coordinating retries.
     let evil = [("full_name", "substituted")];
     let err = execute_fill(&input, &approval, &evil, HEX64, &dir.join("other.pdf"));
-    captured.push_str(&format!("
-{:?}", err));
+    captured.push_str(&format!(
+        "
+{:?}",
+        err
+    ));
     for error in [
         signet::form_fill::FillError::ApprovalMismatch,
         signet::form_fill::FillError::FieldMissing,
@@ -90,17 +103,26 @@ fn agent_visible_surfaces_carry_zero_value_bytes() {
 
     // THE PROOF: the secret marker appears NOWHERE in any agent-visible
     // surface, while the fill DID execute (output exists with content).
-    assert!(!captured.contains(SECRET), "zero secret bytes in agent-visible surfaces");
+    assert!(
+        !captured.contains(SECRET),
+        "zero secret bytes in agent-visible surfaces"
+    );
     assert!(!captured.contains("ZXQ-"), "not even the marker prefix");
     assert!(output.exists(), "the fill genuinely executed");
-    assert!(std::fs::metadata(&output).unwrap().len() > 100, "real output produced");
+    assert!(
+        std::fs::metadata(&output).unwrap().len() > 100,
+        "real output produced"
+    );
 
     // And the inverse control: the document itself DOES contain the
     // secret — proving the scan would catch leakage if it existed.
     let document_bytes = std::fs::read(&output).unwrap();
     let document_text = String::from_utf8_lossy(&document_bytes);
     assert!(
-        document_text.contains(SECRET) || document_bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()),
+        document_text.contains(SECRET)
+            || document_bytes
+                .windows(SECRET.len())
+                .any(|w| w == SECRET.as_bytes()),
         "control: the secret really is in the user document — scans are meaningful"
     );
 }
@@ -110,10 +132,18 @@ fn agent_visible_surfaces_carry_zero_value_bytes() {
 #[test]
 fn no_incidental_logging_machinery() {
     for module in ["fill_approval.rs", "form_fill.rs"] {
-        let source = std::fs::read_to_string(format!("{}/src/{}", env!("CARGO_MANIFEST_DIR"), module)).unwrap();
-        let code: String = source.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        let source =
+            std::fs::read_to_string(format!("{}/src/{}", env!("CARGO_MANIFEST_DIR"), module))
+                .unwrap();
+        let code: String = source
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect();
         for forbidden in ["println!", "eprintln!", "log::", "tracing::", "dbg!"] {
-            assert!(!code.contains(forbidden), "{module} has no {forbidden} — nothing to leak through");
+            assert!(
+                !code.contains(forbidden),
+                "{module} has no {forbidden} — nothing to leak through"
+            );
         }
     }
 }
