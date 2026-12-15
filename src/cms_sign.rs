@@ -35,11 +35,15 @@ pub enum CmsError {
 struct CryptProv {
     handle: usize,
     container: Vec<u16>,
+    persistent: bool,
 }
 impl Drop for CryptProv {
     fn drop(&mut self) {
         unsafe {
             CryptReleaseContext(self.handle, 0);
+            if self.persistent {
+                return;
+            }
             // Delete the transient keyset: everything in it is ephemeral
             // synthetic material with no value after the operation.
             let mut scratch = 0usize;
@@ -82,6 +86,12 @@ pub struct SyntheticSigner {
     _provider: CryptProv,
 }
 
+const PERSISTENT_CONTAINER: &str = "signet-synthetic-cli-proof";
+
+fn wide_container(name: &str) -> Vec<u16> {
+    name.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 impl SyntheticSigner {
     /// Generate the ephemeral identity. Subject is fixed and visibly
     /// synthetic â€” no real identity value may ever be used here.
@@ -113,19 +123,93 @@ impl SyntheticSigner {
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
         );
+        Self::generate_in(&container_name, false)
+    }
+
+    /// Open or create the persistent CLI-proof signer: one synthetic key
+    /// survives across preview/execute invocations so certificate continuity
+    /// is honestly validatable. Throwaway material, clearly named.
+    pub fn generate_persistent() -> Result<Self, CmsError> {
+        Self::generate_in(PERSISTENT_CONTAINER, true)
+    }
+
+    /// Rebuild a signer over the persistent key with the exact certificate
+    /// DER embedded in the reviewed plan — continuity is byte-exact.
+    pub fn persistent_with_certificate(certificate_der: &[u8]) -> Result<Self, CmsError> {
+        let wide = wide_container(PERSISTENT_CONTAINER);
+        let mut provider = 0usize;
+        let acquired = unsafe {
+            CryptAcquireContextW(&mut provider, wide.as_ptr(), ptr::null(), PROV_RSA_AES, 0)
+        };
+        if acquired == 0 {
+            return Err(CmsError::PlatformFailed("acquire-existing", unsafe {
+                GetLastError()
+            }));
+        }
+        let provider = CryptProv {
+            handle: provider,
+            container: wide,
+            persistent: true,
+        };
+        let mut key = 0usize;
+        let got = unsafe {
+            windows_sys::Win32::Security::Cryptography::CryptGetUserKey(
+                provider.handle,
+                AT_SIGNATURE,
+                &mut key,
+            )
+        };
+        if got == 0 {
+            return Err(CmsError::PlatformFailed("getuserkey", unsafe {
+                GetLastError()
+            }));
+        }
+        let cert = unsafe {
+            windows_sys::Win32::Security::Cryptography::CertCreateCertificateContext(
+                X509_ASN_ENCODING,
+                certificate_der.as_ptr(),
+                certificate_der.len() as u32,
+            )
+        };
+        if cert.is_null() {
+            return Err(CmsError::PlatformFailed("cert-import", unsafe {
+                GetLastError()
+            }));
+        }
+        Ok(Self {
+            certificate: CertContext(cert),
+            _key: CryptKey(key),
+            _provider: provider,
+        })
+    }
+
+    fn generate_in(container_name: &str, persistent: bool) -> Result<Self, CmsError> {
         let container_wide: Vec<u16> = container_name
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
         let mut provider = 0usize;
         let acquired = unsafe {
-            CryptAcquireContextW(
+            // open-or-create: persistent containers survive across processes,
+            // so NEWKEYSET alone would fail on every run after the first
+            let open = CryptAcquireContextW(
                 &mut provider,
                 container_wide.as_ptr(),
                 ptr::null(),
                 PROV_RSA_AES,
-                CRYPT_NEWKEYSET,
-            )
+                0,
+            );
+            if open != 0 {
+                open
+            } else {
+                CryptAcquireContextW(
+                    &mut provider,
+                    container_wide.as_ptr(),
+                    ptr::null(),
+                    PROV_RSA_AES,
+                    CRYPT_NEWKEYSET,
+                )
+            }
         };
         if acquired == 0 {
             return Err(CmsError::PlatformFailed("acquire", unsafe {
@@ -135,15 +219,26 @@ impl SyntheticSigner {
         let provider = CryptProv {
             handle: provider,
             container: container_wide.clone(),
+            persistent,
         };
 
         let mut key = 0usize;
         // RSA-2048: key size in the upper 16 bits of the flags word.
         let generated = unsafe { CryptGenKey(provider.handle, AT_SIGNATURE, 2048 << 16, &mut key) };
         if generated == 0 {
-            return Err(CmsError::PlatformFailed("genkey", unsafe {
-                GetLastError()
-            }));
+            // persistent containers reuse their existing key across processes
+            let got = unsafe {
+                windows_sys::Win32::Security::Cryptography::CryptGetUserKey(
+                    provider.handle,
+                    AT_SIGNATURE,
+                    &mut key,
+                )
+            };
+            if got == 0 {
+                return Err(CmsError::PlatformFailed("genkey", unsafe {
+                    GetLastError()
+                }));
+            }
         }
         let key = CryptKey(key);
 

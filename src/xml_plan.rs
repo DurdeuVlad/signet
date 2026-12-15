@@ -33,6 +33,11 @@ pub struct XmlPlan {
     /// Fingerprint of the signer certificate at preview time — execute
     /// fails closed if the resolved certificate differs.
     pub certificate_sha256: String,
+    /// The exact certificate DER (base64) reviewed at preview time. Public
+    /// artifact, never private key material: execute rebuilds the signer
+    /// over the persistent synthetic key with these exact bytes so the
+    /// fingerprint binding survives process boundaries.
+    pub certificate_der_b64: String,
     pub output_identity: Option<String>,
     pub expires_at_epoch: u64,
     /// Honest policy scope — mechanism proof, never recipient acceptance.
@@ -123,6 +128,7 @@ pub fn preview_sign(
         signature_method: crate::xml_sign::RSA_SHA256_ALG.to_string(),
         digest_method: crate::xml_sign::SHA256_ALG.to_string(),
         certificate_sha256: cert_hash,
+        certificate_der_b64: base64_encode(certificate_der),
         output_identity,
         expires_at_epoch: now_epoch + XML_PLAN_TTL_SECONDS,
         profile_scope: "mechanism-proof-no-recipient-profile".to_string(),
@@ -185,4 +191,61 @@ pub fn plan_from_json(text: &str) -> Result<XmlPlan, XmlPlanError> {
         return Err(XmlPlanError::Malformed);
     }
     serde_json::from_str(text).map_err(|_| XmlPlanError::Malformed)
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut buf = [0u8; 3];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let n = u32::from(buf[0]) << 16 | u32::from(buf[1]) << 8 | u32::from(buf[2]);
+        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn base64_decode(text: &str) -> Result<Vec<u8>, XmlPlanError> {
+    fn val(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some(u32::from(b - b'A')),
+            b'a'..=b'z' => Some(u32::from(b - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(b - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for &b in text.as_bytes() {
+        if b == b'=' || b == b'\n' || b == b'\r' || b == b' ' {
+            continue;
+        }
+        let v = val(b).ok_or(XmlPlanError::Malformed)?;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Decode the plan-embedded certificate DER.
+pub fn plan_certificate_der(plan: &XmlPlan) -> Result<Vec<u8>, XmlPlanError> {
+    base64_decode(&plan.certificate_der_b64)
 }
