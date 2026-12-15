@@ -117,7 +117,9 @@ enum Invocation {
         output: PathBuf,
         plan_out: Option<PathBuf>,
     },
-
+    CertExport {
+        plan: PathBuf,
+    },
     FormPreview {
         input: PathBuf,
         mapping: PathBuf,
@@ -182,6 +184,7 @@ fn main() -> ExitCode {
                 output,
                 plan_out,
             } => cert_export_preview(fixture, fingerprint, output, plan_out, json),
+            Invocation::CertExport { plan } => cert_export(plan, json),
             Invocation::FormPreview {
                 input,
                 mapping,
@@ -425,6 +428,18 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         return parse_cert_export_preview(&positional[2..])
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("cert-export-preview"));
+    }
+    if positional.len() == 4
+        && first == Some(OsStr::new("cert"))
+        && positional[1].as_os_str() == OsStr::new("export")
+        && positional[2].as_os_str() == OsStr::new("--plan")
+    {
+        return Ok((
+            Invocation::CertExport {
+                plan: PathBuf::from(positional[3].as_os_str()),
+            },
+            json,
+        ));
     }
     if positional.len() >= 2
         && first == Some(OsStr::new("cert"))
@@ -880,6 +895,68 @@ fn cert_export_preview(
         ),
         json,
     )
+}
+
+/// Export executes only against a revalidated plan: fixture content
+/// unchanged, certificate resolvable exactly once, destination still
+/// absent. The write carries public certificate bytes only — fixtures
+/// contain no key material and nothing here could reach it if they did.
+fn cert_export(plan: PathBuf, json: bool) -> ExitCode {
+    let fail = |reason: &'static str| {
+        emit(
+            ResultEnvelope::failure(
+                "cert-export",
+                SemanticError::with_code(ErrorKind::InvalidInput, reason),
+            ),
+            json,
+        )
+    };
+    let Ok(plan_text) = std::fs::read_to_string(&plan) else {
+        return fail("cert-export-plan-unreadable");
+    };
+    if plan_text.len() > 64 * 1024 {
+        return fail("cert-export-plan-oversized");
+    }
+    let Ok(plan_json) = serde_json::from_str::<serde_json::Value>(&plan_text) else {
+        return fail("cert-export-plan-malformed");
+    };
+    if plan_json["schema"] != "signet.cert.export.plan.v1" {
+        return fail("cert-export-plan-malformed");
+    }
+    let (Some(fixture), Some(fixture_sha256), Some(fingerprint), Some(output)) = (
+        plan_json["fixture"].as_str(),
+        plan_json["fixture_sha256"].as_str(),
+        plan_json["fingerprint"].as_str(),
+        plan_json["output"].as_str(),
+    ) else {
+        return fail("cert-export-plan-malformed");
+    };
+    let output_path = PathBuf::from(output);
+    match signet::token::export_revalidate(
+        std::path::Path::new(fixture),
+        fixture_sha256,
+        fingerprint,
+        &output_path,
+    ) {
+        Ok(der) => {
+            if signet::publish::publish_new_file(&output_path, &der).is_err() {
+                return fail("cert-export-publish-failed");
+            }
+            emit(
+                ResultEnvelope::success(
+                    "cert-export",
+                    ResultData::CertExport {
+                        fingerprint: fingerprint.into(),
+                        output: output.into(),
+                        byte_length: der.len(),
+                    },
+                    &[],
+                ),
+                json,
+            )
+        }
+        Err(error) => fail(error.reason()),
+    }
 }
 
 fn parse_cert_inspect(args: &[OsString]) -> Option<Invocation> {
