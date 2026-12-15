@@ -30,6 +30,7 @@ pub mod launcher;
 pub mod link_verify;
 pub mod local_boundary;
 pub mod mcp;
+pub mod net_diag;
 pub mod netfetch;
 pub mod netpolicy;
 pub mod output_safety;
