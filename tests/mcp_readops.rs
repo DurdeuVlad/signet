@@ -24,8 +24,6 @@ fn line(json: &str) -> Vec<u8> {
     bytes
 }
 
-const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
-
 fn exchange(frames: &[String]) -> String {
     let mut child = server();
     let mut stdin = child.stdin.take().unwrap();
@@ -85,7 +83,7 @@ fn semantic_results_match_cli() {
     // MCP result for the same path.
     let mut extra = r#","name":"pdf_verify_run","arguments":{"path":""#.to_string();
     extra.push_str(&path_str.replace("\\", "/"));
-    extra.push_str("\"");
+    extra.push('"');
     let call = request(5, "tools/call", &extra);
     let mcp = exchange(&[call]);
     // Both must report input-unreadable-equivalent failure, not success.
