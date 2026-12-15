@@ -101,7 +101,9 @@ pub fn stage_binary(candidate: &Path, staging_dir: &Path) -> Result<StagingRecei
         let _ = std::fs::remove_file(&target);
         return Err(StagingError::VerificationFailed);
     }
-    let len = std::fs::metadata(&target).map_err(|_| StagingError::Io)?.len();
+    let len = std::fs::metadata(&target)
+        .map_err(|_| StagingError::Io)?
+        .len();
     Ok(StagingReceipt {
         candidate_sha256: candidate_hash,
         staged_path: target.display().to_string(),
