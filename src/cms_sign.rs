@@ -1,14 +1,14 @@
 //! Windows-native detached CMS signing (02.03): the exact counterpart of
 //! the verifier's CryptVerifyDetachedMessageSignature path. A synthetic
 //! self-signed certificate is generated ephemerally for test-token
-//! operations — real cryptography, honestly trustless: the signature
+//! operations â€” real cryptography, honestly trustless: the signature
 //! proves byte-range integrity, never identity or trust. No private key
 //! material ever leaves this module; handles are RAII-released and the
 //! temporary key container is deleted on drop.
 //!
 //! The certificate is self-signed and ephemeral by design. Anything
 //! claiming chain-of-trust validation on top of this primitive would be
-//! fabrication — trust remains `not_checked` exactly as the verifier
+//! fabrication â€” trust remains `not_checked` exactly as the verifier
 //! reports it.
 
 use std::ptr;
@@ -25,7 +25,7 @@ use windows_sys::Win32::Security::Cryptography::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CmsError {
-    /// A platform crypto call failed — reported honestly, never retried
+    /// A platform crypto call failed â€” reported honestly, never retried
     /// automatically. Carries the stage and OS error for diagnosis.
     PlatformFailed(&'static str, u32),
     /// The produced blob is empty or structurally implausible.
@@ -84,13 +84,13 @@ pub struct SyntheticSigner {
 
 impl SyntheticSigner {
     /// Generate the ephemeral identity. Subject is fixed and visibly
-    /// synthetic — no real identity value may ever be used here.
+    /// synthetic â€” no real identity value may ever be used here.
     pub fn generate() -> Result<Self, CmsError> {
         // Legacy CAPI with a random transient key container: the only
         // path where CertCreateSelfSignCertificate + CryptSignMessage
         // compose without documented hangs (memory-only CNG keys hang
         // the self-sign call). The container transiently exists in the
-        // user profile keyset directory for the operation's lifetime —
+        // user profile keyset directory for the operation's lifetime â€”
         // it holds only throwaway synthetic material, is clearly named,
         // and is deleted on drop (a hard crash can leak it as harmless
         // litter; that is documented, not hidden).
@@ -203,7 +203,7 @@ impl SyntheticSigner {
             rgProvParam: ptr::null_mut(),
             dwKeySpec: AT_SIGNATURE,
         };
-        // SHA-256 for the certificate self-signature too — the default
+        // SHA-256 for the certificate self-signature too â€” the default
         // would be legacy SHA-1, which third-party verifiers flag.
         let mut cert_algorithm =
             windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
@@ -234,22 +234,12 @@ impl SyntheticSigner {
         })
     }
 
-    /// DER bytes of the signer's certificate — batch certificate
-    /// binding compares exactly these bytes' digest against the manifest.
-    pub fn certificate_der(&self) -> Vec<u8> {
-        let context = self.certificate.0;
-        let info = unsafe { &*context };
-        unsafe {
-            std::slice::from_raw_parts(info.pbCertEncoded, info.cbCertEncoded as usize).to_vec()
-        }
-    }
-
     /// Produce a detached PKCS#7/CMS SignedData over the given content
-    /// buffers with SHA-256. The content is never embedded — exactly the
+    /// buffers with SHA-256. The content is never embedded â€” exactly the
     /// adbe.pkcs7.detached form PDF signing requires and the verifier's
     /// two-buffer verification consumes.
     /// Produce an encapsulated PKCS#7/CMS SignedData over the given
-    /// content — the content rides inside the message (the P7M shape).
+    /// content â€” the content rides inside the message (the P7M shape).
     /// Exists for fixture generation; the round-trip extraction tests
     /// depend on byte-exact recovery of whatever is embedded here.
     pub fn sign_encapsulated(&self, content: &[u8]) -> Result<Vec<u8>, CmsError> {
@@ -257,10 +247,10 @@ impl SyntheticSigner {
     }
 
     /// Raw RSASSA-PKCS1-v1_5 signature over the SHA-256 digest of
-    /// `data` — the primitive XMLDSig requires, distinct from the CMS
+    /// `data` â€” the primitive XMLDSig requires, distinct from the CMS
     /// envelope forms. CAPI returns the signature little-endian; the
     /// caller receives the big-endian form XMLDSig and RSA standards use.
-    /// Byte-range proof only — never identity or trust.
+    /// Byte-range proof only â€” never identity or trust.
     pub fn sign_rsa_sha256(&self, data: &[u8]) -> Result<Vec<u8>, CmsError> {
         use sha2::Digest as _;
         let digest = sha2::Sha256::digest(data);
@@ -322,7 +312,7 @@ impl SyntheticSigner {
         Ok(signature)
     }
 
-    /// The certificate's DER bytes — public material only, for
+    /// The certificate's DER bytes â€” public material only, for
     /// inspection, comparison and fixture composition.
     pub fn certificate_der(&self) -> Result<Vec<u8>, CmsError> {
         let context = unsafe { &*self.certificate.0 };
@@ -356,7 +346,7 @@ impl SyntheticSigner {
             dwMsgEncodingType: X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
             pSigningCert: cert,
             HashAlgorithm: hash_algorithm,
-            // cMsgCert zero means NO certificates are embedded — the
+            // cMsgCert zero means NO certificates are embedded â€” the
             // verifier could never establish the signer key. The signer
             // certificate must ride inside the message.
             cMsgCert: 1,
@@ -416,7 +406,7 @@ impl SyntheticSigner {
 
 /// Verify an RSASSA-PKCS1-v1_5 SHA-256 signature against the public key
 /// of a DER-encoded certificate. Uses a fresh ephemeral provider context
-/// — verification touches no persistent key material. Input signature is
+/// â€” verification touches no persistent key material. Input signature is
 /// big-endian (XMLDSig/RSA standard); CAPI receives it little-endian.
 pub fn verify_rsa_sha256(cert_der: &[u8], data: &[u8], signature: &[u8]) -> Result<bool, CmsError> {
     use sha2::Digest as _;
@@ -427,7 +417,7 @@ pub fn verify_rsa_sha256(cert_der: &[u8], data: &[u8], signature: &[u8]) -> Resu
             ptr::null(),
             ptr::null(),
             PROV_RSA_AES,
-            0xF000_0000, // CRYPT_VERIFYCONTEXT — no keyset access
+            0xF000_0000, // CRYPT_VERIFYCONTEXT â€” no keyset access
         )
     };
     if acquired == 0 {

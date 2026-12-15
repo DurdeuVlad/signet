@@ -56,7 +56,25 @@ pub fn execute_batch(
     signer: &SyntheticSigner,
     on_error_stop: bool,
 ) -> BatchExecution {
-    let signer_cert_sha256 = sha256_hex(&signer.certificate_der());
+    let signer_cert_sha256 = match signer.certificate_der() {
+        Ok(der) => sha256_hex(&der),
+        Err(_) => {
+            // a signer whose certificate cannot encode blocks every item —
+            // evidence must never carry a fabricated fingerprint
+            let receipts = manifest
+                .items
+                .iter()
+                .map(|item| ItemReceipt {
+                    item_id: item.item_id.clone(),
+                    input_sha256: String::new(),
+                    output_sha256: None,
+                    state: "blocked".to_string(),
+                    detail: Some("signer-certificate-unavailable".to_string()),
+                })
+                .collect();
+            return summarize(receipts);
+        }
+    };
     let mut receipts = Vec::new();
     let mut halted = false;
     for item in &manifest.items {
