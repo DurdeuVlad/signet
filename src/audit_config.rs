@@ -70,9 +70,7 @@ fn canonical(config_present: bool, current: &Option<AuditConfig>) -> String {
 /// configured — disabled by absence), not an error. An invalid file IS
 /// an error: silent fallback would fabricate a configuration the user
 /// never chose.
-pub fn preview_audit_config(
-    path: &std::path::Path,
-) -> Result<AuditPreview, AuditError> {
+pub fn preview_audit_config(path: &std::path::Path) -> Result<AuditPreview, AuditError> {
     use sha2::Digest as _;
     let (config_present, current) = match std::fs::read_to_string(path) {
         Ok(text) => {

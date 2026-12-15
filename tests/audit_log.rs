@@ -41,7 +41,11 @@ fn mandatory_intent_failure_stops_before_operation() {
     let dir = workspace("mandatory");
     let blocked_path = dir.join("nonexistent-parent").join("audit.log");
     let mut operation_ran = false;
-    let gate = record_intent(AuditMode::Mandatory, &blocked_path, &record(RecordKind::Intent, "c1"));
+    let gate = record_intent(
+        AuditMode::Mandatory,
+        &blocked_path,
+        &record(RecordKind::Intent, "c1"),
+    );
     assert!(gate.is_err(), "mandatory write failure is an error");
     // The operation pattern: only run when the gate succeeds.
     if gate.is_ok() {
@@ -50,8 +54,12 @@ fn mandatory_intent_failure_stops_before_operation() {
     assert!(!operation_ran, "operation never runs when intent fails");
     // Successful mandatory write: recorded and parseable.
     let good_path = dir.join("audit.log");
-    let gate = record_intent(AuditMode::Mandatory, &good_path, &record(RecordKind::Intent, "c1"))
-        .expect("writes");
+    let gate = record_intent(
+        AuditMode::Mandatory,
+        &good_path,
+        &record(RecordKind::Intent, "c1"),
+    )
+    .expect("writes");
     assert!(gate.intent_recorded);
     let line = std::fs::read_to_string(&good_path).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
@@ -65,19 +73,31 @@ fn mandatory_intent_failure_stops_before_operation() {
 fn optional_failure_appears_in_receipt_without_blocking() {
     let dir = workspace("optional");
     let blocked_path = dir.join("nonexistent-parent").join("audit.log");
-    let gate = record_intent(AuditMode::Optional, &blocked_path, &record(RecordKind::Intent, "c2"))
-        .expect("optional never hard-fails");
+    let gate = record_intent(
+        AuditMode::Optional,
+        &blocked_path,
+        &record(RecordKind::Intent, "c2"),
+    )
+    .expect("optional never hard-fails");
     assert!(gate.optional_write_failed, "receipt carries the failure");
     assert!(!gate.intent_recorded);
     // Successful optional write records.
     let good_path = dir.join("audit.log");
-    let gate = record_intent(AuditMode::Optional, &good_path, &record(RecordKind::Intent, "c2"))
-        .unwrap();
+    let gate = record_intent(
+        AuditMode::Optional,
+        &good_path,
+        &record(RecordKind::Intent, "c2"),
+    )
+    .unwrap();
     assert!(gate.intent_recorded && !gate.optional_write_failed);
     // Disabled: explicit skip, zero writes.
     let disabled_path = dir.join("never.log");
-    let gate = record_intent(AuditMode::Disabled, &disabled_path, &record(RecordKind::Intent, "c2"))
-        .unwrap();
+    let gate = record_intent(
+        AuditMode::Disabled,
+        &disabled_path,
+        &record(RecordKind::Intent, "c2"),
+    )
+    .unwrap();
     assert!(!gate.intent_recorded);
     assert!(!disabled_path.exists(), "disabled writes nothing");
 }
@@ -88,7 +108,12 @@ fn optional_failure_appears_in_receipt_without_blocking() {
 fn intent_without_outcome_is_the_honest_crash_shape() {
     let dir = workspace("crash");
     let path = dir.join("audit.log");
-    record_intent(AuditMode::Mandatory, &path, &record(RecordKind::Intent, "crash-1")).unwrap();
+    record_intent(
+        AuditMode::Mandatory,
+        &path,
+        &record(RecordKind::Intent, "crash-1"),
+    )
+    .unwrap();
     // Simulated crash: no outcome ever written.
     let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
         .unwrap()
@@ -97,11 +122,24 @@ fn intent_without_outcome_is_the_honest_crash_shape() {
         .collect();
     assert_eq!(lines.len(), 1, "exactly the intent survives");
     assert_eq!(lines[0]["kind"], "intent");
-    assert!(lines[0]["status"].is_null(), "intent carries no outcome status");
+    assert!(
+        lines[0]["status"].is_null(),
+        "intent carries no outcome status"
+    );
     // A reconciler can distinguish completed operations: append a second
     // operation with BOTH records — correlation linkage separates them.
-    record_intent(AuditMode::Mandatory, &path, &record(RecordKind::Intent, "ok-2")).unwrap();
-    record_outcome(AuditMode::Mandatory, &path, &record(RecordKind::Outcome, "ok-2")).unwrap();
+    record_intent(
+        AuditMode::Mandatory,
+        &path,
+        &record(RecordKind::Intent, "ok-2"),
+    )
+    .unwrap();
+    record_outcome(
+        AuditMode::Mandatory,
+        &path,
+        &record(RecordKind::Outcome, "ok-2"),
+    )
+    .unwrap();
     let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
         .unwrap()
         .lines()
@@ -109,12 +147,18 @@ fn intent_without_outcome_is_the_honest_crash_shape() {
         .collect();
     let outcomes: Vec<_> = lines.iter().filter(|l| l["kind"] == "outcome").collect();
     assert_eq!(outcomes.len(), 1);
-    assert_eq!(outcomes[0]["correlation"], "ok-2", "correlation links intent to outcome");
+    assert_eq!(
+        outcomes[0]["correlation"], "ok-2",
+        "correlation links intent to outcome"
+    );
     // The crashed correlation has no outcome — detectable mechanically.
     let crash_has_outcome = lines
         .iter()
         .any(|l| l["correlation"] == "crash-1" && l["kind"] == "outcome");
-    assert!(!crash_has_outcome, "crashed operation is mechanically distinguishable");
+    assert!(
+        !crash_has_outcome,
+        "crashed operation is mechanically distinguishable"
+    );
 }
 
 /// A03: no secret material — the record struct has no PIN/key/content
@@ -124,7 +168,8 @@ fn records_carry_no_secret_material() {
     let serialized = signet::audit_log::serialize_record(&record(RecordKind::Outcome, "c"));
     assert!(!serialized.contains("pin") && !serialized.contains("PIN"));
     assert!(!serialized.contains("key") || serialized.contains("monkey") == false);
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/audit_log.rs")).unwrap();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/audit_log.rs")).unwrap();
     let struct_body = source.split("pub struct AuditRecord").nth(1).unwrap();
     let fields = struct_body.split('}').next().unwrap();
     for forbidden in ["pin", "password", "secret", "private_key", "content_bytes"] {
@@ -141,7 +186,11 @@ fn records_are_durable_and_exact() {
     append_record(&path, &r).unwrap();
     append_record(&path, &r).unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(content.lines().count(), 2, "appends accumulate, never overwrite");
+    assert_eq!(
+        content.lines().count(),
+        2,
+        "appends accumulate, never overwrite"
+    );
     for line in content.lines() {
         let _: serde_json::Value = serde_json::from_str(line).expect("every line parses");
     }

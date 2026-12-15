@@ -56,10 +56,7 @@ pub fn serialize_record(record: &AuditRecord) -> String {
 /// Append one record line durably: write through, flush, and sync the
 /// file before reporting success. A record that did not reach stable
 /// storage is not a record — failure surfaces honestly.
-pub fn append_record(
-    path: &std::path::Path,
-    record: &AuditRecord,
-) -> Result<(), AuditWriteError> {
+pub fn append_record(path: &std::path::Path, record: &AuditRecord) -> Result<(), AuditWriteError> {
     use std::io::Write as _;
     let mut line = serialize_record(record);
     line.push('\n');
