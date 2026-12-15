@@ -90,11 +90,15 @@ impl SyntheticSigner {
     /// Generate an identity whose certificate expires at the given UTC
     /// instant — test evidence for expiry-window logic needs certificates
     /// before, within and beyond policy windows.
-    pub fn generate_expiring_at(end: windows_sys::Win32::Foundation::SYSTEMTIME) -> Result<Self, CmsError> {
+    pub fn generate_expiring_at(
+        end: windows_sys::Win32::Foundation::SYSTEMTIME,
+    ) -> Result<Self, CmsError> {
         Self::generate_inner(Some(end))
     }
 
-    fn generate_inner(end: Option<windows_sys::Win32::Foundation::SYSTEMTIME>) -> Result<Self, CmsError> {
+    fn generate_inner(
+        end: Option<windows_sys::Win32::Foundation::SYSTEMTIME>,
+    ) -> Result<Self, CmsError> {
         // Legacy CAPI with a random transient key container: the only
         // path where CertCreateSelfSignCertificate + CryptSignMessage
         // compose without documented hangs (memory-only CNG keys hang

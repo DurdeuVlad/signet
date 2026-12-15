@@ -97,7 +97,8 @@ pub fn disclose_online_lookup() -> OnlineLookupDisclosure {
     OnlineLookupDisclosure {
         endpoint: "https://digisign.ro/".into(),
         method: "HTTPS GET".into(),
-        data_sent: "none — bare document request, no parameters, no identity or certificate data".into(),
+        data_sent: "none — bare document request, no parameters, no identity or certificate data"
+            .into(),
         performed: false,
     }
 }
@@ -191,8 +192,8 @@ pub fn preview_renewal_full(
     disclose_online: bool,
 ) -> Result<RenewalPreview, RenewalPreviewError> {
     use sha2::Digest as _;
-    let not_after =
-        certificate_not_after_epoch(certificate_der).ok_or(RenewalPreviewError::CertificateMalformed)?;
+    let not_after = certificate_not_after_epoch(certificate_der)
+        .ok_or(RenewalPreviewError::CertificateMalformed)?;
     let seconds_remaining = not_after - captured_at_epoch;
     let days_remaining = seconds_remaining.div_euclid(86_400);
     let expiry_state = if seconds_remaining < 0 {
@@ -227,7 +228,11 @@ pub fn preview_renewal_full(
         eligibility_basis: basis,
         renewal_status: "not_started",
         provider_guidance: bundled_provider_guidance(captured_at_epoch),
-        online_lookup: if disclose_online { Some(disclose_online_lookup()) } else { None },
+        online_lookup: if disclose_online {
+            Some(disclose_online_lookup())
+        } else {
+            None
+        },
         preview_network_access: false,
         preview_browser_opened: false,
         preview_token_session: false,
