@@ -370,6 +370,71 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
         },
         {
+            "name": "token_inspect",
+            "title": "Inspect a token fixture's public metadata",
+            "description": "Read one byte snapshot of a local token fixture file and report the same unauthenticated discovery facts as the CLI token-list: token and certificate metadata hints, never possession or authorization evidence. Offline, read-only, no token hardware access. Arguments: path (string, absolute local fixture path) — no other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {"path": {"type": "string", "maxLength": 1024}}
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "certificate_inspect",
+            "title": "Select and inspect one certificate in a token fixture",
+            "description": "Report the selection result for one certificate fingerprint within a token fixture — the exact CLI token-select semantics: unambiguous-match or honest ambiguity/absence. Offline, read-only, no token access. Arguments: path (string), certificate_sha256 (64 lowercase hex chars); optional token_selector (64 lowercase hex). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "certificate_sha256"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "certificate_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                    "token_selector": {"type": "string", "minLength": 64, "maxLength": 64}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "certificate_export_preview",
+            "title": "Preview a public certificate export without writing",
+            "description": "Validate one certificate selection within a token fixture and report what an export would write — fingerprint, byte length, destination, no-overwrite status — WITHOUT any persistent write or token access. Preview is not execution and grants no authority. Arguments: path, certificate_sha256, output (absolute local destination). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "certificate_sha256", "output"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "certificate_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                    "output": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "certificate_export_execute",
+            "title": "Export one public certificate from a token fixture",
+            "description": "Execute the public-certificate export exactly as the CLI token export-certificate verb: validates the selection, writes the public certificate DER atomically without overwrite, never exports private key material. Authorization honesty: no interactive approval chain exists for export in the CLI contract, so when a verifiable approval reference is absent this returns authorization-unavailable rather than degrading to unauthenticated execution. Arguments: path, certificate_sha256, output; optional approval (string, reserved). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "certificate_sha256", "output"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "certificate_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                    "output": {"type": "string", "maxLength": 1024},
+                    "approval": {"type": "string", "maxLength": 256}
+                }
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
             "name": "identity_token_preview",
             "title": "Preview identity token link",
             "description": "Report the token-link state for a catalog identity WITHOUT any token access: whether the identity exists and carries binding hints. Live token discovery is unsupported; this preview never opens sessions, never reads PINs, never probes hardware. Arguments: identity_id (string) — no other properties accepted.",
@@ -436,6 +501,15 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "xml_preview" | "xml_execute") {
         return call_xml_tool(name, params, id);
+    }
+    if matches!(
+        name,
+        "token_inspect"
+            | "certificate_inspect"
+            | "certificate_export_preview"
+            | "certificate_export_execute"
+    ) {
+        return call_certificate_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -664,6 +738,146 @@ fn call_xml_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
         }
         Err(error) => fail(error.reason()),
     }
+}
+
+/// Certificate tools: the exact CLI token-fixture service machinery —
+/// discovery, selection, export — over bounded local fixture files only.
+/// No token hardware, no network, no credential access. The execute path
+/// honors the MCP authorization contract: no interactive approval chain
+/// exists for export, so absent a verifiable approval reference the tool
+/// reports authorization-unavailable rather than degrading.
+fn call_certificate_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    if name == "token_inspect" {
+        if arguments.keys().any(|k| k.as_str() != "path") {
+            return invalid_params(id, "unexpected-argument");
+        }
+        return match crate::token::discover_fixture(std::path::Path::new(&path)) {
+            Ok(report) => {
+                let text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
+            }
+            Err(error) => fail(match error {
+                crate::token::TokenError::Open(_) => "fixture-open-failed",
+                crate::token::TokenError::ReadFailed => "fixture-read-failed",
+                crate::token::TokenError::InvalidFixture => "fixture-invalid",
+                crate::token::TokenError::NoToken => "token-absent",
+                crate::token::TokenError::AmbiguousToken => "token-ambiguous",
+            }),
+        };
+    }
+    let certificate = match arguments.get("certificate_sha256") {
+        Some(Value::String(value)) if value.len() == 64 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-certificate"),
+    };
+    if name == "certificate_inspect" {
+        let token_selector = match arguments.get("token_selector") {
+            None => None,
+            Some(Value::String(value)) if value.len() == 64 => Some(value.clone()),
+            _ => return invalid_params(id, "missing-or-invalid-selector"),
+        };
+        if arguments
+            .keys()
+            .any(|k| !matches!(k.as_str(), "path" | "certificate_sha256" | "token_selector"))
+        {
+            return invalid_params(id, "unexpected-argument");
+        }
+        return match crate::token::select_fixture(
+            std::path::Path::new(&path),
+            &certificate,
+            token_selector.as_deref(),
+        ) {
+            Ok(report) => {
+                let text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
+            }
+            Err(error) => fail(error.reason()),
+        };
+    }
+    let output = match arguments.get("output") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-output"),
+    };
+    if !scope_permits_new_file(std::path::Path::new(&output)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    if name == "certificate_export_preview" {
+        if arguments
+            .keys()
+            .any(|k| !matches!(k.as_str(), "path" | "certificate_sha256" | "output"))
+        {
+            return invalid_params(id, "unexpected-argument");
+        }
+        // preview validates the selection exactly as execute would, but
+        // performs no write and reports destination state honestly
+        let exists = std::path::Path::new(&output).exists();
+        return match crate::token::select_fixture(std::path::Path::new(&path), &certificate, None) {
+            Ok(report) => {
+                let payload = json!({
+                    "selection": report,
+                    "output": output,
+                    "destination_exists": exists,
+                    "would_write": !exists,
+                    "preview_not_execution": true,
+                    "private_key_exported": false
+                });
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                    false,
+                )
+            }
+            Err(error) => fail(error.reason()),
+        };
+    }
+    // certificate_export_execute — the authorization contract applies:
+    // approval must originate interactively in the CLI; no such chain
+    // exists for export, so a verifiable reference cannot be produced and
+    // the honest result is authorization-unavailable. Unknown approval
+    // strings are refused identically — there is no default-permit path.
+    if arguments.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "path" | "certificate_sha256" | "output" | "approval"
+        )
+    }) {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let payload = json!({
+        "error": "authorization-unavailable",
+        "detail": "no interactive approval chain exists for certificate export; execution through MCP is structurally unavailable until one lands. The CLI token export-certificate verb remains the supported path.",
+        "executed": false
+    });
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+        false,
+    )
 }
 
 /// Identity tools: same semantics as the CLI envelope — catalog entries
