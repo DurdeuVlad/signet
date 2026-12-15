@@ -5,6 +5,7 @@ pub mod certchain;
 pub mod cms_envelope;
 pub mod cms_sign;
 pub mod diagnostics;
+pub mod encrypt_preview;
 pub mod envelopes;
 pub mod file_hash;
 pub mod identity;
