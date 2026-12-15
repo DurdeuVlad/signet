@@ -118,7 +118,10 @@ fn tools_list_exposes_exactly_the_supported_operations() {
         [
             "signet_describe_contracts",
             "pdf_verify_inspect",
-            "pdf_verify_run"
+            "pdf_verify_run",
+            "document_preview",
+            "identity_list",
+            "identity_token_preview"
         ]
     );
     assert_eq!(tools[1]["inputSchema"]["additionalProperties"], false);
