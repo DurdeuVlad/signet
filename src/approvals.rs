@@ -62,7 +62,11 @@ impl RegistryLock {
         std::fs::create_dir_all(directory).map_err(|_| ApprovalError::RegistryUnavailable)?;
         let path = lock_file(directory);
         for _attempt in 0..100 {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
                 Ok(_guard) => return Ok(Self(path)),
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
             }
