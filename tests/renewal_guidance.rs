@@ -38,9 +38,18 @@ fn guidance_displays_source_url_and_retrieval_date() {
     let preview = preview_renewal_full(&der, None, CAPTURED, false).expect("previews");
     let guidance = &preview.provider_guidance;
     assert_eq!(guidance.provider, "DigiSign");
-    assert!(guidance.source_url.starts_with("https://"), "source is a disclosed HTTPS URL");
-    assert_eq!(guidance.retrieved_at_epoch, 1_797_926_400, "documented retrieval date");
-    assert!(guidance.retrieval_age_days > 0, "age computed at capture time");
+    assert!(
+        guidance.source_url.starts_with("https://"),
+        "source is a disclosed HTTPS URL"
+    );
+    assert_eq!(
+        guidance.retrieved_at_epoch, 1_797_926_400,
+        "documented retrieval date"
+    );
+    assert!(
+        guidance.retrieval_age_days > 0,
+        "age computed at capture time"
+    );
     // Guidance text is conservative: it directs to verification, never
     // asserts procedure/price/entitlement currency.
     assert!(guidance.guidance.contains("Verify current instructions"));
@@ -49,7 +58,10 @@ fn guidance_displays_source_url_and_retrieval_date() {
     let serialized = serde_json::to_string(&preview).unwrap();
     assert!(!serialized.contains("PIN"), "no PIN anywhere");
     // The disclosure is absent without explicit request.
-    assert!(preview.online_lookup.is_none(), "no implicit lookup disclosure");
+    assert!(
+        preview.online_lookup.is_none(),
+        "no implicit lookup disclosure"
+    );
     assert!(!preview.preview_network_access);
 }
 
@@ -73,7 +85,10 @@ fn stale_guidance_is_explicitly_marked() {
 fn online_lookup_discloses_without_contact() {
     let der = certificate();
     let preview = preview_renewal_full(&der, None, CAPTURED, true).expect("previews");
-    let disclosure = preview.online_lookup.as_ref().expect("disclosed on explicit request");
+    let disclosure = preview
+        .online_lookup
+        .as_ref()
+        .expect("disclosed on explicit request");
     assert_eq!(disclosure.endpoint, "https://digisign.ro/");
     assert_eq!(disclosure.method, "HTTPS GET");
     assert!(!disclosure.performed, "disclosure never performs contact");
@@ -83,8 +98,15 @@ fn online_lookup_discloses_without_contact() {
     assert!(!preview.preview_browser_opened);
     assert!(!preview.preview_persistent_write);
     // Structural: the module holds no networking machinery at all.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/renewal_preview.rs")).unwrap();
-    assert!(!source.contains("Http") && !source.contains("socket"), "no network capability in the preview module");
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/renewal_preview.rs"
+    ))
+    .unwrap();
+    assert!(
+        !source.contains("Http") && !source.contains("socket"),
+        "no network capability in the preview module"
+    );
     let disclosure_fn = disclose_online_lookup();
     assert!(!disclosure_fn.performed);
 }
