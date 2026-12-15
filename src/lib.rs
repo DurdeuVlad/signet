@@ -13,6 +13,7 @@ pub mod file_hash;
 pub mod form_inspect;
 pub mod identity;
 pub mod identity_ui;
+pub mod link_verify;
 pub mod local_boundary;
 pub mod mcp;
 pub mod netfetch;
