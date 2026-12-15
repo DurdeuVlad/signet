@@ -86,7 +86,7 @@ fn public_view(der: &[u8]) -> Option<CertificatePublicView> {
     if context.is_null() {
         return None;
     }
-    let result = (|| {
+    let result = {
         let info = unsafe { &*(*context).pCertInfo };
         let filetime = |t: windows_sys::Win32::Foundation::FILETIME| {
             ((t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64) / 10_000_000 - 11_644_473_600
@@ -120,7 +120,7 @@ fn public_view(der: &[u8]) -> Option<CertificatePublicView> {
             subject: name(false),
             serial_hex: serial.iter().rev().map(|b| format!("{b:02x}")).collect(),
         })
-    })();
+    };
     unsafe {
         CertFreeCertificateContext(context);
     }
