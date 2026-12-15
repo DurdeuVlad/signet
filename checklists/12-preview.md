@@ -35,6 +35,8 @@ These are proposed interfaces to implement, not commands available today. Apply 
 
 **Risk and rollback:** Remove only temporary artifacts created by the preview; never remove a user-requested preview or source file during package rollback.
 
+**Preview-execution binding status (issue 12.03 evidence):** PVR04 rejection gates are implemented and proven by mutation evidence: source-byte replacement rejects as input changed before any token access; forged page dimensions, out-of-bounds rectangles and nonexistent pages reject as geometry mismatch even when the mutated plan is honestly re-authorized; missing, unresolvable or substituted certificates reject as certificate unresolved with unmutated authorization; expired plans and missing/mismatched authorization reject distinctly. PVR02 final disposable-signature placement comparison remains **environment-unsupported**: live signing is not implemented in this environment, so no final signature exists to measure against the preview overlay. The tolerance claim is unverified, not failed — it must be evidenced on a host with signing capability before any parity claim is made.
+
 **Unresolved evidence / required capabilities:** PDF renderer selection, trust/sandbox properties, visual accuracy and maximum document resource policy require documented evidence and test observations.
 
 ## Evaluation and evidence
