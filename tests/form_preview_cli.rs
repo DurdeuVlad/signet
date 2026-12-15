@@ -84,9 +84,13 @@ fn preview(dir: &std::path::Path, mapping_json: &str, extra: &[&str]) -> serde_j
     let pdf = form_pdf(dir, true);
     let mapping = write_mapping(dir, mapping_json);
     let mut args = vec![
-        "form", "preview", "--json",
-        "--input", pdf.to_str().unwrap(),
-        "--mapping", mapping.to_str().unwrap(),
+        "form",
+        "preview",
+        "--json",
+        "--input",
+        pdf.to_str().unwrap(),
+        "--mapping",
+        mapping.to_str().unwrap(),
     ];
     args.extend_from_slice(extra);
     cli(&args)
@@ -105,7 +109,10 @@ fn valid_mapping_previews_with_privacy_boundary_exact() {
     assert_eq!(data["fit"], "unknown", "fit is never claimed at preview");
     assert_eq!(data["vault_unlocked"], false);
     assert_eq!(data["values_resolved"], false);
-    assert_eq!(data["persistent_write"], false, "no plan-out means no write");
+    assert_eq!(
+        data["persistent_write"], false,
+        "no plan-out means no write"
+    );
     let mappings = data["mappings"].as_array().unwrap();
     assert_eq!(mappings.len(), 1);
     assert_eq!(mappings[0]["eligibility"], "eligible");
@@ -122,12 +129,21 @@ fn eligibility_is_exact_per_target_shape() {
         {"target":"acroform:locked_field","value_ref":"person.z"}
     ]}"#;
     let env = preview(&dir, mapping, &[]);
-    assert_eq!(env["status"], "success", "ineligible targets are data, not failure: {env}");
+    assert_eq!(
+        env["status"], "success",
+        "ineligible targets are data, not failure: {env}"
+    );
     let mappings = env["data"]["mappings"].as_array().unwrap();
-    let eligibility: Vec<&str> = mappings.iter().map(|m| m["eligibility"].as_str().unwrap()).collect();
+    let eligibility: Vec<&str> = mappings
+        .iter()
+        .map(|m| m["eligibility"].as_str().unwrap())
+        .collect();
     assert_eq!(eligibility[0], "eligible");
     assert_eq!(eligibility[1], "target-missing");
-    assert_eq!(eligibility[2], "target-unsupported-type", "checkbox is not fillable text");
+    assert_eq!(
+        eligibility[2], "target-unsupported-type",
+        "checkbox is not fillable text"
+    );
     assert_eq!(eligibility[3], "target-read-only");
     assert_eq!(env["data"]["all_eligible"], false, "aggregate honesty");
 }
@@ -135,12 +151,36 @@ fn eligibility_is_exact_per_target_shape() {
 #[test]
 fn literal_values_and_smuggling_shapes_reject_distinctly() {
     let cases: Vec<(&str, &str, &str)> = vec![
-        ("literal", r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.full_name","value":"smuggled"}]}"#, "mapping-literal-value-rejected"),
-        ("dupe", r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.a"},{"target":"acroform:full_name","value_ref":"person.b"}]}"#, "mapping-duplicate-target"),
-        ("schema", r#"{"schema":"wrong.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.a"}]}"#, "mapping-unknown-schema"),
-        ("badref", r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.a.b.c"}]}"#, "mapping-invalid-value-ref"),
-        ("interp", r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"${person.a}"}]}"#, "mapping-invalid-value-ref"),
-        ("empty", r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[]}"#, "mapping-empty"),
+        (
+            "literal",
+            r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.full_name","value":"smuggled"}]}"#,
+            "mapping-literal-value-rejected",
+        ),
+        (
+            "dupe",
+            r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.a"},{"target":"acroform:full_name","value_ref":"person.b"}]}"#,
+            "mapping-duplicate-target",
+        ),
+        (
+            "schema",
+            r#"{"schema":"wrong.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.a"}]}"#,
+            "mapping-unknown-schema",
+        ),
+        (
+            "badref",
+            r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"person.a.b.c"}]}"#,
+            "mapping-invalid-value-ref",
+        ),
+        (
+            "interp",
+            r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[{"target":"acroform:full_name","value_ref":"${person.a}"}]}"#,
+            "mapping-invalid-value-ref",
+        ),
+        (
+            "empty",
+            r#"{"schema":"signet.identity.mapping.v1","identity_ref":"id:x","fields":[]}"#,
+            "mapping-empty",
+        ),
     ];
     for (tag, mapping_json, expected) in cases {
         let dir = workspace(tag);
@@ -157,14 +197,24 @@ fn literal_values_and_smuggling_shapes_reject_distinctly() {
 fn plan_out_publishes_atomically_and_existing_destination_refuses() {
     let dir = workspace("planout");
     let plan = dir.join("plan.json");
-    let env = preview(&dir, &valid_mapping(), &["--plan-out", plan.to_str().unwrap()]);
+    let env = preview(
+        &dir,
+        &valid_mapping(),
+        &["--plan-out", plan.to_str().unwrap()],
+    );
     assert_eq!(env["status"], "success", "{env}");
-    assert_eq!(env["data"]["persistent_write"], true, "honest write reporting");
+    assert_eq!(
+        env["data"]["persistent_write"], true,
+        "honest write reporting"
+    );
     assert!(plan.exists());
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&plan).unwrap()).unwrap();
     assert_eq!(written["schema"], "signet.form.fill.plan.v1");
-    assert_eq!(written["input_sha256"], env["data"]["input_sha256"], "plan binds the exact input");
+    assert_eq!(
+        written["input_sha256"], env["data"]["input_sha256"],
+        "plan binds the exact input"
+    );
     // Second run against the same destination: no overwrite.
     let dir2 = workspace("planout2");
     let pdf2 = form_pdf(&dir2, true);
@@ -172,10 +222,15 @@ fn plan_out_publishes_atomically_and_existing_destination_refuses() {
     std::fs::copy(&plan, dir2.join("exists.json")).unwrap();
     let occupied = dir2.join("exists.json");
     let env2 = cli(&[
-        "form", "preview", "--json",
-        "--input", pdf2.to_str().unwrap(),
-        "--mapping", mapping2.to_str().unwrap(),
-        "--plan-out", occupied.to_str().unwrap(),
+        "form",
+        "preview",
+        "--json",
+        "--input",
+        pdf2.to_str().unwrap(),
+        "--mapping",
+        mapping2.to_str().unwrap(),
+        "--plan-out",
+        occupied.to_str().unwrap(),
     ]);
     assert_eq!(
         env2["error"]["code"], "plan-out-publish-failed",
@@ -197,6 +252,9 @@ fn output_carries_no_identity_values_or_secret_shapes() {
         assert!(!rendered.contains(marker), "no {marker} in preview output");
     }
     // The value reference is an opaque reference, never a resolved value.
-    assert!(rendered.contains("person.full_name"), "references echo as references");
+    assert!(
+        rendered.contains("person.full_name"),
+        "references echo as references"
+    );
     assert_eq!(env["data"]["values_resolved"], false);
 }

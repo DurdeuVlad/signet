@@ -10,7 +10,10 @@
 use signet::cms_envelope::envelop_encrypt;
 
 fn hex_decode(hex: &str) -> Vec<u8> {
-    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 const RECIPIENT1: &str = include_str!("../tests/fixtures/enccert.hex");
@@ -27,9 +30,17 @@ fn integrity_marking_is_structural_output() {
     );
     // The vocabulary contains no positive-integrity variant — scan the
     // module for the absence of any authenticated claim.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_envelope.rs")).unwrap();
-    assert!(!source.contains("integrity: \"provided"), "no positive-integrity variant exists");
-    assert!(!source.contains("authenticated-encryption-provided"), "no authenticated claim");
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_envelope.rs"))
+            .unwrap();
+    assert!(
+        !source.contains("integrity: \"provided"),
+        "no positive-integrity variant exists"
+    );
+    assert!(
+        !source.contains("authenticated-encryption-provided"),
+        "no authenticated claim"
+    );
 }
 
 /// Tamper reality documented honestly: bit-flipping a CBC envelope is
@@ -58,7 +69,15 @@ fn tamper_behavior_is_documented_honestly() {
         "reliance on tamper detection is structurally impossible — this is the honest contract"
     );
     // Source-scan: no tamper-detection vocabulary anywhere.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_envelope.rs")).unwrap();
-    let code: String = source.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
-    assert!(!code.contains("tamper"), "no tamper-handling logic exists — consistent with the honest marking");
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_envelope.rs"))
+            .unwrap();
+    let code: String = source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        !code.contains("tamper"),
+        "no tamper-handling logic exists — consistent with the honest marking"
+    );
 }

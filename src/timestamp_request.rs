@@ -99,7 +99,9 @@ fn der_sequence(children: &[u8]) -> Vec<u8> {
 ///   nonce OPTIONAL, certReq BOOLEAN TRUE }
 pub fn encode_timestamp_query(data_hash_sha256: &[u8; 32], nonce: u64) -> Vec<u8> {
     // sha256 AlgorithmIdentifier: SEQUENCE { OID, NULL }
-    let sha256_oid: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+    let sha256_oid: &[u8] = &[
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+    ];
     let mut alg = Vec::new();
     alg.extend_from_slice(sha256_oid);
     der_tlv(&mut alg, 0x05, &[]);
