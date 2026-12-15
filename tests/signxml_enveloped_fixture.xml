@@ -1,0 +1,16 @@
+<Invoice xmlns="urn:example:invoice" xml:id="inv-001"><Issuer>Synthetic Fixture SRL</Issuer><Amount currency="RON">100.00</Amount><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI="#inv-001"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>st+VAk/C1nhxfvKwZOj4nrfv6G95EcO/xTWQSPkUKIY=</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>iYtNx/FosRi1+7nBl7RiTHgBKBih72naoZV+VP+qH50aNO6PLannLtmakZKlnOVqsYwZHQtCdyTUvLX5bWP3BbabgV0fvTjHEK7C682J9ifIkQtnSd4fXJJKEfGfu7Jy74h143I/ecadWYcN1GtHRqvaI31AKrang15cnrLvApI7z0mxXSBAd5OFcN+6QXHWXL9yXdSr31YZ0T8227HQVnFwMQDxGRxSHABaBzbZcx30Be62ufMGLbFawg4GMkhtd1wh7CwyXzQZwdZk97L3TWGMKRPpWCb2AFJJOdbODXLCW8ohzvKQoIWg67LCiVBDqaRLq/xoy4MH0khPm+Mteg==</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIICxjCCAa6gAwIBAgIUFqbq8ybRcYwTYwUrU7nOOLO75eowDQYJKoZIhvcNAQEL
+BQAwHTEbMBkGA1UEAwwSU3ludGhldGljIENyb3NzdmFsMB4XDTI2MTIxNTE0MjU1
+OFoXDTI3MDExNDE0MjU1OFowHTEbMBkGA1UEAwwSU3ludGhldGljIENyb3NzdmFs
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoTmSeRzZdA+QPrpIxu6B
+fI+/sG1GFrd1daKIYClF3nK4+ypbIgo/BGOjGUedd+xEtkKmRt9vbtFHOcRI/FhB
+c86gAorw3H7JoImeJbuF00NF1dPhxHlSYVA0foa+Df3pNCdj08MEA9HuXrOt9WdE
+X7Zn8Oqo3tQzjFRncuFYbo8WdOdCLqgpotV2K4nDkhjwuSoTncAgu0wON8o0hV9D
+00c+TKAp3RnMQ/13z0b6FpCEygDoQV+U7GEzhWYpbcLISJgYv9YnXXOoC040uMI0
+ezl3xGpArPiGpldetLyyKtySD6WlYb5GXi0v4Jen/RFIi5VpQkOaHeBOT9iX0juX
+swIDAQABMA0GCSqGSIb3DQEBCwUAA4IBAQAJxRmQHfLJGFfpsy2uzG4JdMo3kPr8
+C/VHGeTXC7mUBTDf9kdWXi5G3r2Jg63i6JzBChCC0JhqRjyGJAuTVXaNoZHFUg4k
+fMexSN7elszGTb+GFnu7qy/QZi+6lBmr4j75m+eT1Yoipera4ZJGDdCt2tl8pwIg
+QBGOXT4+9rOan3zPfcU8vQJKmCaa7NQPeBOTG0rya+OgFYlly3A83zhw4q/evids
+tGqap04xSxnvuFz3Wwm3yVqi1M9oNnGiLE/rd00oG6wpijenEaYphWkWJ2CRJllz
+HvYhxr1ZjVxzdd6U0qvbdRcd4ti22IicCn4x1xthB2xtlsGKREgxedsl
+</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature></Invoice>

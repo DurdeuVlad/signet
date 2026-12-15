@@ -18,7 +18,7 @@ use windows_sys::Win32::Security::Cryptography::{
     AT_SIGNATURE, CALG_SHA_256, CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET,
     CRYPT_SIGN_MESSAGE_PARA, CertCreateSelfSignCertificate, CertFreeCertificateContext,
     CertStrToNameW, CryptAcquireContextW, CryptCreateHash, CryptDestroyHash, CryptDestroyKey,
-    CryptGenKey, CryptHashData, CryptImportPublicKeyInfo, CryptReleaseContext, CryptSignHashW,
+    CryptGenKey, CryptImportPublicKeyInfo, CryptReleaseContext, CryptSetHashParam, CryptSignHashW,
     CryptSignMessage, CryptVerifySignatureW, PKCS_7_ASN_ENCODING, PROV_RSA_AES, X509_ASN_ENCODING,
     szOID_RSA_SHA256RSA,
 };
@@ -271,9 +271,13 @@ impl SyntheticSigner {
             }
         }
         let guard = HashGuard(hash);
-        let hashed = unsafe { CryptHashData(guard.0, digest.as_ptr(), digest.len() as u32, 0) };
+        // HP_HASHVAL (0x0002) sets the externally-computed digest
+        // directly — feeding it through CryptHashData would hash the
+        // digest again, and no independent implementation verifies a
+        // signature over sha256(sha256(data)).
+        let hashed = unsafe { CryptSetHashParam(guard.0, 0x0002, digest.as_ptr(), 0) };
         if hashed == 0 {
-            return Err(CmsError::PlatformFailed("hash-data", unsafe {
+            return Err(CmsError::PlatformFailed("hash-set-value", unsafe {
                 GetLastError()
             }));
         }
@@ -499,9 +503,10 @@ pub fn verify_rsa_sha256(cert_der: &[u8], data: &[u8], signature: &[u8]) -> Resu
         }
     }
     let hash_guard = HashGuard(hash);
-    let hashed = unsafe { CryptHashData(hash_guard.0, digest.as_ptr(), digest.len() as u32, 0) };
+    // HP_HASHVAL (0x0002): set the digest, never re-hash it
+    let hashed = unsafe { CryptSetHashParam(hash_guard.0, 0x0002, digest.as_ptr(), 0) };
     if hashed == 0 {
-        return Err(CmsError::PlatformFailed("hash-data", unsafe {
+        return Err(CmsError::PlatformFailed("hash-set-value", unsafe {
             GetLastError()
         }));
     }
