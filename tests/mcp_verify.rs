@@ -123,6 +123,10 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "identity_list",
             "xml_preview",
             "xml_execute",
+            "token_inspect",
+            "certificate_inspect",
+            "certificate_export_preview",
+            "certificate_export_execute",
             "identity_token_preview"
         ]
     );
