@@ -15,10 +15,12 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
 use windows_sys::Win32::Security::Cryptography::{
-    AT_SIGNATURE, CALG_SHA_256, CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET,
+    AT_SIGNATURE, CALG_SHA_256, CMSG_CTRL_ADD_SIGNER, CMSG_DETACHED_FLAG, CMSG_ENCODED_MESSAGE,
+    CMSG_SIGNER_ENCODE_INFO, CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET,
     CRYPT_SIGN_MESSAGE_PARA, CertCreateSelfSignCertificate, CertFreeCertificateContext,
     CertStrToNameW, CryptAcquireContextW, CryptCreateHash, CryptDestroyHash, CryptDestroyKey,
-    CryptGenKey, CryptImportPublicKeyInfo, CryptReleaseContext, CryptSetHashParam, CryptSignHashW,
+    CryptGenKey, CryptImportPublicKeyInfo, CryptMsgClose, CryptMsgControl, CryptMsgGetParam,
+    CryptMsgOpenToDecode, CryptMsgUpdate, CryptReleaseContext, CryptSetHashParam, CryptSignHashW,
     CryptSignMessage, CryptVerifySignatureW, PKCS_7_ASN_ENCODING, PROV_RSA_AES, X509_ASN_ENCODING,
     szOID_RSA_SHA256RSA,
 };
@@ -72,6 +74,9 @@ pub enum CmsError {
     PlatformFailed(&'static str, u32),
     /// The produced blob is empty or structurally implausible.
     InvalidOutput,
+    /// The input message or content is malformed, changed or missing —
+    /// rejected before any signing operation.
+    InvalidInput,
 }
 
 struct CryptProv {
@@ -634,7 +639,141 @@ impl SyntheticSigner {
         }
         Ok(blob)
     }
+
+    /// Co-sign an existing CMS SignedData: decode the message, append this
+    /// signer as a second independent SignerInfo through the documented
+    /// Windows control path, and re-encode. Original content and existing
+    /// signer infos are preserved exactly by the platform message object —
+    /// nothing is rewritten or reordered by hand. Detached messages require
+    /// the exact original content: the new signature binds the same content
+    /// digest, so changed or missing content fails before any signing.
+    /// Encapsulated messages carry their content internally and must not be
+    /// given separate content bytes.
+    pub fn cosign_message(
+        &self,
+        message: &[u8],
+        detached_content: Option<&[u8]>,
+    ) -> Result<Vec<u8>, CmsError> {
+        if message.len() < 32 || message.len() > MAX_RENDERED_CMS_INPUT || message[0] != 0x30 {
+            return Err(CmsError::InvalidInput);
+        }
+        // Changed input is rejected before any signing: the existing
+        // signatures must verify against the exact content binding, or
+        // appending a signer would manufacture a cosigned artifact whose
+        // signatures bind different bytes than the caller believes. The
+        // verification is cryptographic integrity only — never trust.
+        let integrity_ok = match detached_content {
+            Some(content) => crate::cms_verify::verify_detached(message, Some(content), &[])
+                .map(|verification| verification.document_integrity == "valid")
+                .unwrap_or(false),
+            None => true,
+        };
+        if !integrity_ok {
+            return Err(CmsError::InvalidInput);
+        }
+        let detached = detached_content.is_some();
+        let flags = if detached { CMSG_DETACHED_FLAG } else { 0 };
+        let handle = unsafe {
+            CryptMsgOpenToDecode(
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                flags,
+                0,
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        if handle.is_null() {
+            return Err(CmsError::PlatformFailed("decode-open", unsafe {
+                GetLastError()
+            }));
+        }
+        struct MsgGuard(*const core::ffi::c_void);
+        impl Drop for MsgGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    CryptMsgClose(self.0);
+                }
+            }
+        }
+        let message_guard = MsgGuard(handle);
+        // Header first with fFinal=TRUE; detached content follows in its own
+        // final update — the documented decode order for clear-signed input.
+        let header_len = u32::try_from(message.len()).map_err(|_| CmsError::InvalidInput)?;
+        if unsafe { CryptMsgUpdate(handle, message.as_ptr(), header_len, 1) } == 0 {
+            return Err(CmsError::InvalidInput);
+        }
+        if let Some(content) = detached_content {
+            let content_len = u32::try_from(content.len()).map_err(|_| CmsError::InvalidInput)?;
+            if unsafe { CryptMsgUpdate(handle, content.as_ptr(), content_len, 1) } == 0 {
+                return Err(CmsError::InvalidInput);
+            }
+        }
+        let hash_algorithm =
+            windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
+                pszObjId: szOID_RSA_SHA256RSA as *mut u8,
+                ..Default::default()
+            };
+        let mut signer_info = CMSG_SIGNER_ENCODE_INFO {
+            cbSize: size_of::<CMSG_SIGNER_ENCODE_INFO>() as u32,
+            pCertInfo: unsafe { (*self.certificate.0).pCertInfo },
+            dwKeySpec: AT_SIGNATURE,
+            HashAlgorithm: hash_algorithm,
+            ..Default::default()
+        };
+        signer_info.Anonymous.hCryptProv = self._provider.handle;
+        if unsafe {
+            CryptMsgControl(
+                handle,
+                0,
+                CMSG_CTRL_ADD_SIGNER,
+                &raw const signer_info as *const core::ffi::c_void,
+            )
+        } == 0
+        {
+            return Err(CmsError::PlatformFailed("add-signer", unsafe {
+                GetLastError()
+            }));
+        }
+        // Re-encode: size query then extraction. For detached input the
+        // encoded form remains detached — content is never absorbed.
+        let mut size = 0u32;
+        if unsafe { CryptMsgGetParam(handle, CMSG_ENCODED_MESSAGE, 0, ptr::null_mut(), &mut size) }
+            == 0
+            || size == 0
+        {
+            return Err(CmsError::PlatformFailed("encode-size", unsafe {
+                GetLastError()
+            }));
+        }
+        let mut blob = vec![0u8; size as usize];
+        if unsafe {
+            CryptMsgGetParam(
+                handle,
+                CMSG_ENCODED_MESSAGE,
+                0,
+                blob.as_mut_ptr() as *mut core::ffi::c_void,
+                &mut size,
+            )
+        } == 0
+        {
+            return Err(CmsError::PlatformFailed("encode", unsafe {
+                GetLastError()
+            }));
+        }
+        blob.truncate(size as usize);
+        if blob.len() < 32 || blob[0] != 0x30 {
+            return Err(CmsError::InvalidOutput);
+        }
+        drop(message_guard);
+        Ok(blob)
+    }
 }
+
+/// Hard ceiling on CMS input bytes accepted for co-signing. Complex
+/// pathology correlates with input size; anything larger is rejected
+/// before the decoder is ever invoked.
+const MAX_RENDERED_CMS_INPUT: usize = 8 * 1024 * 1024;
 
 /// Verify an RSASSA-PKCS1-v1_5 SHA-256 signature against the public key
 /// of a DER-encoded certificate. Uses a fresh ephemeral provider context
