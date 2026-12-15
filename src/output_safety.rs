@@ -14,6 +14,7 @@ pub const REDACTED_VALUE: &str = "[redacted]";
 
 const OPERATIONS: &[&str] = &[
     "batch-preview",
+    "batch-execute",
     "cli",
     "crypto-encrypt-execute",
     "crypto-encrypt-preview",
@@ -75,6 +76,7 @@ const REASONS: &[&str] = &[
     "absolute-drive-path-required",
     "access-denied",
     "ambiguous-file-name",
+    "batch-execution-incomplete",
     "batch-manifest-too-large",
     "batch-partial",
     "catalog-busy",
