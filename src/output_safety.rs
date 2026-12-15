@@ -36,6 +36,9 @@ const OPERATIONS: &[&str] = &[
     "token-select",
     "token-export-certificate",
     "version",
+    "xml",
+    "xml-execute",
+    "xml-preview",
 ];
 
 const WARNINGS: &[&str] = &[
@@ -64,6 +67,8 @@ const WARNINGS: &[&str] = &[
     "offline-no-tsa-or-token-contacted",
     "pin-not-stored",
     "profile-conformance-not-independently-verified",
+    "mechanism-proof-only-no-recipient-profile",
+    "trust-never-implied-by-cryptographic-validity",
 ];
 
 const REASONS: &[&str] = &[
@@ -185,6 +190,21 @@ const REASONS: &[&str] = &[
     "volume-mapping-ambiguous",
     "volume-mapping-unavailable",
     "volume-open-failed",
+    "input-exceeds-bounds",
+    "plan-unreadable",
+    "xml-canonicalization-failed",
+    "xml-crypto-failed",
+    "xml-malformed",
+    "xml-operation-failed",
+    "xml-plan-certificate-drift",
+    "xml-plan-expired",
+    "xml-plan-input-drift",
+    "xml-plan-malformed",
+    "xml-plan-output-exists",
+    "xml-plan-schema-unknown",
+    "xml-structure-invalid",
+    "xml-target-position-failed",
+    "xml-unsupported-cdata",
 ];
 
 const MESSAGES: &[&str] = &[

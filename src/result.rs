@@ -158,6 +158,12 @@ pub enum ResultData {
         recipient_count: u32,
         byte_length: u64,
     },
+    XmlPreview(Box<crate::xml_plan::XmlPreview>),
+    XmlVerify(Box<crate::xml_verify::XmlVerification>),
+    XmlSignExecute {
+        output_identity: String,
+        byte_length: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -404,6 +410,40 @@ recipients={recipient_count}
 byte_length={byte_length}"
             )
             .expect("writing to a string"),
+            ResultData::XmlPreview(preview) => write!(
+                output,
+                "
+target_id={}
+input_sha256={}
+reference_uri={}
+profile_scope={}",
+                preview.target_id,
+                digest_or_redacted(&preview.input_sha256),
+                preview.reference_uri,
+                preview.profile_scope
+            )
+            .expect("writing to a string"),
+            ResultData::XmlVerify(verification) => write!(
+                output,
+                "
+reference_uri={}
+digest_matches={}
+signature_valid={}",
+                verification.reference_uri,
+                verification.digest_matches,
+                verification.signature_valid
+            )
+            .expect("writing to a string"),
+            ResultData::XmlSignExecute {
+                output_identity,
+                byte_length,
+            } => write!(
+                output,
+                "
+output_identity={output_identity}
+byte_length={byte_length}"
+            )
+            .expect("writing to a string"),
             ResultData::TokenSelect(report) => write!(
                 output,
                 "\nselection={}",
@@ -542,6 +582,20 @@ export={}",
                 recipient_count,
                 byte_length,
             } => format!("{{\"recipient_count\":{recipient_count},\"byte_length\":{byte_length}}}"),
+            ResultData::XmlPreview(preview) => {
+                serde_json::to_string(preview).expect("xml preview serialization")
+            }
+            ResultData::XmlVerify(verification) => {
+                serde_json::to_string(verification).expect("xml verification serialization")
+            }
+            ResultData::XmlSignExecute {
+                output_identity,
+                byte_length,
+            } => format!(
+                "{{\"output_identity\":{},\"byte_length\":{}}}",
+                json_string(output_identity),
+                byte_length
+            ),
             ResultData::TokenList(report) => {
                 serde_json::to_string(report).expect("token serialization")
             }
