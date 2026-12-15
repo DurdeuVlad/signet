@@ -8,11 +8,14 @@
 //! after. Publishing is journal-controlled no-overwrite; the signer
 //! never chooses destinations.
 
-use std::path::Path;
 use serde::Serialize;
 use sha2::Digest as _;
+use std::path::Path;
 
-use crate::batch_journal::{FileJournal, ItemJournal as _, ItemState, JournalRecord, execute_synthetic_item, SyntheticOperationResult};
+use crate::batch_journal::{
+    FileJournal, ItemJournal as _, ItemState, JournalRecord, SyntheticOperationResult,
+    execute_synthetic_item,
+};
 use crate::batch_preview::BatchManifest;
 use crate::cms_sign::SyntheticSigner;
 use crate::sign_perform::{SignBytesError, sign_pdf_bytes};
@@ -168,7 +171,11 @@ fn hex_bytes(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn append_terminal(journal: &mut FileJournal, item_id: &str, state: ItemState) -> std::io::Result<()> {
+fn append_terminal(
+    journal: &mut FileJournal,
+    item_id: &str,
+    state: ItemState,
+) -> std::io::Result<()> {
     let record = JournalRecord::new(item_id, state)?;
     journal.append(&record)
 }

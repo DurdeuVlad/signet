@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use signet::batch_execute::execute_batch;
-use signet::batch_journal::{FileJournal, recover_item_state, ItemState};
+use signet::batch_journal::{FileJournal, ItemState, recover_item_state};
 use signet::batch_preview::{BatchItem, BatchManifest};
 use signet::cms_sign::SyntheticSigner;
 use signet::plan::Parameter;
@@ -74,7 +74,10 @@ fn item(dir: &std::path::Path, index: usize, input_bytes: &[u8], cert_sha256: &s
         input_sha256: sha256_hex(input_bytes),
         item_id: format!("item-{index}"),
         operation: "pdf-sign".into(),
-        output_path: dir.join(format!("output{index}.pdf")).to_string_lossy().into(),
+        output_path: dir
+            .join(format!("output{index}.pdf"))
+            .to_string_lossy()
+            .into(),
         parameters: vec![],
         profile: "pades-baseline".into(),
     }
@@ -116,7 +119,10 @@ fn three_items_produce_three_outputs_and_matching_receipts() {
         // Receipt output hash matches the actual published bytes exactly.
         let index: usize = receipt.item_id.rsplit('-').next().unwrap().parse().unwrap();
         let output = std::fs::read(dir.join(format!("output{index}.pdf"))).unwrap();
-        assert_eq!(receipt.output_sha256.as_deref(), Some(sha256_hex(&output).as_str()));
+        assert_eq!(
+            receipt.output_sha256.as_deref(),
+            Some(sha256_hex(&output).as_str())
+        );
         assert_ne!(output.len(), 0);
         // Journal recovery agrees: durable success record per item.
         let recovered = recover_item_state(&journal_path, &receipt.item_id).unwrap();
@@ -128,7 +134,14 @@ fn three_items_produce_three_outputs_and_matching_receipts() {
     // Exactly three outputs exist — no more, no fewer.
     let outputs = std::fs::read_dir(&dir)
         .unwrap()
-        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("output"))
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("output")
+        })
         .count();
     assert_eq!(outputs, 3);
 }
@@ -156,9 +169,16 @@ fn changed_input_bytes_block_before_signing() {
         execution.receipts[0].detail.as_deref(),
         Some("input-changed-after-review")
     );
-    assert!(!std::path::Path::new(&output_path).exists(), "no output for a blocked item");
+    assert!(
+        !std::path::Path::new(&output_path).exists(),
+        "no output for a blocked item"
+    );
     let recovered = recover_item_state(&journal_path, "item-0").unwrap();
-    assert_eq!(recovered, ItemState::Blocked, "blocked is durably terminal, never corrupt");
+    assert_eq!(
+        recovered,
+        ItemState::Blocked,
+        "blocked is durably terminal, never corrupt"
+    );
     assert_eq!(execution.aggregate, "partial");
 }
 
@@ -232,7 +252,9 @@ fn field_name_parameter_reaches_operation() {
     assert_eq!(execution.receipts[0].state, "succeeded");
     let output = std::fs::read(&output_path).unwrap();
     assert!(
-        output.windows(b"BatchField-7".len()).any(|w| w == b"BatchField-7"),
+        output
+            .windows(b"BatchField-7".len())
+            .any(|w| w == b"BatchField-7"),
         "the custom field name appears in the signed output"
     );
 }
@@ -259,7 +281,10 @@ fn failed_item_stop_and_continue_diverge() {
         let mut journal = FileJournal::open(&journal_path).expect("journal");
         let execution = execute_batch(&manifest, &mut journal, &signer, policy == "stop");
 
-        assert_eq!(execution.receipts[0].state, "failed", "unsignable content fails, not blocks");
+        assert_eq!(
+            execution.receipts[0].state, "failed",
+            "unsignable content fails, not blocks"
+        );
         assert_eq!(
             std::path::Path::new(&second_output).exists(),
             expect_second_output,
@@ -284,7 +309,10 @@ fn unavailable_journal_blocks_batch_at_entry() {
     assert!(opened.is_err(), "journal open fails closed");
     // Nothing executed: no outputs anywhere in the batch directory.
     let artifacts = std::fs::read_dir(&dir).unwrap().count();
-    assert_eq!(artifacts, 0, "no artifact appears when the journal is unavailable");
+    assert_eq!(
+        artifacts, 0,
+        "no artifact appears when the journal is unavailable"
+    );
 }
 
 /// No-retry and no-false-success are structural: the engine attempts each
@@ -292,12 +320,20 @@ fn unavailable_journal_blocks_batch_at_entry() {
 /// publish inside the journal state machine.
 #[test]
 fn no_retry_or_false_success_is_structural() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/batch_execute.rs"))
-        .unwrap();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/batch_execute.rs"))
+            .unwrap();
     assert!(!source.contains("retry"), "no retry logic exists");
     // Every item passes through the journal once — the loop has exactly
     // one execute_item call site.
-    assert_eq!(source.matches("execute_item(").count(), 2, "definition plus single call site");
+    assert_eq!(
+        source.matches("execute_item(").count(),
+        2,
+        "definition plus single call site"
+    );
     // PIN does not exist in the synthetic path — no PIN retry can occur.
-    assert!(!source.contains("PIN") && !source.contains("pin"), "no PIN machinery");
+    assert!(
+        !source.contains("PIN") && !source.contains("pin"),
+        "no PIN machinery"
+    );
 }
