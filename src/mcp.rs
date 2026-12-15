@@ -524,7 +524,11 @@ fn call_token_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
     };
     let fail = |reason: &str| {
         let payload = json!({"error": reason});
-        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
     };
     let fixture = match arguments.get("fixture") {
         Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
@@ -539,7 +543,11 @@ fn call_token_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
     match crate::token::discover_fixture(std::path::Path::new(&fixture)) {
         Ok(report) => {
             let text = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
-            success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                false,
+            )
         }
         Err(_) => fail("token-discovery-failed"),
     }
@@ -551,7 +559,11 @@ fn call_certificate_inspect_tool(params: &Map<String, Value>, id: &Value) -> Val
     };
     let fail = |reason: &str| {
         let payload = json!({"error": reason});
-        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
     };
     let fixture = match arguments.get("fixture") {
         Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
@@ -562,16 +574,26 @@ fn call_certificate_inspect_tool(params: &Map<String, Value>, id: &Value) -> Val
         Some(Value::String(value)) if value.len() == 64 => Some(value.clone()),
         _ => return invalid_params(id, "missing-or-invalid-fingerprint"),
     };
-    if arguments.keys().any(|k| !matches!(k.as_str(), "fixture" | "fingerprint")) {
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "fixture" | "fingerprint"))
+    {
         return invalid_params(id, "unexpected-argument");
     }
     if !scope_permits(std::path::Path::new(&fixture)) {
         return invalid_params(id, "path-out-of-scope");
     }
-    match crate::token::inspect_certificates_fixture(std::path::Path::new(&fixture), fingerprint.as_deref()) {
+    match crate::token::inspect_certificates_fixture(
+        std::path::Path::new(&fixture),
+        fingerprint.as_deref(),
+    ) {
         Ok(inspection) => {
             let text = serde_json::to_string(&inspection).unwrap_or_else(|_| "{}".into());
-            success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                false,
+            )
         }
         Err(error) => fail(error.reason()),
     }
@@ -587,7 +609,11 @@ fn call_form_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
     };
     let fail = |reason: &str| {
         let payload = json!({"error": reason});
-        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
     };
     let path = match arguments.get("path") {
         Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
@@ -617,7 +643,11 @@ fn call_form_inspect_tool(params: &Map<String, Value>, id: &Value) -> Value {
                 "values_read": false,
                 "vault_unlocked": false
             });
-            success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}), false)
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
         }
         Err(error) => fail(error.reason()),
     }
@@ -629,7 +659,11 @@ fn call_form_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
     };
     let fail = |reason: &str| {
         let payload = json!({"error": reason});
-        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
     };
     let input = match arguments.get("input") {
         Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
@@ -649,10 +683,15 @@ fn call_form_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
         }
         _ => return invalid_params(id, "missing-or-invalid-plan-out"),
     };
-    if arguments.keys().any(|k| !matches!(k.as_str(), "input" | "mapping" | "plan_out")) {
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "input" | "mapping" | "plan_out"))
+    {
         return invalid_params(id, "unexpected-argument");
     }
-    if !scope_permits(std::path::Path::new(&input)) || !scope_permits(std::path::Path::new(&mapping)) {
+    if !scope_permits(std::path::Path::new(&input))
+        || !scope_permits(std::path::Path::new(&mapping))
+    {
         return invalid_params(id, "path-out-of-scope");
     }
     let mapping_text = match std::fs::read_to_string(&mapping) {
@@ -687,13 +726,20 @@ fn call_form_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
                 json!({"target": target, "value_ref": value_ref})
             }).collect::<Vec<_>>(),
         });
-        match crate::publish::publish_new_file(std::path::Path::new(&destination), canonical.to_string().as_bytes()) {
+        match crate::publish::publish_new_file(
+            std::path::Path::new(&destination),
+            canonical.to_string().as_bytes(),
+        ) {
             Ok(()) => preview.persistent_write = true,
             Err(_) => return fail("plan-out-publish-failed"),
         }
     }
     let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
-    success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
 }
 
 /// Diagnostic tools: exact CLI semantics. Both are read-only — no
@@ -714,7 +760,11 @@ fn call_doctor_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     let preview = crate::diagnostics::preview(&checks, Vec::new());
     let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
-    success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
 }
 
 fn call_doctor_run_tool(params: &Map<String, Value>, id: &Value) -> Value {
@@ -733,7 +783,11 @@ fn call_doctor_run_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     let run = crate::diagnostics::run(&checks);
     let text = serde_json::to_string(&run).unwrap_or_else(|_| "{}".into());
-    success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": text}], "isError": false}),
+        false,
+    )
 }
 
 fn parse_doctor_checks(
@@ -763,7 +817,11 @@ fn call_document_preview_tool(params: &Map<String, Value>, id: &Value) -> Value 
     };
     let fail = |reason: &str| {
         let payload = json!({"error": reason});
-        success_response(id, json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}), false)
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
     };
     let path = match arguments.get("path") {
         Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
@@ -794,7 +852,10 @@ fn call_document_preview_tool(params: &Map<String, Value>, id: &Value) -> Value 
         }
         _ => return invalid_params(id, "missing-or-invalid-preview-out"),
     };
-    if arguments.keys().any(|k| !matches!(k.as_str(), "path" | "page" | "rect" | "preview_out")) {
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "path" | "page" | "rect" | "preview_out"))
+    {
         return invalid_params(id, "unexpected-argument");
     }
     if let Some(out) = preview_out {
@@ -813,28 +874,47 @@ fn call_document_preview_tool(params: &Map<String, Value>, id: &Value) -> Value 
             use sha2::Digest as _;
             format!("{:x}", sha2::Sha256::digest(&bytes))
         };
-        let mut preview = match crate::pdf_preview::preview_loaded(&document, sha256, page, rect.as_deref()) {
-            Ok(preview) => preview,
-            Err(_) => return fail("preview-input-unsupported"),
-        };
+        let mut preview =
+            match crate::pdf_preview::preview_loaded(&document, sha256, page, rect.as_deref()) {
+                Ok(preview) => preview,
+                Err(_) => return fail("preview-input-unsupported"),
+            };
         let placement_units = preview
             .placement_rect_millionths
             .map(|rect| rect.map(|value| value as f64 / 1_000_000.0));
-        match crate::pdf_preview_image::publish_preview_png(&bytes, page, placement_units, 1024, std::path::Path::new(&out)) {
+        match crate::pdf_preview_image::publish_preview_png(
+            &bytes,
+            page,
+            placement_units,
+            1024,
+            std::path::Path::new(&out),
+        ) {
             Ok(_) => {
                 preview.rendering = "rasterized-with-unsigned-overlay";
                 preview.persistent_write = true;
                 preview.artifact_path = Some(out.clone());
                 let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
-                success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
             }
             Err(_) => fail("preview-render-failed"),
         }
     } else {
-        match crate::pdf_preview::preview_document(std::path::Path::new(&path), page, rect.as_deref()) {
+        match crate::pdf_preview::preview_document(
+            std::path::Path::new(&path),
+            page,
+            rect.as_deref(),
+        ) {
             Ok(preview) => {
                 let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
-                success_response(id, json!({"content": [{"type": "text", "text": text}], "isError": false}), false)
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
             }
             Err(_) => fail("preview-input-unsupported"),
         }
@@ -851,7 +931,13 @@ fn call_identity_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Va
     };
     let dir = match crate::identity::catalog_dir() {
         Ok(dir) => dir,
-        Err(_) => return success_response(id, json!({"content": [{"type": "text", "text": "{\"error\":\"catalog-unavailable\"}"}], "isError": true}), false),
+        Err(_) => {
+            return success_response(
+                id,
+                json!({"content": [{"type": "text", "text": "{\"error\":\"catalog-unavailable\"}"}], "isError": true}),
+                false,
+            );
+        }
     };
     let entries = crate::identity::list(&dir).unwrap_or_default();
     if name == "identity_list" {
@@ -994,7 +1080,10 @@ fn scope_permits_new_file(path: &std::path::Path) -> bool {
     let Ok(configured) = std::env::var("SIGNET_MCP_ALLOWED_ROOTS") else {
         return true;
     };
-    let roots: Vec<&str> = configured.split(';').filter(|root| !root.is_empty()).collect();
+    let roots: Vec<&str> = configured
+        .split(';')
+        .filter(|root| !root.is_empty())
+        .collect();
     if roots.is_empty() {
         return true;
     }

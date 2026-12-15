@@ -73,7 +73,12 @@ fn serve_call(lines: &[String], scope: &PathBuf) -> Vec<serde_json::Value> {
         .spawn()
         .unwrap();
     let input = lines.join("\n") + "\n";
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let output = child.wait_with_output().unwrap();
     String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -82,11 +87,16 @@ fn serve_call(lines: &[String], scope: &PathBuf) -> Vec<serde_json::Value> {
 }
 
 fn call_frame(id: u64, args: &str) -> String {
-    meta(id).replace("NAME", "document_preview").replace("ARGS", args)
+    meta(id)
+        .replace("NAME", "document_preview")
+        .replace("ARGS", args)
 }
 
 fn result_text(frame: &serde_json::Value) -> String {
-    frame["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()
+    frame["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
 }
 
 #[test]
@@ -94,22 +104,53 @@ fn metadata_preview_matches_cli_semantics_with_honesty_flags() {
     let dir = workspace("meta");
     let pdf = dir.join("doc.pdf");
     fs::write(&pdf, plain_pdf()).unwrap();
-    let before: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let before: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     let responses = serve_call(
-        &[call_frame(1, &format!(r#""path":"{}","page":1"#, pdf.to_string_lossy().replace('\\', "/")))],
+        &[call_frame(
+            1,
+            &format!(
+                r#""path":"{}","page":1"#,
+                pdf.to_string_lossy().replace('\\', "/")
+            ),
+        )],
         &dir,
     );
     assert_eq!(responses.len(), 1, "exactly one response expected");
     let text = result_text(&responses[0]);
-    let preview: serde_json::Value = serde_json::from_str(&text).expect("preview payload must parse");
+    let preview: serde_json::Value =
+        serde_json::from_str(&text).expect("preview payload must parse");
     assert_eq!(preview["page_count"], 1);
-    assert_eq!(preview["token_access"], false, "preview performs no token access");
-    assert_eq!(preview["network_access"], false, "preview performs no network access");
-    assert_eq!(preview["persistent_write"], false, "metadata preview writes nothing");
-    assert_eq!(preview["preview_not_signed"], true, "preview is never a signature");
-    assert!(preview["sha256"].as_str().unwrap().len() == 64, "digest is exact");
-    let after: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(before, after, "metadata preview leaves the workspace byte-identical");
+    assert_eq!(
+        preview["token_access"], false,
+        "preview performs no token access"
+    );
+    assert_eq!(
+        preview["network_access"], false,
+        "preview performs no network access"
+    );
+    assert_eq!(
+        preview["persistent_write"], false,
+        "metadata preview writes nothing"
+    );
+    assert_eq!(
+        preview["preview_not_signed"], true,
+        "preview is never a signature"
+    );
+    assert!(
+        preview["sha256"].as_str().unwrap().len() == 64,
+        "digest is exact"
+    );
+    let after: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        before, after,
+        "metadata preview leaves the workspace byte-identical"
+    );
 }
 
 #[test]
@@ -129,10 +170,15 @@ fn out_of_scope_and_unknown_arguments_fail_closed() {
     for frame in &responses {
         let rendered = frame.to_string();
         assert!(
-            rendered.contains("path-out-of-scope") || rendered.contains("unexpected-argument") || rendered.contains("error"),
+            rendered.contains("path-out-of-scope")
+                || rendered.contains("unexpected-argument")
+                || rendered.contains("error"),
             "scope violation or unknown argument must be refused: {rendered}"
         );
-        assert!(!rendered.contains("sha256"), "refusal must not leak document content");
+        assert!(
+            !rendered.contains("sha256"),
+            "refusal must not leak document content"
+        );
     }
 }
 
@@ -145,13 +191,20 @@ fn image_mode_publishes_atomically_and_reports_honest_write() {
     let good_pdf = pdf.to_string_lossy().replace('\\', "/");
     let good_out = out.to_string_lossy().replace('\\', "/");
     let responses = serve_call(
-        &[call_frame(1, &format!(r#""path":"{good_pdf}","page":1,"preview_out":"{good_out}""#))],
+        &[call_frame(
+            1,
+            &format!(r#""path":"{good_pdf}","page":1,"preview_out":"{good_out}""#),
+        )],
         &dir,
     );
     assert_eq!(responses.len(), 1);
     let text = result_text(&responses[0]);
-    let preview: serde_json::Value = serde_json::from_str(&text).expect("image preview payload must parse");
-    assert_eq!(preview["persistent_write"], true, "image mode honestly reports the documented write");
+    let preview: serde_json::Value =
+        serde_json::from_str(&text).expect("image preview payload must parse");
+    assert_eq!(
+        preview["persistent_write"], true,
+        "image mode honestly reports the documented write"
+    );
     assert_eq!(preview["token_access"], false);
     assert_eq!(preview["network_access"], false);
     assert!(out.exists(), "the caller-requested artifact publishes");
@@ -163,7 +216,9 @@ fn image_mode_publishes_atomically_and_reports_honest_write() {
 #[test]
 fn no_execute_operation_exists_for_preview() {
     let responses = serve_call(
-        &[meta(1).replace("NAME", "document_preview_execute").replace("ARGS", r#""path":"x""#)],
+        &[meta(1)
+            .replace("NAME", "document_preview_execute")
+            .replace("ARGS", r#""path":"x""#)],
         &env::temp_dir(),
     );
     assert_eq!(responses.len(), 1);
