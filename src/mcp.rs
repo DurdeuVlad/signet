@@ -541,10 +541,10 @@ fn call_sign_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value 
     if plan_text.len() > crate::plan::MAX_PLAN_BYTES {
         return invalid_params(id, "plan-too-large");
     }
-    if let Some(fixture) = &fixture {
-        if !scope_permits(std::path::Path::new(fixture)) {
-            return invalid_params(id, "path-out-of-scope");
-        }
+    if let Some(fixture) = &fixture
+        && !scope_permits(std::path::Path::new(fixture))
+    {
+        return invalid_params(id, "path-out-of-scope");
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
