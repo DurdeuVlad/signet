@@ -210,6 +210,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(clippy::result_large_err)] // the envelope is the CLI output boundary; error-path size is irrelevant
 fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope, bool)> {
     let json_count = args
         .iter()
