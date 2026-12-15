@@ -426,7 +426,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         && positional[1].as_os_str() == OsStr::new("inspect")
         && !positional[2].to_string_lossy().starts_with('-')
     {
-        return Ok((Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())), json));
+        return Ok((
+            Invocation::FormInspect(PathBuf::from(positional[2].as_os_str())),
+            json,
+        ));
     }
     if positional.len() >= 2 && doctor && positional[1].as_os_str() == OsStr::new("preview") {
         return parse_doctor_preview(&positional[2..])
@@ -691,7 +694,12 @@ fn parse_form_preview(args: &[OsString]) -> Option<Invocation> {
 /// Validate the reference-to-target mapping against the inspected form
 /// without vault access, value resolution or any write — the plan is
 /// persisted only when an explicit new-file destination is requested.
-fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, json: bool) -> ExitCode {
+fn form_preview(
+    input: PathBuf,
+    mapping: PathBuf,
+    plan_out: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
     use signet::form_preview::{parse_mapping, preview_fill};
     let fail = |reason: &'static str| {
         emit(
@@ -703,7 +711,9 @@ fn form_preview(input: PathBuf, mapping: PathBuf, plan_out: Option<PathBuf>, jso
         )
     };
     let read = |path: &PathBuf| {
-        std::fs::read(path).ok().and_then(|bytes| String::from_utf8(bytes).ok())
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
     };
     let result = (|| {
         let mapping_text = match read(&mapping) {
@@ -777,7 +787,10 @@ fn parse_cert_inspect(args: &[OsString]) -> Option<Invocation> {
         }
         index += 2;
     }
-    Some(Invocation::CertInspect { fixture, fingerprint })
+    Some(Invocation::CertInspect {
+        fixture,
+        fingerprint,
+    })
 }
 
 /// Certificate metadata inspection through the synthetic fixture
@@ -787,19 +800,24 @@ fn cert_inspect(fixture: Option<PathBuf>, fingerprint: Option<String>, json: boo
     let result = match fixture {
         None => ResultEnvelope::failure(
             "cert-inspect",
-            SemanticError::with_code(ErrorKind::OperationalFailure, "live-token-discovery-unsupported"),
+            SemanticError::with_code(
+                ErrorKind::OperationalFailure,
+                "live-token-discovery-unsupported",
+            ),
         ),
-        Some(fixture) => match signet::token::inspect_certificates_fixture(&fixture, fingerprint.as_deref()) {
-            Ok(inspection) => ResultEnvelope::success(
-                "cert-inspect",
-                ResultData::CertInspection(Box::new(inspection)),
-                &[],
-            ),
-            Err(error) => ResultEnvelope::failure(
-                "cert-inspect",
-                SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
-            ),
-        },
+        Some(fixture) => {
+            match signet::token::inspect_certificates_fixture(&fixture, fingerprint.as_deref()) {
+                Ok(inspection) => ResultEnvelope::success(
+                    "cert-inspect",
+                    ResultData::CertInspection(Box::new(inspection)),
+                    &[],
+                ),
+                Err(error) => ResultEnvelope::failure(
+                    "cert-inspect",
+                    SemanticError::with_code(ErrorKind::InvalidInput, error.reason()),
+                ),
+            }
+        }
     };
     emit(result, json)
 }
