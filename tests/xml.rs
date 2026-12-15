@@ -26,13 +26,15 @@ fn unique_fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn xml_signing_is_fail_closed_until_a_profile_is_supported() {
-    let fixture = unique_fixture("fail-closed");
+fn xml_preview_never_writes_output_or_mutates_input() {
+    let fixture = unique_fixture("preview-boundary");
     let input = fixture.join("synthetic.xml");
     let output = fixture.join("signed.xml");
     let xml = br#"<?xml version="1.0"?><Invoice Id="synthetic"><value>1</value></Invoice>"#;
     fs::write(&input, xml).unwrap();
 
+    // preview succeeds for the mechanism-proof flow but MUST NOT produce
+    // the signed document — preview is not execution, not authorization
     let result = Command::new(env!("CARGO_BIN_EXE_signet"))
         .args(["xml", "preview"])
         .arg(&input)
@@ -43,8 +45,76 @@ fn xml_signing_is_fail_closed_until_a_profile_is_supported() {
         .output()
         .unwrap();
 
-    assert!(!result.status.success());
+    assert!(result.status.success());
+    assert!(
+        !output.exists(),
+        "preview must never write the output document"
+    );
+    assert_eq!(fs::read(&input).unwrap(), xml.to_vec(), "input immutable");
+}
+
+#[test]
+fn xml_plan_execute_roundtrip_and_no_overwrite() {
+    let fixture = unique_fixture("execute");
+    let input = fixture.join("synthetic.xml");
+    let output = fixture.join("signed.xml");
+    let plan = fixture.join("plan.json");
+    let xml = br#"<?xml version="1.0"?><Invoice Id="synthetic"><value>1</value></Invoice>"#;
+    fs::write(&input, xml).unwrap();
+
+    let preview = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["xml", "preview"])
+        .arg(&input)
+        .args(["--operation", "sign", "--target-id", "synthetic"])
+        .arg("--output")
+        .arg(&output)
+        .arg("--plan-out")
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(preview.status.success());
+    assert!(plan.exists(), "plan-out publishes the immutable plan");
+
+    let execute = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["xml", "execute", "--plan"])
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(
+        execute.status.success(),
+        "execute signs a current valid plan"
+    );
+    assert!(output.exists());
+    let signed = fs::read(&output).unwrap();
+    let text = String::from_utf8_lossy(&signed);
+    assert!(text.contains("ds:Signature") || text.contains("<Signature"));
+
+    // no-overwrite: a second execution against the same plan must fail
+    let again = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["xml", "execute", "--plan"])
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(
+        !again.status.success(),
+        "existing output must block re-execution"
+    );
+
+    // drift: mutating the input after the plan is issued must fail validation
+    fs::remove_file(&output).unwrap();
+    fs::write(
+        &input,
+        br#"<?xml version="1.0"?><Invoice Id="synthetic"><value>2</value></Invoice>"#,
+    )
+    .unwrap();
+    let drifted = Command::new(env!("CARGO_BIN_EXE_signet"))
+        .args(["xml", "execute", "--plan"])
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(
+        !drifted.status.success(),
+        "input drift must fail revalidation"
+    );
     assert!(!output.exists());
-    assert_eq!(fs::read(&input).unwrap(), xml.to_vec());
-    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
 }

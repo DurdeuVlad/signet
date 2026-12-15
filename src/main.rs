@@ -124,6 +124,16 @@ enum Invocation {
     PdfParse(PathBuf),
     PdfInspect(PathBuf),
     PdfVerifyIntegrity(PathBuf, Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>, bool),
+    XmlPreview {
+        input: PathBuf,
+        operation: String,
+        target_id: String,
+        output: Option<PathBuf>,
+        plan_out: Option<PathBuf>,
+    },
+    XmlExecute {
+        plan: PathBuf,
+    },
     McpServe,
     DoctorPreview {
         checks: Vec<LocalCheck>,
@@ -196,6 +206,14 @@ fn main() -> ExitCode {
             Invocation::PdfVerifyIntegrity(path, anchors, crls, ocsps, online) => {
                 verify_pdf_path(path, anchors, crls, ocsps, online, json)
             }
+            Invocation::XmlPreview {
+                input,
+                operation,
+                target_id,
+                output,
+                plan_out,
+            } => xml_preview(input, operation, target_id, output, plan_out, json),
+            Invocation::XmlExecute { plan } => xml_execute(plan, json),
             Invocation::McpServe => mcp_serve(),
             Invocation::DoctorPreview { checks, targets } => emit(
                 ResultEnvelope::success(
@@ -209,6 +227,268 @@ fn main() -> ExitCode {
         Err((result, json)) => emit(result, json),
     }
 }
+
+fn xml_read_bounded(path: &std::path::Path) -> Result<Vec<u8>, ResultEnvelope> {
+    let bytes = std::fs::read(path).map_err(|_| {
+        ResultEnvelope::failure(
+            "xml",
+            SemanticError::with_code(ErrorKind::IoFailure, "input-unreadable"),
+        )
+    })?;
+    if bytes.len() > signet::xml_plan::MAX_XML_INPUT_BYTES {
+        return Err(ResultEnvelope::failure(
+            "xml",
+            SemanticError::with_code(ErrorKind::IoFailure, "input-exceeds-bounds"),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn xml_fail(operation: &'static str, code: &'static str, json: bool) -> ExitCode {
+    emit(
+        ResultEnvelope::failure(
+            operation,
+            SemanticError::with_code(ErrorKind::OperationalFailure, code),
+        ),
+        json,
+    )
+}
+
+fn xml_preview(
+    input: PathBuf,
+    operation: String,
+    target_id: String,
+    output: Option<PathBuf>,
+    plan_out: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
+    let bytes = match xml_read_bounded(&input) {
+        Ok(b) => b,
+        Err(e) => return emit(e, json),
+    };
+    if operation == "verify" {
+        let result = match signet::xml_plan::preview_verify(&bytes, &target_id) {
+            Ok(preview) => ResultEnvelope::success(
+                "xml-preview",
+                ResultData::XmlPreview(Box::new(preview)),
+                XML_PREVIEW_WARNINGS,
+            ),
+            Err(_error) => ResultEnvelope::failure(
+                "xml-preview",
+                SemanticError::with_code(ErrorKind::OperationalFailure, "xml-operation-failed"),
+            ),
+        };
+        return emit(result, json);
+    }
+    // sign preview: synthetic signer provides the certificate binding —
+    // the mechanism-proof scope is explicit in every emitted fact
+    let signer = match signet::cms_sign::SyntheticSigner::generate_persistent() {
+        Ok(s) => s,
+        Err(_) => {
+            return xml_fail("xml-preview", "signer-unavailable", json);
+        }
+    };
+    let cert = match signer.certificate_der() {
+        Ok(c) => c,
+        Err(_) => {
+            return emit(
+                ResultEnvelope::failure(
+                    "xml-preview",
+                    SemanticError::with_code(
+                        ErrorKind::OperationalFailure,
+                        "certificate-unavailable",
+                    ),
+                ),
+                json,
+            );
+        }
+    };
+    let output_identity = output.as_ref().map(|p| p.to_string_lossy().to_string());
+    let built = signet::xml_plan::preview_sign(
+        &bytes,
+        &target_id,
+        &cert,
+        input.to_string_lossy().to_string(),
+        output_identity,
+        now_epoch(),
+    );
+    let (preview, plan) = match built {
+        Ok(pair) => pair,
+        Err(_error) => {
+            return xml_fail("xml-preview", "xml-operation-failed", json);
+        }
+    };
+    if let Some(plan_path) = plan_out {
+        let json_text = match signet::xml_plan::plan_to_json(&plan) {
+            Ok(t) => t,
+            Err(_error) => {
+                return emit(
+                    ResultEnvelope::failure(
+                        "xml-preview",
+                        SemanticError::with_code(
+                            ErrorKind::OperationalFailure,
+                            "xml-operation-failed",
+                        ),
+                    ),
+                    json,
+                );
+            }
+        };
+        // no-overwrite publish — the plan is an authorization artifact
+        if plan_path.exists() {
+            return emit(
+                ResultEnvelope::failure(
+                    "xml-preview",
+                    SemanticError::with_code(ErrorKind::OperationBlocked, "plan-output-exists"),
+                ),
+                json,
+            );
+        }
+        if std::fs::write(&plan_path, json_text).is_err() {
+            return emit(
+                ResultEnvelope::failure(
+                    "xml-preview",
+                    SemanticError::with_code(ErrorKind::IoFailure, "plan-write-failed"),
+                ),
+                json,
+            );
+        }
+    }
+    emit(
+        ResultEnvelope::success(
+            "xml-preview",
+            ResultData::XmlPreview(Box::new(preview)),
+            XML_PREVIEW_WARNINGS,
+        ),
+        json,
+    )
+}
+
+fn xml_execute(plan_path: PathBuf, json: bool) -> ExitCode {
+    let text = match std::fs::read_to_string(&plan_path) {
+        Ok(t) => t,
+        Err(_) => {
+            return emit(
+                ResultEnvelope::failure(
+                    "xml-execute",
+                    SemanticError::with_code(ErrorKind::IoFailure, "plan-unreadable"),
+                ),
+                json,
+            );
+        }
+    };
+    let plan = match signet::xml_plan::plan_from_json(&text) {
+        Ok(p) => p,
+        Err(_error) => {
+            return xml_fail("xml-execute", "xml-operation-failed", json);
+        }
+    };
+    let input_path = std::path::PathBuf::from(&plan.input_identity);
+    let bytes = match xml_read_bounded(&input_path) {
+        Ok(b) => b,
+        Err(e) => return emit(e, json),
+    };
+    if plan.operation == "verify" {
+        let result = match signet::xml_verify::verify_enveloped(&bytes) {
+            Ok(verification) => ResultEnvelope::success(
+                "xml-execute",
+                ResultData::XmlVerify(Box::new(verification)),
+                XML_EXECUTE_WARNINGS,
+            ),
+            Err(_error) => ResultEnvelope::failure(
+                "xml-execute",
+                SemanticError::with_code(ErrorKind::OperationalFailure, "xml-operation-failed"),
+            ),
+        };
+        return emit(result, json);
+    }
+    // sign execution: the certificate is the exact DER reviewed in the plan;
+    // the signer rebuilds over the persistent synthetic key. revalidate_plan
+    // proves plan-file integrity (embedded cert matches fingerprint binding);
+    // post-sign self-verification proves the persistent key matches the cert —
+    // key substitution fails before any output is written.
+    let cert = match signet::xml_plan::plan_certificate_der(&plan) {
+        Ok(c) => c,
+        Err(_error) => {
+            return xml_fail("xml-execute", "xml-operation-failed", json);
+        }
+    };
+    if let Err(_error) = signet::xml_plan::revalidate_plan(&plan, &bytes, &cert, now_epoch()) {
+        return xml_fail("xml-execute", "xml-operation-failed", json);
+    }
+    let signer = match signet::cms_sign::SyntheticSigner::persistent_with_certificate(&cert) {
+        Ok(s) => s,
+        Err(_) => {
+            return xml_fail("xml-execute", "signer-unavailable", json);
+        }
+    };
+    let signed = match signet::xml_sign::sign_enveloped(&bytes, &plan.target_id, &signer) {
+        Ok(s) => s,
+        Err(_error) => {
+            return xml_fail("xml-execute", "xml-operation-failed", json);
+        }
+    };
+    // self-verify before publishing: key/cert mismatch fails closed here
+    match signet::xml_verify::verify_enveloped(&signed) {
+        Ok(v) if v.digest_matches && v.signature_valid => {}
+        _ => {
+            return xml_fail("xml-execute", "xml-operation-failed", json);
+        }
+    }
+    let output_identity = match &plan.output_identity {
+        Some(o) => o.clone(),
+        None => {
+            return xml_fail("xml-execute", "output-unspecified", json);
+        }
+    };
+    let output_path = std::path::PathBuf::from(&output_identity);
+    if output_path.exists() {
+        return emit(
+            ResultEnvelope::failure(
+                "xml-execute",
+                SemanticError::with_code(ErrorKind::OperationBlocked, "xml-plan-output-exists"),
+            ),
+            json,
+        );
+    }
+    if std::fs::write(&output_path, &signed).is_err() {
+        return emit(
+            ResultEnvelope::failure(
+                "xml-execute",
+                SemanticError::with_code(ErrorKind::IoFailure, "output-write-failed"),
+            ),
+            json,
+        );
+    }
+    emit(
+        ResultEnvelope::success(
+            "xml-execute",
+            ResultData::XmlSignExecute {
+                output_identity,
+                byte_length: signed.len() as u64,
+            },
+            XML_EXECUTE_WARNINGS,
+        ),
+        json,
+    )
+}
+
+const XML_PREVIEW_WARNINGS: &[&str] = &[
+    "mechanism-proof-only-no-recipient-profile",
+    "preview-not-a-signature-or-authorization",
+    "trust-never-implied-by-cryptographic-validity",
+];
+const XML_EXECUTE_WARNINGS: &[&str] = &[
+    "mechanism-proof-only-no-recipient-profile",
+    "trust-never-implied-by-cryptographic-validity",
+];
 
 #[allow(clippy::result_large_err)] // the envelope is the CLI output boundary; error-path size is irrelevant
 fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope, bool)> {
@@ -382,6 +662,17 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         return parse_crypto_encrypt(&positional[2..], crypto_encrypt_execute)
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid(operation));
+    }
+    let xml_cmd = first == Some(OsStr::new("xml"));
+    if xml_cmd && subcommand == Some(OsStr::new("preview")) {
+        return parse_xml_preview(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("xml-preview"));
+    }
+    if xml_cmd && subcommand == Some(OsStr::new("execute")) {
+        return parse_xml_execute(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("xml-execute"));
     }
     if document_preview_command {
         return parse_document_preview(&positional[2..])
@@ -679,6 +970,51 @@ fn parse_pdf_sign_preview(args: &[OsString]) -> Option<Invocation> {
         page,
         rect,
     })
+}
+
+fn parse_xml_preview(args: &[OsString]) -> Option<Invocation> {
+    let mut input = None;
+    let mut operation = None;
+    let mut target_id = None;
+    let mut output = None;
+    let mut plan_out = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let text = arg.as_os_str();
+        if text == "--operation" {
+            operation = Some(iter.next()?.to_string_lossy().to_string());
+        } else if text == "--target-id" {
+            target_id = Some(iter.next()?.to_string_lossy().to_string());
+        } else if text == "--output" {
+            output = Some(PathBuf::from(iter.next()?));
+        } else if text == "--plan-out" {
+            plan_out = Some(PathBuf::from(iter.next()?));
+        } else if input.is_none() && !text.to_string_lossy().starts_with("--") {
+            input = Some(PathBuf::from(arg));
+        } else {
+            return None;
+        }
+    }
+    let operation = operation?;
+    if operation != "sign" && operation != "verify" {
+        return None;
+    }
+    Some(Invocation::XmlPreview {
+        input: input?,
+        operation,
+        target_id: target_id?,
+        output,
+        plan_out,
+    })
+}
+
+fn parse_xml_execute(args: &[OsString]) -> Option<Invocation> {
+    if args.len() == 2 && args[0].as_os_str() == OsStr::new("--plan") {
+        return Some(Invocation::XmlExecute {
+            plan: PathBuf::from(&args[1]),
+        });
+    }
+    None
 }
 
 fn parse_document_preview(args: &[OsString]) -> Option<Invocation> {
