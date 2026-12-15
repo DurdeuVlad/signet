@@ -5,7 +5,7 @@
 
 #![cfg(windows)]
 
-use signet::approvals::{consume, mint, param_digest, ApprovalError};
+use signet::approvals::{ApprovalError, consume, mint, param_digest};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -15,8 +15,13 @@ fn signet() -> Command {
 
 fn registry(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "signet-approvals-{}-{}-{}", tag, std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        "signet-approvals-{}-{}-{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -41,21 +46,64 @@ fn tokens_are_random_unpredictable_nonces() {
 #[test]
 fn consume_enforces_exact_single_use_fresh_binding() {
     let dir = registry("consume");
-    let digest = param_digest("crypto-encrypt-execute", &["inputhash", "outpath", "certdigests"]);
+    let digest = param_digest(
+        "crypto-encrypt-execute",
+        &["inputhash", "outpath", "certdigests"],
+    );
     let token = mint(&dir, "crypto-encrypt-execute", &digest, 1000).unwrap();
-    assert!(consume(&dir, &token, "crypto-encrypt-execute", &digest, 1001).is_ok(), "exact consume succeeds");
-    assert_eq!(consume(&dir, &token, "crypto-encrypt-execute", &digest, 1002), Err(ApprovalError::ApprovalInvalid), "replay rejected");
+    assert!(
+        consume(&dir, &token, "crypto-encrypt-execute", &digest, 1001).is_ok(),
+        "exact consume succeeds"
+    );
+    assert_eq!(
+        consume(&dir, &token, "crypto-encrypt-execute", &digest, 1002),
+        Err(ApprovalError::ApprovalInvalid),
+        "replay rejected"
+    );
     let token2 = mint(&dir, "crypto-encrypt-execute", &digest, 1000).unwrap();
-    assert_eq!(consume(&dir, &token2, "crypto-decrypt-execute", &digest, 1001), Err(ApprovalError::BindingMismatch), "wrong operation rejected exactly");
+    assert_eq!(
+        consume(&dir, &token2, "crypto-decrypt-execute", &digest, 1001),
+        Err(ApprovalError::BindingMismatch),
+        "wrong operation rejected exactly"
+    );
     let token3 = mint(&dir, "crypto-encrypt-execute", &digest, 1000).unwrap();
-    let changed = param_digest("crypto-encrypt-execute", &["inputhash", "DIFFERENT", "certdigests"]);
-    assert_eq!(consume(&dir, &token3, "crypto-encrypt-execute", &changed, 1001), Err(ApprovalError::BindingMismatch), "changed source rejected");
-    assert_eq!(consume(&dir, &"f".repeat(64), "crypto-encrypt-execute", &digest, 1001), Err(ApprovalError::ApprovalInvalid), "forgery fails");
+    let changed = param_digest(
+        "crypto-encrypt-execute",
+        &["inputhash", "DIFFERENT", "certdigests"],
+    );
+    assert_eq!(
+        consume(&dir, &token3, "crypto-encrypt-execute", &changed, 1001),
+        Err(ApprovalError::BindingMismatch),
+        "changed source rejected"
+    );
+    assert_eq!(
+        consume(
+            &dir,
+            &"f".repeat(64),
+            "crypto-encrypt-execute",
+            &digest,
+            1001
+        ),
+        Err(ApprovalError::ApprovalInvalid),
+        "forgery fails"
+    );
     let token4 = mint(&dir, "crypto-encrypt-execute", &digest, 1000).unwrap();
-    assert_eq!(consume(&dir, &token4, "crypto-encrypt-execute", &digest, 1000 + 31 * 60), Err(ApprovalError::ApprovalInvalid), "stale rejected");
-    assert!(consume(&dir, &token2, "crypto-encrypt-execute", &digest, 1001).is_ok(), "mismatch did not burn the token");
+    assert_eq!(
+        consume(
+            &dir,
+            &token4,
+            "crypto-encrypt-execute",
+            &digest,
+            1000 + 31 * 60
+        ),
+        Err(ApprovalError::ApprovalInvalid),
+        "stale rejected"
+    );
+    assert!(
+        consume(&dir, &token2, "crypto-encrypt-execute", &digest, 1001).is_ok(),
+        "mismatch did not burn the token"
+    );
 }
-
 
 /// Expired and consumed entries are swept on mint — the registry never
 /// grows unboundedly, and saturation is a bounded refusal.
@@ -68,7 +116,11 @@ fn registry_sweeps_and_saturates_boundedly() {
         mint(&dir, "op", &digest, 100).unwrap();
     }
     // The 65th live entry is a bounded refusal, never unbounded growth.
-    assert_eq!(mint(&dir, "op", &digest, 100), Err(ApprovalError::RegistrySaturated), "ceiling enforced");
+    assert_eq!(
+        mint(&dir, "op", &digest, 100),
+        Err(ApprovalError::RegistrySaturated),
+        "ceiling enforced"
+    );
     // Entries minted at 100 expire at 1900; minting far later sweeps
     // them all — capacity frees exactly as expiry dictates.
     let token = mint(&dir, "op", &digest, 100 + 60 * 60).expect("sweep frees capacity");
@@ -82,10 +134,21 @@ fn corrupt_registry_fails_closed() {
     let dir = registry("corrupt");
     std::fs::write(dir.join("execute-approvals.json"), b"not json at all{{{").unwrap();
     let digest = param_digest("op", &["x"]);
-    assert_eq!(mint(&dir, "op", &digest, 1000), Err(ApprovalError::RegistryUnavailable), "mint fails closed");
-    assert_eq!(consume(&dir, "t", "op", &digest, 1000), Err(ApprovalError::RegistryUnavailable), "consume fails closed");
+    assert_eq!(
+        mint(&dir, "op", &digest, 1000),
+        Err(ApprovalError::RegistryUnavailable),
+        "mint fails closed"
+    );
+    assert_eq!(
+        consume(&dir, "t", "op", &digest, 1000),
+        Err(ApprovalError::RegistryUnavailable),
+        "consume fails closed"
+    );
     // The corrupt bytes are preserved — never auto-deleted.
-    assert_eq!(std::fs::read(dir.join("execute-approvals.json")).unwrap(), b"not json at all{{{");
+    assert_eq!(
+        std::fs::read(dir.join("execute-approvals.json")).unwrap(),
+        b"not json at all{{{"
+    );
 }
 
 /// The binding is byte-exact: digests differing in any parameter or
@@ -93,19 +156,45 @@ fn corrupt_registry_fails_closed() {
 #[test]
 fn param_binding_is_byte_exact() {
     let base = param_digest("crypto-encrypt-execute", &["in", "out", "certs"]);
-    assert_ne!(base, param_digest("crypto-encrypt-execute", &["in", "out", "other"]), "param difference");
-    assert_ne!(base, param_digest("crypto-encrypt-execute", &["in", "out"]), "arity difference");
-    assert_ne!(base, param_digest("crypto-decrypt-execute", &["in", "out", "certs"]), "operation difference");
-    assert_eq!(base, param_digest("crypto-encrypt-execute", &["in", "out", "certs"]), "deterministic");
+    assert_ne!(
+        base,
+        param_digest("crypto-encrypt-execute", &["in", "out", "other"]),
+        "param difference"
+    );
+    assert_ne!(
+        base,
+        param_digest("crypto-encrypt-execute", &["in", "out"]),
+        "arity difference"
+    );
+    assert_ne!(
+        base,
+        param_digest("crypto-decrypt-execute", &["in", "out", "certs"]),
+        "operation difference"
+    );
+    assert_eq!(
+        base,
+        param_digest("crypto-encrypt-execute", &["in", "out", "certs"]),
+        "deterministic"
+    );
 }
 
 fn cli_workspace(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     let dir = registry(tag);
     let input = dir.join("input.bin");
-    std::fs::write(&input, (0u32..500).map(|i| (i * 3 + 1) as u8).collect::<Vec<_>>()).unwrap();
+    std::fs::write(
+        &input,
+        (0u32..500).map(|i| (i * 3 + 1) as u8).collect::<Vec<_>>(),
+    )
+    .unwrap();
     let cert = dir.join("r1.der");
-    let hex: String = include_str!("fixtures/enccert.hex").chars().filter(|c| c.is_ascii_hexdigit()).collect();
-    let der: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let hex: String = include_str!("fixtures/enccert.hex")
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    let der: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
     std::fs::write(&cert, der).unwrap();
     (dir, input, cert)
 }
@@ -120,14 +209,22 @@ fn cli_minting_validates_before_token_exists() {
     let minted = signet()
         .args(["crypto", "encrypt-approve"])
         .arg(&input)
-        .args(["--recipient"]).arg(&cert)
-        .args(["--output"]).arg(&output)
+        .args(["--recipient"])
+        .arg(&cert)
+        .args(["--output"])
+        .arg(&output)
         .arg("--json")
         .env("SIGNET_TEST_CATALOG_DIR", &approval_dir)
-        .output().unwrap();
-    let text = String::from_utf8_lossy(&minted.stdout).to_string() + &String::from_utf8_lossy(&minted.stderr);
-    assert!(text.contains("\"token\""), "token issued for valid operation: {text}");
-    let json: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&minted.stdout).trim()).unwrap();
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&minted.stdout).to_string()
+        + &String::from_utf8_lossy(&minted.stderr);
+    assert!(
+        text.contains("\"token\""),
+        "token issued for valid operation: {text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&minted.stdout).trim()).unwrap();
     let token = json["data"]["token"].as_str().unwrap();
     let content = std::fs::read(&input).unwrap();
     let der = std::fs::read(&cert).unwrap();
@@ -138,9 +235,14 @@ fn cli_minting_validates_before_token_exists() {
         "crypto-encrypt-execute",
         &[&input_digest, &output.to_string_lossy(), &cert_digest],
     );
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-    assert!(consume(&approval_dir, token, "crypto-encrypt-execute", &digest, now).is_ok(),
-        "CLI-minted token consumes against exactly these parameters");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(
+        consume(&approval_dir, token, "crypto-encrypt-execute", &digest, now).is_ok(),
+        "CLI-minted token consumes against exactly these parameters"
+    );
 }
 
 /// A malformed recipient means no token — approval of invalid
@@ -154,14 +256,24 @@ fn cli_minting_refuses_invalid_operations() {
     let out = signet()
         .args(["crypto", "encrypt-approve"])
         .arg(&input)
-        .args(["--recipient"]).arg(&bad)
-        .args(["--output"]).arg(dir.join("o.p7m").to_str().unwrap())
+        .args(["--recipient"])
+        .arg(&bad)
+        .args(["--output"])
+        .arg(dir.join("o.p7m").to_str().unwrap())
         .arg("--json")
         .env("SIGNET_TEST_CATALOG_DIR", &approval_dir)
-        .output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("recipient-certificate-malformed"), "exact refusal: {text}");
-    assert!(!text.contains("\"token\":\""), "no token exists for invalid operations");
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("recipient-certificate-malformed"),
+        "exact refusal: {text}"
+    );
+    assert!(
+        !text.contains("\"token\":\""),
+        "no token exists for invalid operations"
+    );
 }
 
 /// decrypt-approve requires the production pathway: fixture flags are
@@ -172,11 +284,17 @@ fn decrypt_approve_rejects_fixture_pathway() {
     let out = signet()
         .args(["crypto", "decrypt-approve"])
         .arg(&input)
-        .args(["--output"]).arg(dir.join("o.bin").to_str().unwrap())
+        .args(["--output"])
+        .arg(dir.join("o.bin").to_str().unwrap())
         .args(["--store-pfx", "x.pfx", "--pfx-password", "p"])
         .arg("--json")
         .env("SIGNET_TEST_CATALOG_DIR", dir.join("approvalstate"))
-        .output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("invalid"), "fixture pathway invalid for approval: {text}");
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("invalid"),
+        "fixture pathway invalid for approval: {text}"
+    );
 }

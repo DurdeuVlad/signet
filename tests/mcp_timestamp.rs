@@ -16,7 +16,10 @@ fn workspace(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "signet-mcpts-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -56,13 +59,25 @@ fn serve(lines: &[String], scope: &std::path::Path, catalog: &std::path::Path) -
 }
 
 fn payload(frame: &Value) -> Value {
-    serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap_or("{}"))
-        .expect("payload parses")
+    serde_json::from_str(
+        frame["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("{}"),
+    )
+    .expect("payload parses")
 }
 
 /// Build input + plan inside the workspace through the real preview
 /// service; returns (catalog, input, plan_path, plan_text, digest).
-fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf, String, String) {
+fn setup(
+    tag: &str,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    String,
+    String,
+) {
     let dir = workspace(tag);
     let catalog = dir.join("catalog");
     std::fs::create_dir_all(&catalog).unwrap();
@@ -81,7 +96,9 @@ fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathB
     let plan = plan.expect("executable plan");
     let text = serde_json::to_string(&plan).unwrap();
     std::fs::write(&plan_path, &text).unwrap();
-    let digest = signet::plan::CanonicalPlan::validate_text(&text, None).unwrap().1;
+    let digest = signet::plan::CanonicalPlan::validate_text(&text, None)
+        .unwrap()
+        .1;
     (catalog, input, plan_path, text, digest)
 }
 
@@ -91,14 +108,28 @@ fn discovery_exposes_exactly_the_two_timestamp_operations() {
     let catalog = dir.join("catalog");
     std::fs::create_dir_all(&catalog).unwrap();
     let responses = serve(&[list_frame()], &dir, &catalog);
-    let tools = responses[0]["result"]["tools"].as_array().expect("tools array");
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"timestamp_preview"), "preview discoverable");
     assert!(names.contains(&"timestamp_execute"), "execute discoverable");
-    let preview = tools.iter().find(|t| t["name"] == "timestamp_preview").unwrap();
-    assert_eq!(preview["annotations"]["readOnlyHint"], true, "preview is read-only");
-    let execute = tools.iter().find(|t| t["name"] == "timestamp_execute").unwrap();
-    assert_eq!(execute["annotations"]["readOnlyHint"], false, "execute is not read-only");
+    let preview = tools
+        .iter()
+        .find(|t| t["name"] == "timestamp_preview")
+        .unwrap();
+    assert_eq!(
+        preview["annotations"]["readOnlyHint"], true,
+        "preview is read-only"
+    );
+    let execute = tools
+        .iter()
+        .find(|t| t["name"] == "timestamp_execute")
+        .unwrap();
+    assert_eq!(
+        execute["annotations"]["readOnlyHint"], false,
+        "execute is not read-only"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -119,7 +150,10 @@ fn preview_matches_cli_semantics_byte_exactly() {
     );
     let responses = serve(&[frame(1, "timestamp_preview", &args)], &scope, &catalog);
     let body = payload(&responses[0]);
-    assert_eq!(body["executable"], true, "output-bearing preview is executable");
+    assert_eq!(
+        body["executable"], true,
+        "output-bearing preview is executable"
+    );
     assert_eq!(body["plan_written"], true);
     // The written file is a valid canonical plan whose digest the tool reported.
     let written = std::fs::read_to_string(&mcp_out).expect("plan file published");
@@ -137,9 +171,16 @@ fn preview_matches_cli_semantics_byte_exactly() {
         r#""path":{},"profile":"pades-b-t","tsa":"https://localhost:1/sign""#,
         json!(input.to_string_lossy())
     );
-    let responses = serve(&[frame(2, "timestamp_preview", &args_noout)], &scope, &catalog);
+    let responses = serve(
+        &[frame(2, "timestamp_preview", &args_noout)],
+        &scope,
+        &catalog,
+    );
     let body = payload(&responses[0]);
-    assert_eq!(body["executable"], false, "outputless preview is non-executable by design");
+    assert_eq!(
+        body["executable"], false,
+        "outputless preview is non-executable by design"
+    );
     assert_eq!(body["plan_written"], false);
     assert!(body["plan_digest"].is_null(), "no plan exists to digest");
     std::fs::remove_dir_all(&scope).ok();
@@ -168,7 +209,9 @@ fn forged_and_replayed_approvals_refuse_before_network() {
     let token = signet::approvals::mint(
         &catalog,
         signet::timestamp_execute::DELEGATED_OPERATION,
-        &signet::plan::CanonicalPlan::validate_text(&text, None).unwrap().1,
+        &signet::plan::CanonicalPlan::validate_text(&text, None)
+            .unwrap()
+            .1,
         real_now,
     )
     .expect("minting succeeds");
@@ -179,16 +222,25 @@ fn forged_and_replayed_approvals_refuse_before_network() {
     );
     // First consume: ceremony passes, failure is transport-only
     // (localhost:1 is structurally closed — never a network success).
-    let first = serve(&[frame(2, "timestamp_execute", &real_args)], &scope, &catalog);
+    let first = serve(
+        &[frame(2, "timestamp_execute", &real_args)],
+        &scope,
+        &catalog,
+    );
     let first_payload = payload(&first[0]);
     assert_eq!(
         first_payload["error"], "transport-failed-never-retried",
         "consumed approval passes every gate; only the closed endpoint fails"
     );
     // Replay refuses before any network use.
-    let second = serve(&[frame(3, "timestamp_execute", &real_args)], &scope, &catalog);
+    let second = serve(
+        &[frame(3, "timestamp_execute", &real_args)],
+        &scope,
+        &catalog,
+    );
     assert_eq!(
-        payload(&second[0])["error"], "approval-invalid",
+        payload(&second[0])["error"],
+        "approval-invalid",
         "single-use is atomic across separate MCP sessions too"
     );
     std::fs::remove_dir_all(&scope).ok();
@@ -204,7 +256,11 @@ fn out_of_scope_plan_and_output_refuse() {
         json!(plan_path.to_string_lossy()),
         "ef".repeat(32)
     );
-    let responses = serve(&[frame(1, "timestamp_execute", &args)], &empty_scope, &catalog);
+    let responses = serve(
+        &[frame(1, "timestamp_execute", &args)],
+        &empty_scope,
+        &catalog,
+    );
     let text_out = responses[0].to_string();
     assert!(
         text_out.contains("path-out-of-scope") || text_out.contains("invalid-tool-arguments"),
@@ -222,7 +278,10 @@ fn frames_carry_no_sensitive_material() {
         json!(input.to_string_lossy())
     );
     let responses = serve(
-        &[frame(1, "timestamp_preview", &args), frame(2, "timestamp_execute", &args)],
+        &[
+            frame(1, "timestamp_preview", &args),
+            frame(2, "timestamp_execute", &args),
+        ],
         &scope,
         &catalog,
     );

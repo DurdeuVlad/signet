@@ -38,11 +38,7 @@ fn find_once(bytes: &[u8], needle: &[u8]) -> Option<usize> {
 /// validation — this function never substitutes structural presence
 /// for cryptographic truth; it composes the caller's proofs with the
 /// ordering and presence rules.
-pub fn evaluate_lta(
-    document: &[u8],
-    evidence_valid: bool,
-    timestamp_valid: bool,
-) -> LtaVerdict {
+pub fn evaluate_lta(document: &[u8], evidence_valid: bool, timestamp_valid: bool) -> LtaVerdict {
     let has_dss = find_once(document, b"/DSS").is_some();
     let timestamp_pos = find_once(document, b"/DocTimeStamp");
     let has_document_timestamp = timestamp_pos.is_some();
