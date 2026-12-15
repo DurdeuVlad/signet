@@ -51,7 +51,7 @@ fn every_drift_rejects() {
         ("city", "synthetic city"),
     ];
     assert_eq!(
-        verify_against_approval(&approval, &doc, &substituted, "C:/out/filled.pdf").unwrap_err(),
+        verify_against_approval(&approval, doc, &substituted, "C:/out/filled.pdf").unwrap_err(),
         verify_against_approval(&approval, doc, &substituted, "C:/out/filled.pdf").unwrap_err(),
         "mappings-drifted-from-approval"
     );
@@ -60,7 +60,7 @@ fn every_drift_rejects() {
         ("city", "synthetic city"),
         ("full_name", "synthetic person"),
     ];
-    assert!(verify_against_approval(&approval, &doc, &reordered, "C:/out/filled.pdf").is_err());
+    assert!(verify_against_approval(&approval, doc, &reordered, "C:/out/filled.pdf").is_err());
     assert!(verify_against_approval(&approval, doc, &reordered, "C:/out/filled.pdf").is_err());
     // Addition.
     let added = [
@@ -68,7 +68,7 @@ fn every_drift_rejects() {
         ("city", "synthetic city"),
         ("extra", "x"),
     ];
-    assert!(verify_against_approval(&approval, &doc, &added, "C:/out/filled.pdf").is_err());
+    assert!(verify_against_approval(&approval, doc, &added, "C:/out/filled.pdf").is_err());
     assert!(verify_against_approval(&approval, doc, &added, "C:/out/filled.pdf").is_err());
     // Document change.
     let mappings = [
@@ -82,7 +82,7 @@ fn every_drift_rejects() {
     );
     // Destination change.
     assert_eq!(
-        verify_against_approval(&approval, &doc, &mappings, "C:/out/evil.pdf").unwrap_err(),
+        verify_against_approval(&approval, doc, &mappings, "C:/out/evil.pdf").unwrap_err(),
         verify_against_approval(&approval, doc, &mappings, "C:/out/evil.pdf").unwrap_err(),
         "destination-drifted-from-approval"
     );
