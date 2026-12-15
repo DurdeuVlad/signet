@@ -75,6 +75,11 @@ enum Invocation {
         certificate: String,
         token: Option<String>,
     },
+    TokenExport {
+        fixture: PathBuf,
+        certificate: String,
+        output: PathBuf,
+    },
     PlanValidate(Option<String>),
     BatchPreview,
     PdfSignPreview {
@@ -126,6 +131,11 @@ fn main() -> ExitCode {
                 certificate,
                 token,
             } => token_select(fixture, certificate, token, json),
+            Invocation::TokenExport {
+                fixture,
+                certificate,
+                output,
+            } => token_export(fixture, certificate, output, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
             Invocation::PdfSignPreview {
@@ -342,6 +352,13 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("token-select"));
     }
+    let token_export =
+        first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("export-certificate"));
+    if token_export {
+        return parse_token_export(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("token-export"));
+    }
     if token_list {
         if positional.len() == 2 {
             return Ok((Invocation::TokenList(None), json));
@@ -392,6 +409,36 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         }
     }
     Err(invalid(operation))
+}
+
+fn parse_token_export(args: &[OsString]) -> Option<Invocation> {
+    let mut fixture = None;
+    let mut certificate = None;
+    let mut output = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        let value = args.get(index + 1)?;
+        if value.to_string_lossy().starts_with('-') {
+            return None;
+        }
+        let text = value.to_str()?;
+        if flag == OsStr::new("--fixture") && fixture.is_none() {
+            fixture = Some(PathBuf::from(value));
+        } else if flag == OsStr::new("--certificate") && certificate.is_none() {
+            certificate = Some(text.to_string());
+        } else if flag == OsStr::new("--output") && output.is_none() {
+            output = Some(PathBuf::from(value));
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    Some(Invocation::TokenExport {
+        fixture: fixture?,
+        certificate: certificate?,
+        output: output?,
+    })
 }
 
 fn parse_token_select(args: &[OsString]) -> Option<Invocation> {
@@ -848,6 +895,31 @@ fn pdf_sign_preview(
             PDF_SIGN_PREVIEW_WARNINGS,
         ),
         Err(error) => ResultEnvelope::failure("pdf-sign-preview", sign_preview_error(error)),
+    };
+    emit(result, json)
+}
+
+fn token_export(fixture: PathBuf, certificate: String, output: PathBuf, json: bool) -> ExitCode {
+    use signet::token::ExportError;
+    let result = match signet::token::export_fixture_certificate(&fixture, &certificate, &output) {
+        Ok(report) => ResultEnvelope::success(
+            "token-export-certificate",
+            ResultData::TokenExport(Box::new(report)),
+            &[],
+        ),
+        Err(error) => {
+            let kind = match error {
+                ExportError::InvalidCriteria | ExportError::FixtureUnreadable => {
+                    ErrorKind::InvalidInput
+                }
+                ExportError::PublishUncertain => ErrorKind::Unknown,
+                _ => ErrorKind::OperationBlocked,
+            };
+            ResultEnvelope::failure(
+                "token-export-certificate",
+                SemanticError::new(kind, error.reason(), "Certificate export failed."),
+            )
+        }
     };
     emit(result, json)
 }
