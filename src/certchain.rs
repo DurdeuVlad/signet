@@ -73,7 +73,15 @@ pub fn decode_anchor(bytes: &[u8]) -> Option<Vec<u8>> {
 /// from a CMS/PKCS7 blob without trusting or verifying anything. The signer
 /// is matched by issuer-and-serial identity against embedded certificates.
 pub fn signer_and_certificates(cms: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
-    let (certificates, signer_info) = extract_certificates(cms)?;
+    signer_and_certificates_for(cms, 0)
+}
+
+/// Signer-certificate extraction for a specific signer index.
+pub fn signer_and_certificates_for(
+    cms: &[u8],
+    signer_index: u32,
+) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    let (certificates, signer_info) = extract_certificates(cms, signer_index)?;
     if signer_info.len() < mem::size_of::<CERT_INFO>() {
         return None;
     }
@@ -105,7 +113,7 @@ pub fn signer_and_certificates(cms: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
 
 /// Extract embedded certificate blobs and the signer certificate blob from a
 /// CMS/PKCS7 blob without trusting or verifying anything.
-fn extract_certificates(cms: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
+fn extract_certificates(cms: &[u8], signer_index: u32) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
     let message = unsafe { CryptMsgOpenToDecode(ENCODING, 0, 0, 0, ptr::null(), ptr::null()) };
     if message.is_null() {
         return None;
@@ -119,7 +127,7 @@ fn extract_certificates(cms: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
         for index in 0..count {
             certificates.push(get_param_bytes(message, CMSG_CERT_PARAM, index)?);
         }
-        let signer_info = get_param_bytes(message, CMSG_SIGNER_CERT_INFO_PARAM, 0)?;
+        let signer_info = get_param_bytes(message, CMSG_SIGNER_CERT_INFO_PARAM, signer_index)?;
         Some((certificates, signer_info))
     })();
     unsafe {
@@ -160,8 +168,18 @@ fn get_param_bytes(message: *mut core::ffi::c_void, param: u32, index: u32) -> O
 /// Evaluate the signer certificate path against byte-exact configured anchors.
 /// `anchors` are DER-encoded certificates forming the entire trust policy.
 pub fn evaluate_path(cms: &[u8], anchors: &[Vec<u8>]) -> ChainVerdict {
+    evaluate_path_for_signer(cms, anchors, 0)
+}
+
+/// Chain evaluation for a specific signer index — multi-signer CMS
+/// verification must never collapse signers into one verdict.
+pub fn evaluate_path_for_signer(
+    cms: &[u8],
+    anchors: &[Vec<u8>],
+    signer_index: u32,
+) -> ChainVerdict {
     let unknown = |reason| verdict("unknown", &[reason]);
-    let Some((certificates, signer_info)) = extract_certificates(cms) else {
+    let Some((certificates, signer_info)) = extract_certificates(cms, signer_index) else {
         return unknown("certificate-extraction-failed");
     };
     if certificates.is_empty() {
