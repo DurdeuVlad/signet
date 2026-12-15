@@ -314,6 +314,24 @@ fn tool_definitions() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
         },
         {
+            "name": "document_preview",
+            "title": "Preview a PDF document page with optional raster artifact",
+            "description": "Read-only metadata preview of one PDF page: digest, geometry, placement validation and honesty flags — the exact CLI document-preview semantics. When preview_out is supplied, additionally rasterizes the page with the unsigned-preview overlay and publishes atomically without overwrite (persistent_write reported true). No network, no token access, document content grants no authority. Arguments: path, page (1-based); optional rect, preview_out. No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "page"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024},
+                    "page": {"type": "integer", "minimum": 1, "maximum": 100000},
+                    "rect": {"type": "string", "maxLength": 128},
+                    "preview_out": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
             "name": "identity_list",
             "title": "List identity catalog hints",
             "description": "Return the local identity catalog entries — names and identifiers exactly as the CLI identity-list envelope reports them, with the same permanent caveat: catalog entries are HINTS, never authorization or possession evidence. Offline, read-only, no token access. Entries carry no secret material by design.",
@@ -379,12 +397,131 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     if matches!(name, "identity_list" | "identity_token_preview") {
         return call_identity_tool(name, params, id);
     }
+    if name == "document_preview" {
+        return call_document_preview_tool(params, id);
+    }
     if matches!(name, "pdf_verify_inspect" | "pdf_verify_run") {
         return call_verify_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
 
+/// Document preview through MCP: the exact CLI contract — metadata
+/// preview always; rasterized artifact only when preview_out is
+/// explicitly requested. The artifact publishes atomically without
+/// overwrite through the bounded renderer. Nothing else writes, no
+/// network, no token access — the struct's own honesty flags assert it.
+fn call_document_preview_tool(params: &Map<String, Value>, id: &Value) -> Value {
+    let Some(Value::Object(arguments)) = params.get("arguments") else {
+        return invalid_params(id, "invalid-tool-arguments");
+    };
+    let fail = |reason: &str| {
+        let payload = json!({"error": reason});
+        success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        )
+    };
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let page = match arguments.get("page") {
+        Some(Value::Number(n)) => match n.as_u64().filter(|v| *v >= 1 && *v <= 100000) {
+            Some(v) => v as u32,
+            None => return invalid_params(id, "missing-or-invalid-page"),
+        },
+        _ => return invalid_params(id, "missing-or-invalid-page"),
+    };
+    let rect = match arguments.get("rect") {
+        None => None,
+        Some(Value::String(value)) if value.len() <= 128 => Some(value.clone()),
+        _ => return invalid_params(id, "missing-or-invalid-rect"),
+    };
+    let preview_out = match arguments.get("preview_out") {
+        None => None,
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => {
+            if !scope_permits_new_file(std::path::Path::new(value)) {
+                return invalid_params(id, "path-out-of-scope");
+            }
+            Some(value.clone())
+        }
+        _ => return invalid_params(id, "missing-or-invalid-preview-out"),
+    };
+    if arguments
+        .keys()
+        .any(|k| !matches!(k.as_str(), "path" | "page" | "rect" | "preview_out"))
+    {
+        return invalid_params(id, "unexpected-argument");
+    }
+    if let Some(out) = preview_out {
+        // Image-requesting preview: exactly the CLI's second mode — one
+        // read, validated geometry, placement marking, atomic
+        // no-overwrite publish, honest struct fields.
+        let bytes = match crate::pdf_parse::read_path(std::path::Path::new(&path)) {
+            Ok(bytes) => bytes,
+            Err(_) => return fail("input-read-failed"),
+        };
+        let (_, document) = match crate::pdf_parse::parse_bytes(&bytes) {
+            Ok(parsed) => parsed,
+            Err(_) => return fail("input-read-failed"),
+        };
+        let sha256 = {
+            use sha2::Digest as _;
+            format!("{:x}", sha2::Sha256::digest(&bytes))
+        };
+        let mut preview =
+            match crate::pdf_preview::preview_loaded(&document, sha256, page, rect.as_deref()) {
+                Ok(preview) => preview,
+                Err(_) => return fail("preview-input-unsupported"),
+            };
+        let placement_units = preview
+            .placement_rect_millionths
+            .map(|rect| rect.map(|value| value as f64 / 1_000_000.0));
+        match crate::pdf_preview_image::publish_preview_png(
+            &bytes,
+            page,
+            placement_units,
+            1024,
+            std::path::Path::new(&out),
+        ) {
+            Ok(_) => {
+                preview.rendering = "rasterized-with-unsigned-overlay";
+                preview.persistent_write = true;
+                preview.artifact_path = Some(out.clone());
+                let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
+            }
+            Err(_) => fail("preview-render-failed"),
+        }
+    } else {
+        match crate::pdf_preview::preview_document(
+            std::path::Path::new(&path),
+            page,
+            rect.as_deref(),
+        ) {
+            Ok(preview) => {
+                let text = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
+                success_response(
+                    id,
+                    json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                    false,
+                )
+            }
+            Err(_) => fail("preview-input-unsupported"),
+        }
+    }
+}
+
+/// Crypto preview tools: same service machinery as the CLI verbs —
 /// Identity tools: same semantics as the CLI envelope — catalog entries
 /// are hints, never authorization. The token preview is structurally
 /// incapable of token access: it reports link-hint presence only.
@@ -535,6 +672,35 @@ fn call_verify_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Valu
 /// under one of them. Unset means no additional restriction beyond the
 /// ordinary-file boundary every read already passes through; that default
 /// is an honestly documented limitation, not a consent mechanism.
+/// Scope check for a destination that must NOT exist yet (atomic
+/// no-overwrite publication): canonicalize the parent directory, then
+/// re-attach the final component. Canonicalizing the file itself would
+/// fail precisely because absence is the safety precondition.
+fn scope_permits_new_file(path: &std::path::Path) -> bool {
+    let Ok(configured) = std::env::var("SIGNET_MCP_ALLOWED_ROOTS") else {
+        return true;
+    };
+    let roots: Vec<&str> = configured
+        .split(';')
+        .filter(|root| !root.is_empty())
+        .collect();
+    if roots.is_empty() {
+        return true;
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
+        return false;
+    };
+    let candidate = canonical_parent.join(name);
+    roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|root| candidate.starts_with(root))
+            .unwrap_or(false)
+    })
+}
+
 fn scope_permits(path: &std::path::Path) -> bool {
     let Ok(configured) = std::env::var("SIGNET_MCP_ALLOWED_ROOTS") else {
         return true;
