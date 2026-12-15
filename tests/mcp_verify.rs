@@ -139,7 +139,9 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "cms_inspect",
             "cms_execute",
             "audit_preview",
-            "audit_execute"
+            "audit_execute",
+            "batch_preview",
+            "batch_execute"
         ]
     );
     assert_eq!(tools[1]["inputSchema"]["additionalProperties"], false);
