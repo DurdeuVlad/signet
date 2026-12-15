@@ -64,8 +64,12 @@ fn token_fixture(dir: &std::path::Path, hex: &str) -> PathBuf {
         "label": "TokenA", "manufacturer": "M", "model": "M", "serial": "sn-1",
         "certificate_access": "public", "certificates": [cert], "key_ids": ["key-1"],
     });
-    let path = dir.join(format!("tokens-{}.json", &hex[hex.len()-4..]));
-    std::fs::write(&path, json!({"schema_version": "1.0", "tokens": [token]}).to_string()).unwrap();
+    let path = dir.join(format!("tokens-{}.json", &hex[hex.len() - 4..]));
+    std::fs::write(
+        &path,
+        json!({"schema_version": "1.0", "tokens": [token]}).to_string(),
+    )
+    .unwrap();
     path
 }
 
@@ -94,27 +98,43 @@ fn scenario(label: &str) -> Scenario {
     let output = dir.join("out.pdf");
     let fixture = token_fixture(&dir, der_hex());
     let env = cli(&[
-        "pdf-sign", "preview", "--json", pdf.to_str().unwrap(),
-        "--output", output.to_str().unwrap(),
-        "--certificate", &fingerprint_of(der_hex()),
-        "--page", "1",
-        "--rect", "0.1,0.1,0.4,0.2",
+        "pdf-sign",
+        "preview",
+        "--json",
+        pdf.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--certificate",
+        &fingerprint_of(der_hex()),
+        "--page",
+        "1",
+        "--rect",
+        "0.1,0.1,0.4,0.2",
     ]);
     assert_eq!(env["status"], "success", "preview failed: {env}");
     let plan = dir.join("plan.json");
     std::fs::write(&plan, env["data"]["plan_canonical_json"].as_str().unwrap()).unwrap();
     Scenario {
         digest: env["data"]["plan_sha256"].as_str().unwrap().to_string(),
-        dir, pdf, plan, fixture, output,
+        dir,
+        pdf,
+        plan,
+        fixture,
+        output,
     }
 }
 
 fn execute_with(scenario: &Scenario, authorize: &str, fixture: &std::path::Path) -> Value {
     cli(&[
-        "pdf-sign", "execute", "--json",
-        "--plan", scenario.plan.to_str().unwrap(),
-        "--authorize", authorize,
-        "--fixture", fixture.to_str().unwrap(),
+        "pdf-sign",
+        "execute",
+        "--json",
+        "--plan",
+        scenario.plan.to_str().unwrap(),
+        "--authorize",
+        authorize,
+        "--fixture",
+        fixture.to_str().unwrap(),
     ])
 }
 
