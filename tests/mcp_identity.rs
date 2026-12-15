@@ -54,7 +54,13 @@ fn inventory_matches_specification_exactly() {
     assert!(!stdout.contains("form_fill_execute"), "no fill execution");
     // No token access capability anywhere in the surface.
     assert!(!stdout.contains("token_sign"), "no token signing");
-    assert!(!stdout.contains("pin"), "no PIN surface");
+    // PIN-as-credential must never surface: scan for the standalone term
+    // rather than a blunt substring — legitimate words like "mapping"
+    // contain the letters p-i-n without being a PIN surface.
+    let pin_surface = stdout
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == "pin");
+    assert!(!pin_surface, "no PIN surface");
 }
 
 /// identity_list carries the permanent caveat and zero token access —
