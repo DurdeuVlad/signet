@@ -47,12 +47,12 @@ pub struct PreparedRevision {
     pub byte_range: [u64; 4],
 }
 
-struct ObjectToWrite {
-    id: (u32, u16),
-    body: String,
+pub(crate) struct ObjectToWrite {
+    pub(crate) id: (u32, u16),
+    pub(crate) body: Vec<u8>,
     /// Structural position of the CMS hole inside the body, known from
     /// construction — present only on the signature dictionary.
-    hole_offset: Option<usize>,
+    pub(crate) hole_offset: Option<usize>,
 }
 
 /// Build the unsigned revision: original bytes verbatim plus the
@@ -191,17 +191,17 @@ pub fn prepare_revision(
         let mut objects = vec![
             ObjectToWrite {
                 id: signature_id,
-                body: signature_body,
+                body: signature_body.into_bytes(),
                 hole_offset: Some(hole_offset),
             },
             ObjectToWrite {
                 id: field_id,
-                body: field_body.clone(),
+                body: field_body.clone().into_bytes(),
                 hole_offset: None,
             },
             ObjectToWrite {
                 id: acroform_id,
-                body: acroform_body.clone(),
+                body: acroform_body.clone().into_bytes(),
                 hole_offset: None,
             },
         ];
@@ -210,7 +210,7 @@ pub fn prepare_revision(
             rewritten.set("AcroForm", Object::Reference(acroform_id));
             objects.push(ObjectToWrite {
                 id: root,
-                body: serialize_dictionary(&rewritten)?,
+                body: serialize_dictionary(&rewritten)?.into_bytes(),
                 hole_offset: None,
             });
         }
@@ -249,14 +249,14 @@ pub fn prepare_revision(
     Err(WriteError::Unsupported)
 }
 
-struct Built {
-    bytes: Vec<u8>,
-    hole_start: usize,
-    hole_end: usize,
+pub(crate) struct Built {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) hole_start: usize,
+    pub(crate) hole_end: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn layout(
+pub(crate) fn layout(
     input: &[u8],
     document: &Document,
     objects: &[ObjectToWrite],
@@ -284,7 +284,7 @@ fn layout(
             let start = object_start + header.len() + hole_offset;
             hole = (start, start + CMS_HOLE_BYTES * 2);
         }
-        bytes.extend_from_slice(object.body.as_bytes());
+        bytes.extend_from_slice(&object.body);
         bytes.extend_from_slice(b"\nendobj\n");
     }
 
@@ -356,7 +356,7 @@ pub fn embed_cms(prepared: &mut PreparedRevision, cms: &[u8]) -> Result<(), Writ
     Ok(())
 }
 
-fn serialize_dictionary(dictionary: &lopdf::Dictionary) -> Result<String, WriteError> {
+pub(crate) fn serialize_dictionary(dictionary: &lopdf::Dictionary) -> Result<String, WriteError> {
     let mut body = String::from("<<");
     for (key, value) in dictionary.iter() {
         body.push_str(&format!(
@@ -436,7 +436,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn random_bytes(count: usize) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn random_bytes(count: usize) -> Result<Vec<u8>, WriteError> {
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
     };

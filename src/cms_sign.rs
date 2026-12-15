@@ -15,10 +15,12 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Cryptography::{
-    AT_SIGNATURE, CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET, CRYPT_SIGN_MESSAGE_PARA,
-    CertCreateSelfSignCertificate, CertFreeCertificateContext, CertStrToNameW,
-    CryptAcquireContextW, CryptDestroyKey, CryptGenKey, CryptReleaseContext, CryptSignMessage,
-    PKCS_7_ASN_ENCODING, PROV_RSA_AES, X509_ASN_ENCODING, szOID_RSA_SHA256RSA,
+    AT_SIGNATURE, CALG_SHA_256, CRYPT_DELETEKEYSET, CRYPT_INTEGER_BLOB, CRYPT_NEWKEYSET,
+    CRYPT_SIGN_MESSAGE_PARA, CertCreateSelfSignCertificate, CertFreeCertificateContext,
+    CertStrToNameW, CryptAcquireContextW, CryptCreateHash, CryptDestroyHash, CryptDestroyKey,
+    CryptGenKey, CryptHashData, CryptImportPublicKeyInfo, CryptReleaseContext, CryptSignHashW,
+    CryptSignMessage, CryptVerifySignatureW, PKCS_7_ASN_ENCODING, PROV_RSA_AES, X509_ASN_ENCODING,
+    szOID_RSA_SHA256RSA,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -246,7 +248,102 @@ impl SyntheticSigner {
     /// buffers with SHA-256. The content is never embedded — exactly the
     /// adbe.pkcs7.detached form PDF signing requires and the verifier's
     /// two-buffer verification consumes.
+    /// Produce an encapsulated PKCS#7/CMS SignedData over the given
+    /// content — the content rides inside the message (the P7M shape).
+    /// Exists for fixture generation; the round-trip extraction tests
+    /// depend on byte-exact recovery of whatever is embedded here.
+    pub fn sign_encapsulated(&self, content: &[u8]) -> Result<Vec<u8>, CmsError> {
+        self.sign_with_detached_flag(&[content], 0)
+    }
+
+    /// Raw RSASSA-PKCS1-v1_5 signature over the SHA-256 digest of
+    /// `data` — the primitive XMLDSig requires, distinct from the CMS
+    /// envelope forms. CAPI returns the signature little-endian; the
+    /// caller receives the big-endian form XMLDSig and RSA standards use.
+    /// Byte-range proof only — never identity or trust.
+    pub fn sign_rsa_sha256(&self, data: &[u8]) -> Result<Vec<u8>, CmsError> {
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(data);
+        let mut hash = 0usize;
+        let created =
+            unsafe { CryptCreateHash(self._provider.handle, CALG_SHA_256, 0, 0, &mut hash) };
+        if created == 0 {
+            return Err(CmsError::PlatformFailed("hash-create", unsafe {
+                GetLastError()
+            }));
+        }
+        struct HashGuard(usize);
+        impl Drop for HashGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    CryptDestroyHash(self.0);
+                }
+            }
+        }
+        let guard = HashGuard(hash);
+        let hashed = unsafe { CryptHashData(guard.0, digest.as_ptr(), digest.len() as u32, 0) };
+        if hashed == 0 {
+            return Err(CmsError::PlatformFailed("hash-data", unsafe {
+                GetLastError()
+            }));
+        }
+        let mut size = 0u32;
+        let sized = unsafe {
+            CryptSignHashW(
+                guard.0,
+                AT_SIGNATURE,
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if sized == 0 {
+            return Err(CmsError::PlatformFailed("sign-size", unsafe {
+                GetLastError()
+            }));
+        }
+        let mut signature = vec![0u8; size as usize];
+        let signed = unsafe {
+            CryptSignHashW(
+                guard.0,
+                AT_SIGNATURE,
+                ptr::null(),
+                0,
+                signature.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        if signed == 0 {
+            return Err(CmsError::PlatformFailed("sign", unsafe { GetLastError() }));
+        }
+        signature.truncate(size as usize);
+        signature.reverse();
+        Ok(signature)
+    }
+
+    /// The certificate's DER bytes — public material only, for
+    /// inspection, comparison and fixture composition.
+    pub fn certificate_der(&self) -> Result<Vec<u8>, CmsError> {
+        let context = unsafe { &*self.certificate.0 };
+        if context.cbCertEncoded == 0 || context.pbCertEncoded.is_null() {
+            return Err(CmsError::PlatformFailed("certificate-encoded-absent", 0));
+        }
+        Ok(unsafe {
+            std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize)
+        }
+        .to_vec())
+    }
+
     pub fn sign_detached(&self, contents: &[&[u8]]) -> Result<Vec<u8>, CmsError> {
+        self.sign_with_detached_flag(contents, 1)
+    }
+
+    fn sign_with_detached_flag(
+        &self,
+        contents: &[&[u8]],
+        detached: i32,
+    ) -> Result<Vec<u8>, CmsError> {
         let hash_algorithm =
             windows_sys::Win32::Security::Cryptography::CRYPT_ALGORITHM_IDENTIFIER {
                 pszObjId: szOID_RSA_SHA256RSA as *mut u8,
@@ -279,7 +376,7 @@ impl SyntheticSigner {
         let sized = unsafe {
             CryptSignMessage(
                 &raw const parameters,
-                1,
+                detached,
                 count,
                 buffer_ptrs.as_ptr(),
                 buffer_lens.as_ptr(),
@@ -296,7 +393,7 @@ impl SyntheticSigner {
         let signed = unsafe {
             CryptSignMessage(
                 &raw const parameters,
-                1,
+                detached,
                 count,
                 buffer_ptrs.as_ptr(),
                 buffer_lens.as_ptr(),
@@ -315,4 +412,128 @@ impl SyntheticSigner {
         }
         Ok(blob)
     }
+}
+
+/// Verify an RSASSA-PKCS1-v1_5 SHA-256 signature against the public key
+/// of a DER-encoded certificate. Uses a fresh ephemeral provider context
+/// — verification touches no persistent key material. Input signature is
+/// big-endian (XMLDSig/RSA standard); CAPI receives it little-endian.
+pub fn verify_rsa_sha256(cert_der: &[u8], data: &[u8], signature: &[u8]) -> Result<bool, CmsError> {
+    use sha2::Digest as _;
+    let mut provider = 0usize;
+    let acquired = unsafe {
+        CryptAcquireContextW(
+            &mut provider,
+            ptr::null(),
+            ptr::null(),
+            PROV_RSA_AES,
+            0xF000_0000, // CRYPT_VERIFYCONTEXT — no keyset access
+        )
+    };
+    if acquired == 0 {
+        return Err(CmsError::PlatformFailed("verify-acquire", unsafe {
+            GetLastError()
+        }));
+    }
+    struct ProvGuard(usize);
+    impl Drop for ProvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CryptReleaseContext(self.0, 0);
+            }
+        }
+    }
+    let _guard = ProvGuard(provider);
+
+    // decode the certificate blob to reach the public key info
+    let cert = unsafe {
+        windows_sys::Win32::Security::Cryptography::CertCreateCertificateContext(
+            X509_ASN_ENCODING,
+            cert_der.as_ptr(),
+            cert_der.len() as u32,
+        )
+    };
+    if cert.is_null() {
+        return Err(CmsError::PlatformFailed("cert-decode", unsafe {
+            GetLastError()
+        }));
+    }
+    struct CertGuard(*const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT);
+    impl Drop for CertGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CertFreeCertificateContext(self.0);
+            }
+        }
+    }
+    let cert_guard = CertGuard(cert);
+
+    let mut public_key = 0usize;
+    let imported = unsafe {
+        CryptImportPublicKeyInfo(
+            provider,
+            X509_ASN_ENCODING,
+            &raw mut (*(*cert_guard.0).pCertInfo).SubjectPublicKeyInfo,
+            &mut public_key,
+        )
+    };
+    if imported == 0 {
+        return Err(CmsError::PlatformFailed("key-import", unsafe {
+            GetLastError()
+        }));
+    }
+    struct KeyGuard(usize);
+    impl Drop for KeyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CryptDestroyKey(self.0);
+            }
+        }
+    }
+    let key_guard = KeyGuard(public_key);
+
+    let digest = sha2::Sha256::digest(data);
+    let mut hash = 0usize;
+    let created = unsafe { CryptCreateHash(provider, CALG_SHA_256, 0, 0, &mut hash) };
+    if created == 0 {
+        return Err(CmsError::PlatformFailed("hash-create", unsafe {
+            GetLastError()
+        }));
+    }
+    struct HashGuard(usize);
+    impl Drop for HashGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CryptDestroyHash(self.0);
+            }
+        }
+    }
+    let hash_guard = HashGuard(hash);
+    let hashed = unsafe { CryptHashData(hash_guard.0, digest.as_ptr(), digest.len() as u32, 0) };
+    if hashed == 0 {
+        return Err(CmsError::PlatformFailed("hash-data", unsafe {
+            GetLastError()
+        }));
+    }
+    let mut reversed = signature.to_vec();
+    reversed.reverse();
+    let verified = unsafe {
+        CryptVerifySignatureW(
+            hash_guard.0,
+            reversed.as_ptr(),
+            reversed.len() as u32,
+            key_guard.0,
+            ptr::null(),
+            0,
+        )
+    };
+    if verified != 0 {
+        return Ok(true);
+    }
+    let error = unsafe { GetLastError() };
+    // NTE_BAD_SIGNATURE is an honest negative, not a platform failure.
+    if error == 0x8009_0006u32 {
+        return Ok(false);
+    }
+    Err(CmsError::PlatformFailed("verify", error))
 }
