@@ -75,7 +75,6 @@ fn token_fixture(dir: &std::path::Path, hex: &str) -> PathBuf {
 
 struct Scenario {
     dir: PathBuf,
-    pdf: PathBuf,
     plan: PathBuf,
     digest: String,
     fixture: PathBuf,
@@ -117,7 +116,6 @@ fn scenario(label: &str) -> Scenario {
     Scenario {
         digest: env["data"]["plan_sha256"].as_str().unwrap().to_string(),
         dir,
-        pdf,
         plan,
         fixture,
         output,
