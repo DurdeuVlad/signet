@@ -8,13 +8,13 @@
 //! digest comparison inside the platform verifier; missing content is
 //! a caller error, never an empty-input verification attempt.
 
-use std::ptr;
 use serde::Serialize;
+use std::ptr;
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_VERIFY_MESSAGE_PARA, CryptVerifyDetachedMessageSignature, PKCS_7_ASN_ENCODING,
     X509_ASN_ENCODING,
 };
-use windows_sys::Win32::Foundation::GetLastError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CmsVerifyError {

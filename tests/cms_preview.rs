@@ -7,7 +7,6 @@
 use signet::cms_preview::{CMS_OPERATIONS, preview_cms};
 use signet::cms_sign::SyntheticSigner;
 
-
 /// Encapsulated CMS fixture generated once with OpenSSL over the fixed
 /// content below (RSA-2048 synthetic signer, SHA-256, `-nodetach`) —
 /// the same artifact family the extraction evidence uses.
@@ -38,7 +37,8 @@ const OPENSSL_ENCAPSULATED_B64: &str = concat!(
     "KbjOj/exRukj2d5UJ2E4sWRuuGjfdws/OYzMizOLZY91vtJ6Y4+YGmGiq7dH674sM+x/KbD4AzYa",
     "KSA9JwESwttXXodpK7tGPs7rk1P5k02Li+4dSv9weTOgu+qkap4jobOZlHCnpinEw/ONbd2zGJAE",
     "qOCHfpgbIo7TH4kkvF/sx9iiCZtKv8ZsrdrTVNDSBeVNoWpq16shy2j87jgVyjz6pxOQNssrqIU9",
-    "ULWRMXmk7QDh9C+/omsdhAniEAkLmg==",);
+    "ULWRMXmk7QDh9C+/omsdhAniEAkLmg==",
+);
 const OPENSSL_CONTENT: &[u8] = b"signet multi-signer c05 evidence content";
 
 fn base64_decode(text: &str) -> Vec<u8> {
@@ -80,12 +80,22 @@ fn preview_reports_parsed_structure_offline() {
     let preview = preview_cms(&cms, "verify", None).expect("previews");
     assert_eq!(preview.content_type, "signedData");
     assert!(!preview.encapsulated);
-    assert_eq!(preview.content_sha256, None, "detached input carries no embedded content hash");
+    assert_eq!(
+        preview.content_sha256, None,
+        "detached input carries no embedded content hash"
+    );
     assert_eq!(preview.signer_count, 1);
-    assert_eq!(preview.signer_fingerprints.len(), 1, "one fingerprint per signer");
+    assert_eq!(
+        preview.signer_fingerprints.len(),
+        1,
+        "one fingerprint per signer"
+    );
     assert_eq!(preview.signer_fingerprints[0].len(), 64);
     use sha2::Digest as _;
-    assert_eq!(preview.input_sha256, format!("{:x}", sha2::Sha256::digest(&cms)));
+    assert_eq!(
+        preview.input_sha256,
+        format!("{:x}", sha2::Sha256::digest(&cms))
+    );
     // Structural side-effect impossibility — the false-attestation fields.
     assert!(!preview.network_contacted);
     assert!(!preview.token_accessed);
@@ -114,7 +124,11 @@ fn write_without_destination_rejected() {
     let cms = detached_fixture(b"x");
     for write_op in ["sign", "extract", "cosign", "countersign"] {
         let error = preview_cms(&cms, write_op, None).expect_err("must reject");
-        assert_eq!(error.reason(), "write-requires-destination", "op {write_op}");
+        assert_eq!(
+            error.reason(),
+            "write-requires-destination",
+            "op {write_op}"
+        );
         // With a destination the same operation validates.
         preview_cms(&cms, write_op, Some("out.bin")).expect("destination satisfies");
     }
@@ -135,9 +149,19 @@ fn malformed_rejects_and_extension_is_structurally_irrelevant() {
     assert_eq!(error.reason(), "cms-malformed");
     // Structural proof: no path or filename parameter exists anywhere in
     // the module surface — extension-based type inference is impossible.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_preview.rs"))
-        .unwrap();
-    assert!(!source.contains(".extension("), "no extension-based dispatch logic");
-    assert!(!source.contains("Path"), "no filesystem paths in the preview service");
-    assert!(!source.contains("std::fs"), "no filesystem access in the preview service");
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cms_preview.rs"))
+            .unwrap();
+    assert!(
+        !source.contains(".extension("),
+        "no extension-based dispatch logic"
+    );
+    assert!(
+        !source.contains("Path"),
+        "no filesystem paths in the preview service"
+    );
+    assert!(
+        !source.contains("std::fs"),
+        "no filesystem access in the preview service"
+    );
 }
