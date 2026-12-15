@@ -9,6 +9,7 @@ pub mod certchain;
 pub mod cms_decrypt;
 pub mod cms_envelope;
 pub mod cms_inspect;
+pub mod cms_preview;
 pub mod cms_sign;
 pub mod cms_verify;
 pub mod diagnostics;
