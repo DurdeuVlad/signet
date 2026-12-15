@@ -54,6 +54,12 @@ const DOCTOR_WARNINGS: &[&str] = &[
     "output-writability-test-requires-explicit-request",
     "diagnostic-preview-not-signing-or-trust-evidence",
 ];
+const TIMESTAMP_PREVIEW_WARNINGS: &[&str] = &[
+    "preview-not-a-signature-or-authorization",
+    "offline-no-tsa-or-token-contacted",
+    "profile-conformance-not-independently-verified",
+    "entitlement-pricing-and-qualification-unknown",
+];
 const DOCUMENT_PREVIEW_WARNINGS: &[&str] = &[
     "physical-locality-and-os-network-unverified",
     "pdf-structure-only-not-validation",
@@ -75,7 +81,21 @@ enum Invocation {
         certificate: String,
         token: Option<String>,
     },
+    TokenExport {
+        fixture: PathBuf,
+        certificate: String,
+        output: PathBuf,
+    },
     PlanValidate(Option<String>),
+    CryptoEncryptPreview {
+        input: PathBuf,
+        recipients: Vec<PathBuf>,
+    },
+    CryptoEncryptExecute {
+        input: PathBuf,
+        recipients: Vec<PathBuf>,
+        output: PathBuf,
+    },
     BatchPreview,
     PdfSignPreview {
         path: PathBuf,
@@ -88,6 +108,12 @@ enum Invocation {
         plan: PathBuf,
         authorize: Option<String>,
         fixture: Option<PathBuf>,
+    },
+    TimestampPreview {
+        path: PathBuf,
+        output: Option<String>,
+        profile: String,
+        tsa_endpoint: String,
     },
     DocumentPreview {
         path: PathBuf,
@@ -126,8 +152,21 @@ fn main() -> ExitCode {
                 certificate,
                 token,
             } => token_select(fixture, certificate, token, json),
+            Invocation::TokenExport {
+                fixture,
+                certificate,
+                output,
+            } => token_export(fixture, certificate, output, json),
             Invocation::PlanValidate(expected) => validate_plan(expected, json),
             Invocation::BatchPreview => batch_preview(json),
+            Invocation::CryptoEncryptPreview { input, recipients } => {
+                crypto_encrypt_preview(input, recipients, json)
+            }
+            Invocation::CryptoEncryptExecute {
+                input,
+                recipients,
+                output,
+            } => crypto_encrypt_execute(input, recipients, output, json),
             Invocation::PdfSignPreview {
                 path,
                 output,
@@ -140,6 +179,12 @@ fn main() -> ExitCode {
                 authorize,
                 fixture,
             } => pdf_sign_execute(plan, authorize, fixture, json),
+            Invocation::TimestampPreview {
+                path,
+                output,
+                profile,
+                tsa_endpoint,
+            } => timestamp_preview(path, output, profile, tsa_endpoint, json),
             Invocation::DocumentPreview {
                 path,
                 page,
@@ -251,6 +296,9 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     let batch_preview_command = batch && subcommand == Some(OsStr::new("preview"));
     let token_list = first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("list"));
     let doctor = first == Some(OsStr::new("doctor"));
+    let crypto = first == Some(OsStr::new("crypto"));
+    let crypto_encrypt_preview = crypto && subcommand == Some(OsStr::new("encrypt-preview"));
+    let crypto_encrypt_execute = crypto && subcommand == Some(OsStr::new("encrypt-execute"));
     let plan_validate = positional.len() >= 2
         && first == Some(OsStr::new("plan"))
         && positional[1].as_os_str() == OsStr::new("validate");
@@ -268,6 +316,10 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         "pdf-sign-preview"
     } else if batch_preview_command {
         "batch-preview"
+    } else if crypto_encrypt_preview {
+        "crypto-encrypt-preview"
+    } else if crypto_encrypt_execute {
+        "crypto-encrypt-execute"
     } else if document_preview_command {
         "document-preview"
     } else if token_list {
@@ -321,6 +373,16 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
     if positional.len() == 2 && batch_preview_command {
         return Ok((Invocation::BatchPreview, json));
     }
+    if crypto_encrypt_preview || crypto_encrypt_execute {
+        let operation = if crypto_encrypt_execute {
+            "crypto-encrypt-execute"
+        } else {
+            "crypto-encrypt-preview"
+        };
+        return parse_crypto_encrypt(&positional[2..], crypto_encrypt_execute)
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid(operation));
+    }
     if document_preview_command {
         return parse_document_preview(&positional[2..])
             .map(|invocation| (invocation, json))
@@ -336,12 +398,24 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("pdf-sign-execute"));
     }
+    if first == Some(OsStr::new("timestamp")) && subcommand == Some(OsStr::new("preview")) {
+        return parse_timestamp_preview(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("timestamp-preview"));
+    }
     let token_select =
         first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("select"));
     if token_select {
         return parse_token_select(&positional[2..])
             .map(|invocation| (invocation, json))
             .ok_or_else(|| invalid("token-select"));
+    }
+    let token_export =
+        first == Some(OsStr::new("token")) && subcommand == Some(OsStr::new("export-certificate"));
+    if token_export {
+        return parse_token_export(&positional[2..])
+            .map(|invocation| (invocation, json))
+            .ok_or_else(|| invalid("token-export"));
     }
     if token_list {
         if positional.len() == 2 {
@@ -393,6 +467,36 @@ fn parse_args(args: Vec<OsString>) -> Result<(Invocation, bool), (ResultEnvelope
         }
     }
     Err(invalid(operation))
+}
+
+fn parse_token_export(args: &[OsString]) -> Option<Invocation> {
+    let mut fixture = None;
+    let mut certificate = None;
+    let mut output = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        let value = args.get(index + 1)?;
+        if value.to_string_lossy().starts_with('-') {
+            return None;
+        }
+        let text = value.to_str()?;
+        if flag == OsStr::new("--fixture") && fixture.is_none() {
+            fixture = Some(PathBuf::from(value));
+        } else if flag == OsStr::new("--certificate") && certificate.is_none() {
+            certificate = Some(text.to_string());
+        } else if flag == OsStr::new("--output") && output.is_none() {
+            output = Some(PathBuf::from(value));
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    Some(Invocation::TokenExport {
+        fixture: fixture?,
+        certificate: certificate?,
+        output: output?,
+    })
 }
 
 fn parse_token_select(args: &[OsString]) -> Option<Invocation> {
@@ -458,6 +562,83 @@ fn parse_pdf_sign_execute(args: &[OsString]) -> Option<Invocation> {
     })
 }
 
+fn parse_timestamp_preview(args: &[OsString]) -> Option<Invocation> {
+    // INPUT --profile P --tsa URL [--output O] â€” flag pairs in any order,
+    // each at most once; profile and tsa are mandatory.
+    if args.is_empty() || args.len().is_multiple_of(2) {
+        return None;
+    }
+    let input = args.first()?;
+    if input.to_string_lossy().starts_with('-') {
+        return None;
+    }
+    let mut output = None;
+    let mut profile = None;
+    let mut tsa = None;
+    let mut index = 1;
+    while index < args.len() {
+        if index + 1 >= args.len() {
+            return None;
+        }
+        let flag = args[index].to_str()?;
+        let value = args[index + 1].to_str()?;
+        if value.starts_with('-') {
+            return None;
+        }
+        match flag {
+            "--output" if output.is_none() => output = Some(value.to_string()),
+            "--profile" if profile.is_none() => profile = Some(value.to_string()),
+            "--tsa" if tsa.is_none() => tsa = Some(value.to_string()),
+            _ => return None,
+        }
+        index += 2;
+    }
+    Some(Invocation::TimestampPreview {
+        path: PathBuf::from(input.as_os_str()),
+        output,
+        profile: profile?,
+        tsa_endpoint: tsa?,
+    })
+}
+
+fn parse_crypto_encrypt(args: &[OsString], execute: bool) -> Option<Invocation> {
+    let input = args.first()?;
+    if input.to_string_lossy().starts_with('-') {
+        return None;
+    }
+    let mut recipients: Vec<PathBuf> = Vec::new();
+    let mut output = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_os_str();
+        let value = args.get(index + 1)?;
+        if value.to_string_lossy().starts_with('-') {
+            return None;
+        }
+        if flag == OsStr::new("--recipient") {
+            recipients.push(PathBuf::from(value));
+        } else if execute && flag == OsStr::new("--output") && output.is_none() {
+            output = Some(PathBuf::from(value));
+        } else {
+            return None;
+        }
+        index += 2;
+    }
+    if recipients.is_empty() {
+        return None;
+    }
+    let input = PathBuf::from(input);
+    if execute {
+        Some(Invocation::CryptoEncryptExecute {
+            input,
+            recipients,
+            output: output?,
+        })
+    } else {
+        Some(Invocation::CryptoEncryptPreview { input, recipients })
+    }
+}
+
 fn parse_pdf_sign_preview(args: &[OsString]) -> Option<Invocation> {
     let input = args.first()?;
     if input.to_string_lossy().starts_with('-') {
@@ -501,7 +682,7 @@ fn parse_pdf_sign_preview(args: &[OsString]) -> Option<Invocation> {
 }
 
 fn parse_document_preview(args: &[OsString]) -> Option<Invocation> {
-    // input --page N [--rect X,Y,W,H] [--preview-out PATH] — flag pairs in
+    // input --page N [--rect X,Y,W,H] [--preview-out PATH] â€” flag pairs in
     // any order after the mandatory page, each at most once.
     if args.len() < 3 || args.len().is_multiple_of(2) || args[1] != "--page" {
         return None;
@@ -583,6 +764,110 @@ fn inspect_path(path: PathBuf, json: bool) -> ExitCode {
             ResultEnvelope::success("inspect-path", ResultData::InspectPath, INSPECT_WARNINGS)
         }
         Err(error) => ResultEnvelope::failure("inspect-path", boundary_error(error)),
+    };
+    emit(result, json)
+}
+
+const CRYPTO_WARNINGS: &[&str] = &[
+    "preview-not-a-signature-or-authorization",
+    "cbc-envelope-integrity-not-provided",
+];
+
+fn read_crypto_input(path: &PathBuf) -> Result<Vec<u8>, SemanticError> {
+    let bytes = std::fs::read(path)
+        .map_err(|_| SemanticError::with_code(ErrorKind::IoFailure, "input-read-failed"))?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err(SemanticError::with_code(
+            ErrorKind::InvalidInput,
+            "envelope-input-oversized",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn read_recipient_ders(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, SemanticError> {
+    let mut ders = Vec::new();
+    for path in paths {
+        let der = std::fs::read(path)
+            .map_err(|_| SemanticError::with_code(ErrorKind::IoFailure, "recipient-read-failed"))?;
+        ders.push(der);
+    }
+    Ok(ders)
+}
+
+fn crypto_encrypt_preview(input: PathBuf, recipients: Vec<PathBuf>, json: bool) -> ExitCode {
+    let result = match (|| {
+        let content = read_crypto_input(&input)?;
+        let ders = read_recipient_ders(&recipients)?;
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        signet::encrypt_preview::preview_encrypt(&content, &ders, captured)
+            .map_err(|error| SemanticError::with_code(ErrorKind::InvalidInput, error.reason()))
+    })() {
+        Ok(preview) => ResultEnvelope::success(
+            "crypto-encrypt-preview",
+            ResultData::CryptoEncryptPreview(Box::new(preview)),
+            CRYPTO_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("crypto-encrypt-preview", error),
+    };
+    emit(result, json)
+}
+
+fn crypto_encrypt_execute(
+    input: PathBuf,
+    recipients: Vec<PathBuf>,
+    output: PathBuf,
+    json: bool,
+) -> ExitCode {
+    let result = match (|| {
+        let content = read_crypto_input(&input)?;
+        let ders = read_recipient_ders(&recipients)?;
+        // Re-validate recipients at execution time: a certificate the
+        // preview would flag as expired or encryption-incapable refuses
+        // here â€” execution never encrypts for a problematic recipient.
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let preview = signet::encrypt_preview::preview_encrypt(&content, &ders, captured)
+            .map_err(|error| SemanticError::with_code(ErrorKind::InvalidInput, error.reason()))?;
+        for recipient in &preview.recipients {
+            if !recipient.usage_problems.is_empty()
+                || recipient.validity_at_capture != "valid"
+                || recipient.encryption_usage == "incapable"
+            {
+                return Err(SemanticError::with_code(
+                    ErrorKind::OperationBlocked,
+                    "recipient-problems-block-execution",
+                ));
+            }
+        }
+        if !preview.duplicates_rejected.is_empty() {
+            return Err(SemanticError::with_code(
+                ErrorKind::OperationBlocked,
+                "duplicate-recipients-block-execution",
+            ));
+        }
+        let envelope = signet::cms_envelope::envelop_encrypt(&content, &ders).map_err(|error| {
+            SemanticError::with_code(ErrorKind::OperationalFailure, error.reason())
+        })?;
+        signet::publish::publish_new_file(&output, &envelope.bytes).map_err(|_| {
+            SemanticError::with_code(ErrorKind::OperationBlocked, "destination-exists")
+        })?;
+        Ok((envelope.recipient_count, envelope.bytes.len() as u64))
+    })() {
+        Ok((recipient_count, byte_length)) => ResultEnvelope::success(
+            "crypto-encrypt-execute",
+            ResultData::CryptoEncryptExecute {
+                recipient_count,
+                byte_length,
+            },
+            CRYPTO_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure("crypto-encrypt-execute", error),
     };
     emit(result, json)
 }
@@ -849,6 +1134,66 @@ fn pdf_sign_preview(
             PDF_SIGN_PREVIEW_WARNINGS,
         ),
         Err(error) => ResultEnvelope::failure("pdf-sign-preview", sign_preview_error(error)),
+    };
+    emit(result, json)
+}
+
+fn timestamp_preview(
+    path: PathBuf,
+    output: Option<String>,
+    profile: String,
+    tsa_endpoint: String,
+    json: bool,
+) -> ExitCode {
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as u32 + 900)
+        .unwrap_or(0);
+    let result = match signet::timestamp_preview::preview_timestamp(
+        &path,
+        output.as_deref(),
+        &profile,
+        &tsa_endpoint,
+        expires,
+    ) {
+        Ok((preview, _plan)) => ResultEnvelope::success(
+            "timestamp-preview",
+            ResultData::TimestampPreview(Box::new(preview)),
+            TIMESTAMP_PREVIEW_WARNINGS,
+        ),
+        Err(error) => ResultEnvelope::failure(
+            "timestamp-preview",
+            SemanticError::new(
+                ErrorKind::InvalidInput,
+                error.reason(),
+                "Timestamp preview input is invalid.",
+            ),
+        ),
+    };
+    emit(result, json)
+}
+
+fn token_export(fixture: PathBuf, certificate: String, output: PathBuf, json: bool) -> ExitCode {
+    use signet::token::ExportError;
+    let result = match signet::token::export_fixture_certificate(&fixture, &certificate, &output) {
+        Ok(report) => ResultEnvelope::success(
+            "token-export-certificate",
+            ResultData::TokenExport(Box::new(report)),
+            &[],
+        ),
+        Err(error) => {
+            let kind = match error {
+                ExportError::InvalidCriteria | ExportError::FixtureUnreadable => {
+                    ErrorKind::InvalidInput
+                }
+                ExportError::PublishUncertain => ErrorKind::Unknown,
+                _ => ErrorKind::OperationBlocked,
+            };
+            ResultEnvelope::failure(
+                "token-export-certificate",
+                SemanticError::new(kind, error.reason(), "Certificate export failed."),
+            )
+        }
     };
     emit(result, json)
 }
