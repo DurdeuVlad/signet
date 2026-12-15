@@ -62,7 +62,10 @@ fn inventory_is_read_only_with_strict_schemas() {
     assert!(stdout.contains("pdf_verify_run"), "verification exposed");
     // No operation capable of signing, writing or key access.
     for forbidden in ["sign_execute", "encrypt", "decrypt", "key_export", "pin"] {
-        assert!(!stdout.contains(forbidden), "no {forbidden} capability exposed");
+        assert!(
+            !stdout.contains(forbidden),
+            "no {forbidden} capability exposed"
+        );
     }
 }
 
@@ -77,8 +80,8 @@ fn semantic_results_match_cli() {
         .args(["pdf", "verify", &path_str, "--json"])
         .output()
         .expect("cli runs");
-    let cli_text = String::from_utf8_lossy(&cli.stdout).to_string()
-        + &String::from_utf8_lossy(&cli.stderr);
+    let cli_text =
+        String::from_utf8_lossy(&cli.stdout).to_string() + &String::from_utf8_lossy(&cli.stderr);
     // MCP result for the same path.
     let mut extra = r#","name":"pdf_verify_run","arguments":{"path":""#.to_string();
     extra.push_str(&path_str.replace("\\", "/"));
@@ -86,10 +89,17 @@ fn semantic_results_match_cli() {
     let call = request(5, "tools/call", &extra);
     let mcp = exchange(&[call]);
     // Both must report input-unreadable-equivalent failure, not success.
-    assert!(cli_text.contains("input") || cli_text.contains("unreadable") || cli_text.contains("invalid"),
-        "CLI reports failure kind: {}", &cli_text[..200.min(cli_text.len())]);
-    assert!(!mcp.contains("\"status\":\"success\"") && !mcp.contains("success\":true"),
-        "MCP never reports success for missing input");
+    assert!(
+        cli_text.contains("input")
+            || cli_text.contains("unreadable")
+            || cli_text.contains("invalid"),
+        "CLI reports failure kind: {}",
+        &cli_text[..200.min(cli_text.len())]
+    );
+    assert!(
+        !mcp.contains("\"status\":\"success\"") && !mcp.contains("success\":true"),
+        "MCP never reports success for missing input"
+    );
 }
 
 /// Rejection shapes: scope violations, oversized values and unexpected
@@ -97,13 +107,27 @@ fn semantic_results_match_cli() {
 #[test]
 fn validation_precedes_filesystem_access() {
     // Unexpected argument rejected.
-    let bad_arg = request(6, "tools/call", r#","name":"pdf_verify_inspect","arguments":{"path":"x","unexpected":"y"}"#);
+    let bad_arg = request(
+        6,
+        "tools/call",
+        r#","name":"pdf_verify_inspect","arguments":{"path":"x","unexpected":"y"}"#,
+    );
     let stdout = exchange(&[bad_arg]);
-    assert!(stdout.contains("unexpected-argument") || stdout.contains("invalid"), "unexpected args rejected");
+    assert!(
+        stdout.contains("unexpected-argument") || stdout.contains("invalid"),
+        "unexpected args rejected"
+    );
     // Missing path rejected.
-    let no_path = request(7, "tools/call", r#","name":"pdf_verify_inspect","arguments":{}"#);
+    let no_path = request(
+        7,
+        "tools/call",
+        r#","name":"pdf_verify_inspect","arguments":{}"#,
+    );
     let stdout = exchange(&[no_path]);
-    assert!(stdout.contains("missing-or-invalid-path") || stdout.contains("invalid"), "missing path rejected");
+    assert!(
+        stdout.contains("missing-or-invalid-path") || stdout.contains("invalid"),
+        "missing path rejected"
+    );
 }
 
 /// Structural: the tools route through shared envelope builders —
@@ -111,8 +135,17 @@ fn validation_precedes_filesystem_access() {
 #[test]
 fn equivalence_is_structural() {
     let mcp = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/mcp.rs")).unwrap();
-    assert!(mcp.contains("crate::envelopes::pdf_inspect_envelope"), "inspection uses the shared builder");
-    assert!(mcp.contains("crate::envelopes::"), "shared envelope machinery");
+    assert!(
+        mcp.contains("crate::envelopes::pdf_inspect_envelope"),
+        "inspection uses the shared builder"
+    );
+    assert!(
+        mcp.contains("crate::envelopes::"),
+        "shared envelope machinery"
+    );
     // The MCP layer holds no independent verification logic.
-    assert!(!mcp.contains("sha2::Sha256"), "no parallel crypto in the MCP layer");
+    assert!(
+        !mcp.contains("sha2::Sha256"),
+        "no parallel crypto in the MCP layer"
+    );
 }
