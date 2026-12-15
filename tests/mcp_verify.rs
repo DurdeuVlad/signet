@@ -120,7 +120,10 @@ fn tools_list_exposes_exactly_the_supported_operations() {
             "pdf_verify_inspect",
             "pdf_verify_run",
             "pdf_sign_preview",
-            "pdf_sign_execute"
+            "document_preview",
+            "pdf_sign_execute",
+            "identity_list",
+            "identity_token_preview"
         ]
     );
     assert_eq!(tools[1]["inputSchema"]["additionalProperties"], false);
