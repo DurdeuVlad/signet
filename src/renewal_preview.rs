@@ -1,0 +1,157 @@
+//! Offline certificate-expiry and renewal-eligibility preview (slice
+//! 09.01).
+//!
+//! The preview reads public certificate metadata through the platform
+//! decoder, captures one UTC instant and reports the exact expiry
+//! relationship. Renewal eligibility is `unknown` unless current
+//! provider rules are fresh — and even then stays honest about
+//! entitlement and identity data being unestablished offline. No
+//! network, browser or token session is possible here: the module has
+//! no such imports, so R02/R03 hold by construction.
+
+use serde::Serialize;
+
+/// Certificates close to expiry are surfaced distinctly inside this
+/// policy window (days).
+pub const EXPIRY_WINDOW_DAYS: i64 = 30;
+/// A cached provider-rules statement is fresh for at most this long.
+pub const RULES_FRESH_DAYS: i64 = 30;
+const FILETIME_EPOCH_OFFSET_SECONDS: i64 = 11_644_473_600;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenewalPreviewError {
+    CertificateMalformed,
+    /// Expiry could not be established from the certificate at all.
+    ExpiryUnavailable,
+}
+
+impl RenewalPreviewError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::CertificateMalformed => "certificate-malformed",
+            Self::ExpiryUnavailable => "certificate-expiry-unavailable",
+        }
+    }
+}
+
+/// Caller-supplied provider-rules snapshot. The retrieval date is
+/// mandatory metadata — a rule without its date is no rule at all.
+#[derive(Clone, Copy, Debug)]
+pub struct ProviderRules {
+    pub retrieved_at_epoch: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
+pub struct RenewalPreview {
+    /// SHA-256 of the exact certificate bytes inspected.
+    pub certificate_sha256: String,
+    /// Expiry as seconds since the Unix epoch, UTC.
+    pub not_after_epoch: i64,
+    /// The single UTC instant this preview was captured at.
+    pub captured_at_epoch: i64,
+    /// Signed days remaining — negative means already expired.
+    pub days_remaining: i64,
+    pub expiry_state: &'static str,
+    /// Provider-rules freshness — the stale-information indicator.
+    pub provider_rules: &'static str,
+    /// Always `unknown` in this slice: even fresh rules cannot establish
+    /// entitlement, identity standing or provider-side account state
+    /// offline. The basis explains why.
+    pub eligibility: &'static str,
+    pub eligibility_basis: &'static str,
+    /// Renewal status is never advanced by a preview.
+    pub renewal_status: &'static str,
+    // Side-effect attestations — asserted, not implied.
+    pub preview_network_access: bool,
+    pub preview_browser_opened: bool,
+    pub preview_token_session: bool,
+    pub preview_persistent_write: bool,
+}
+
+fn filetime_to_epoch(filetime: i64) -> i64 {
+    filetime / 10_000_000 - FILETIME_EPOCH_OFFSET_SECONDS
+}
+
+/// Certificate expiry extraction through the platform decoder.
+fn certificate_not_after_epoch(der: &[u8]) -> Option<i64> {
+    use windows_sys::Win32::Security::Cryptography::{
+        CertCreateCertificateContext, CertFreeCertificateContext, PKCS_7_ASN_ENCODING,
+        X509_ASN_ENCODING,
+    };
+    if der.is_empty() || der.len() > 16 * 1024 {
+        return None;
+    }
+    let context = unsafe {
+        CertCreateCertificateContext(
+            X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+            der.as_ptr(),
+            der.len() as u32,
+        )
+    };
+    if context.is_null() {
+        return None;
+    }
+    let result = (|| {
+        let info = unsafe { &*(*context).pCertInfo };
+        let not_after = unsafe {
+            (info.NotAfter.dwHighDateTime as i64) << 32 | info.NotAfter.dwLowDateTime as i64
+        };
+        if not_after <= 0 {
+            return None;
+        }
+        Some(filetime_to_epoch(not_after))
+    })();
+    unsafe {
+        CertFreeCertificateContext(context);
+    }
+    result
+}
+
+/// Build the offline renewal preview. Pure: no I/O beyond the decoder.
+pub fn preview_renewal(
+    certificate_der: &[u8],
+    rules: Option<ProviderRules>,
+    captured_at_epoch: i64,
+) -> Result<RenewalPreview, RenewalPreviewError> {
+    use sha2::Digest as _;
+    let not_after = certificate_not_after_epoch(certificate_der)
+        .ok_or(RenewalPreviewError::CertificateMalformed)?;
+    let seconds_remaining = not_after - captured_at_epoch;
+    let days_remaining = seconds_remaining.div_euclid(86_400);
+    let expiry_state = if seconds_remaining < 0 {
+        "expired"
+    } else if days_remaining <= EXPIRY_WINDOW_DAYS {
+        "expiring-within-window"
+    } else {
+        "valid-beyond-window"
+    };
+    let (rules_state, basis) = match rules {
+        None => ("unavailable", "provider-rules-unavailable"),
+        Some(rules) => {
+            let age_days = (captured_at_epoch - rules.retrieved_at_epoch as i64).div_euclid(86_400);
+            if age_days <= RULES_FRESH_DAYS {
+                (
+                    "current",
+                    "entitlement-and-identity-not-established-offline",
+                )
+            } else {
+                ("stale", "provider-rules-stale")
+            }
+        }
+    };
+    Ok(RenewalPreview {
+        certificate_sha256: format!("{:x}", sha2::Sha256::digest(certificate_der)),
+        not_after_epoch: not_after,
+        captured_at_epoch,
+        days_remaining,
+        expiry_state,
+        provider_rules: rules_state,
+        eligibility: "unknown",
+        eligibility_basis: basis,
+        renewal_status: "not_started",
+        preview_network_access: false,
+        preview_browser_opened: false,
+        preview_token_session: false,
+        preview_persistent_write: false,
+    })
+}
