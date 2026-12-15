@@ -619,6 +619,33 @@ fn tool_definitions() -> Value {
                 "properties": {}
             },
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "batch_preview",
+            "title": "Preview a batch manifest without side effects",
+            "description": "Validate one batch manifest and report the preview exactly as the CLI verb: per-item readiness, destination discipline, duplicate detection, no-overwrite status. Zero network, token or write activity; preview is not authorization. Arguments: path (manifest JSON file). No other properties accepted.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "maxLength": 1024}
+                }
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "batch_execute",
+            "title": "Execute a reviewed batch plan",
+            "description": "Batch execution signs files — a consequential operation requiring interactively-originated approval. MCP cannot verify approval origin, so this tool is structurally unavailable through this channel: it always reports authorization-unavailable honestly. Use the interactive CLI batch execute instead.",
+            "inputSchema": {
+                "$schema": SCHEMA,
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
         }
     ])
 }
@@ -707,6 +734,9 @@ fn call_tool(params: &Map<String, Value>, id: &Value) -> Value {
     }
     if matches!(name, "audit_preview" | "audit_execute") {
         return call_audit_tool(name, params, id);
+    }
+    if matches!(name, "batch_preview" | "batch_execute") {
+        return call_batch_tool(name, params, id);
     }
     invalid_params(id, "unknown-or-invalid-tool")
 }
@@ -1816,5 +1846,83 @@ fn call_audit_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value
             )
         }
         Err(error) => fail(error.reason()),
+    }
+}
+
+/// Batch preview through MCP: exact CLI semantics — manifest validation,
+/// per-item readiness, destination discipline. Execute is structurally
+/// authorization-unavailable: batch signing is consequential and no
+/// interactive approval chain can be verified through this channel.
+fn call_batch_tool(name: &str, params: &Map<String, Value>, id: &Value) -> Value {
+    if name == "batch_execute" {
+        let payload = json!({
+            "error": "authorization-unavailable",
+            "detail": "Batch execution signs files and requires interactively-originated approval; an MCP host cannot mint it. The CLI is the supported path.",
+            "executed": false
+        });
+        return success_response(
+            id,
+            json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+            false,
+        );
+    }
+    let Some(arguments) = params.get("arguments").and_then(Value::as_object) else {
+        return invalid_params(id, "missing-arguments");
+    };
+    if arguments.keys().any(|k| k.as_str() != "path") {
+        return invalid_params(id, "unexpected-argument");
+    }
+    let path = match arguments.get("path") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 1024 => value.clone(),
+        _ => return invalid_params(id, "missing-or-invalid-path"),
+    };
+    if !scope_permits(std::path::Path::new(&path)) {
+        return invalid_params(id, "path-out-of-scope");
+    }
+    let text = match std::fs::read_to_string(std::path::Path::new(&path)) {
+        Ok(text) if text.len() <= crate::batch_preview::MAX_BATCH_MANIFEST_BYTES => text,
+        Ok(_) => return invalid_params(id, "input-too-large"),
+        Err(_) => return fail_batch(id, "input-unreadable"),
+    };
+    match crate::batch_preview::preview_manifest(&text) {
+        Ok(preview) => {
+            let payload = json!({
+                "batch_id": preview.batch_id,
+                "item_count": preview.item_count,
+                "items": preview.items,
+                "manifest_sha256": preview.manifest_sha256,
+                "execution_authorization": preview.execution_authorization,
+                "validation": preview.validation,
+                "network_access": preview.network_access,
+                "token_access": preview.token_access,
+                "persistent_write": preview.persistent_write,
+                "preview_is_not_authorization": true
+            });
+            success_response(
+                id,
+                json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": false}),
+                false,
+            )
+        }
+        Err(error) => fail_batch(id, batch_error_reason(&error)),
+    }
+}
+
+fn fail_batch(id: &Value, reason: &str) -> Value {
+    let payload = json!({"error": reason});
+    success_response(
+        id,
+        json!({"content": [{"type": "text", "text": payload.to_string()}], "isError": true}),
+        false,
+    )
+}
+
+fn batch_error_reason(error: &crate::batch_preview::BatchPreviewError) -> &'static str {
+    use crate::batch_preview::BatchPreviewError::*;
+    match error {
+        Invalid(reason) => reason,
+        Blocked(reason) => reason,
+        Hash(_) => "input-hash-failed",
+        Path(_) => "path-boundary-violation",
     }
 }
