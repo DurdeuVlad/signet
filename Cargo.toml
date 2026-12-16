@@ -17,3 +17,4 @@ sha1 = "0.10.6"
 windows = { version = "=0.101.0", features = ["Data_Pdf", "Storage", "Storage_Streams", "Foundation", "Foundation_Collections"] }
 roxmltree = "=0.21.2"
 quick-xml = { version = "0.38.1", features = ["serialize"] }
+cryptoki = "=0.12.1"

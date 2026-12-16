@@ -45,6 +45,7 @@ pub mod pdf_sign;
 pub mod pdf_signvisible;
 pub mod pdf_signwrite;
 pub mod pdf_verify;
+pub mod pkcs11_discovery;
 pub mod plan;
 pub mod provider_diag;
 pub mod publish;
