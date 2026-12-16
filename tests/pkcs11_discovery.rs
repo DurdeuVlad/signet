@@ -8,9 +8,18 @@
 
 use signet::pkcs11_discovery::{DiscoveryError, MODULE_OVERRIDE_ENV, resolve_module_path};
 
-/// Guard restoring the environment after each test — parallel tests must
-/// not observe each other's override.
-struct EnvGuard;
+/// Guard serializing environment mutation: parallel tests in this
+/// process share the variable, so every test holds the lock for its
+/// whole lifetime and the guard restores absence on drop.
+struct EnvGuard {
+    _held: std::sync::MutexGuard<'static, ()>,
+}
+fn env_lock() -> EnvGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    EnvGuard {
+        _held: LOCK.lock().expect("env lock poisoned"),
+    }
+}
 impl Drop for EnvGuard {
     fn drop(&mut self) {
         unsafe {
@@ -24,7 +33,7 @@ impl Drop for EnvGuard {
 /// in-process, so a path is never accepted implicitly.
 #[test]
 fn relative_override_is_rejected_as_untrusted() {
-    let _guard = EnvGuard;
+    let _guard = env_lock();
     unsafe {
         std::env::set_var(MODULE_OVERRIDE_ENV, "relative/path.dll");
     }
@@ -39,7 +48,7 @@ fn relative_override_is_rejected_as_untrusted() {
 /// exactly dlls, nothing else.
 #[test]
 fn non_dll_override_is_rejected_as_untrusted() {
-    let _guard = EnvGuard;
+    let _guard = env_lock();
     unsafe {
         std::env::set_var(MODULE_OVERRIDE_ENV, r"C:\Windows\System32\notepad.exe");
     }
@@ -54,7 +63,7 @@ fn non_dll_override_is_rejected_as_untrusted() {
 /// requires the module to exist, never a guess.
 #[test]
 fn nonexistent_override_is_rejected_as_untrusted() {
-    let _guard = EnvGuard;
+    let _guard = env_lock();
     unsafe {
         std::env::set_var(MODULE_OVERRIDE_ENV, r"C:\definitely\nonexistent\module.dll");
     }
@@ -70,7 +79,7 @@ fn nonexistent_override_is_rejected_as_untrusted() {
 /// guessing happened.
 #[test]
 fn resolution_without_override_never_guesses() {
-    let _guard = EnvGuard;
+    let _guard = env_lock();
     match resolve_module_path() {
         Ok(path) => {
             assert!(path.is_absolute(), "well-known path absolute");
