@@ -46,11 +46,6 @@ pub struct MigrationProbeReport {
 /// when they mutate, None on platform failure. The entry is always
 /// deleted — even on failure paths.
 fn roundtrip(blob: &[u8], tag: &str) -> Option<bool> {
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::Security::Credentials::{
-        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredReadW,
-        CredWriteW,
-    };
     let target_name = format!(
         "signet-migration-probe-{}-{}-{tag}",
         std::process::id(),
@@ -59,52 +54,11 @@ fn roundtrip(blob: &[u8], tag: &str) -> Option<bool> {
             .ok()?
             .as_nanos()
     );
-    let mut wide: Vec<u16> = target_name
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let credential = CREDENTIALW {
-        Flags: 0,
-        Type: CRED_TYPE_GENERIC,
-        TargetName: wide.as_mut_ptr(),
-        Comment: std::ptr::null_mut(),
-        LastWritten: unsafe { std::mem::zeroed() },
-        CredentialBlobSize: blob.len() as u32,
-        CredentialBlob: blob.as_ptr() as *mut u8,
-        Persist: CRED_PERSIST_LOCAL_MACHINE,
-        AttributeCount: 0,
-        Attributes: std::ptr::null_mut(),
-        TargetAlias: std::ptr::null_mut(),
-        UserName: std::ptr::null_mut(),
-    };
-    let written = unsafe { CredWriteW(&credential, 0) };
-    if written == 0 {
-        return None;
-    }
-    // Read back — only the entry we just wrote, by exact unique name.
-    let mut read_ptr: *mut CREDENTIALW = std::ptr::null_mut();
-    let read = unsafe { CredReadW(wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut read_ptr) };
-    let result = if read == 0 {
-        unsafe { GetLastError() };
-        None
-    } else {
-        let recovered = unsafe {
-            let cred = &*read_ptr;
-            std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
-                .to_vec()
-        };
-        unsafe {
-            windows_sys::Win32::Security::Credentials::CredFree(read_ptr as *const _);
-        }
-        Some(recovered == blob)
-    };
-    // Cleanup is unconditional.
-    let deleted = unsafe { CredDeleteW(wide.as_ptr(), CRED_TYPE_GENERIC, 0) };
-    if deleted == 0 {
-        // Cleanup failure is platform-troubling but the round-trip
-        // answer is already determined; report through the return.
-    }
-    result
+    let wide_target = write_credential(&target_name, None, blob)?;
+    let hit = read_credential(&wide_target);
+    // Cleanup is unconditional — even when the read failed.
+    delete_credential(&wide_target);
+    hit.map(|recovered| recovered.blob == blob)
 }
 
 /// Run the full migration compatibility probe. Synthetic entries only —
@@ -260,7 +214,7 @@ pub fn probe_keyring_target_semantics() -> Result<KeyringSemanticsReport, ProbeE
     let service_b = format!("{tag}-svc-b");
     let username = "synthetic-probe-user";
     let compound_b = format!("{username}@{service_b}");
-    let blob_utf16: Vec<u8> = "synthetic-pin-shape"
+    let blob_utf16: Vec<u8> = "synthetic-credential-shape"
         .encode_utf16()
         .flat_map(|u| u.to_le_bytes())
         .collect();
