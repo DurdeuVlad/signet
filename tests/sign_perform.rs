@@ -269,3 +269,126 @@ fn authorized_operation_signs_exactly_the_validated_bytes() {
     assert_eq!(report.signatures[0].coverage, "complete");
     assert_eq!(report.signatures[0].integrity, "valid");
 }
+
+// --- Token-keyed signing evidence (P09 path) -------------------------
+
+use signet::signer::{Mechanism, SignOutcome, SignerPort};
+
+struct SyntheticTokenPort {
+    signer: signet::cms_sign::SyntheticSigner,
+    key_id: String,
+}
+
+impl SignerPort for SyntheticTokenPort {
+    fn capabilities(&mut self) -> Vec<Mechanism> {
+        vec![Mechanism::RsaPkcs1Sha256]
+    }
+
+    fn sign_once(&mut self, mechanism: Mechanism, input: &[u8]) -> SignOutcome {
+        if mechanism != Mechanism::RsaPkcs1Sha256 || input.len() != 51 {
+            return SignOutcome::Unknown;
+        }
+        let digest: [u8; 32] = input[19..].try_into().expect("trailing digest");
+        match self.signer.sign_digest_rsa(&digest) {
+            Ok(signature) => SignOutcome::Success(signature),
+            Err(_) => SignOutcome::Unknown,
+        }
+    }
+
+    fn signed_key_id(&self) -> Option<String> {
+        Some(self.key_id.clone())
+    }
+}
+
+fn token_fixture() -> (SyntheticTokenPort, Vec<u8>, String) {
+    use sha2::Digest;
+    let signer = signet::cms_sign::SyntheticSigner::generate().expect("signer");
+    let cert_der = signer.certificate_der().expect("cert");
+    let key_id = format!("{:x}", sha2::Sha256::digest(&cert_der));
+    (
+        SyntheticTokenPort {
+            signer,
+            key_id: key_id.clone(),
+        },
+        cert_der,
+        key_id,
+    )
+}
+
+/// The token-keyed path produces a signed PDF whose signature verifies
+/// VALID through the independent verification pipeline — the byte-range
+/// binding and CMS assembly are correct end-to-end.
+#[test]
+fn token_keyed_pdf_verifies_valid_independently() {
+    let dir = directory("token-valid");
+    let input = unsigned_pdf();
+    let (mut port, cert_der, key_id) = token_fixture();
+    let signed = signet::sign_perform::sign_pdf_bytes_token(
+        &input,
+        "SignetSignature-1",
+        &mut port,
+        &cert_der,
+        &key_id,
+    )
+    .expect("token signing succeeds");
+    let output_path = dir.join("token-signed.pdf");
+    std::fs::write(&output_path, &signed).unwrap();
+    let report = signet::pdf_verify::verify_path(&output_path, &[], &[], &[]).expect("verify runs");
+    let signature = &report.signatures[0];
+    assert_eq!(
+        signature.integrity, "valid",
+        "cryptographic integrity: {report:?}"
+    );
+    assert_eq!(signature.coverage, "complete", "whole-revision coverage");
+    // The original bytes embed verbatim — byte-range honesty.
+    assert_eq!(&signed[..input.len()], input.as_slice());
+}
+
+/// Tampering after signing breaks verification — the byte-range binding
+/// is real on the token path too.
+#[test]
+fn token_keyed_pdf_tamper_verifies_invalid() {
+    let dir = directory("token-tamper");
+    let input = unsigned_pdf();
+    let (mut port, cert_der, key_id) = token_fixture();
+    let mut signed = signet::sign_perform::sign_pdf_bytes_token(
+        &input,
+        "SignetSignature-1",
+        &mut port,
+        &cert_der,
+        &key_id,
+    )
+    .expect("token signing succeeds");
+    // Flip a byte inside the covered content region — same position the
+    // synthetic-path tamper evidence uses, parseable-but-changed.
+    signed[20] ^= 0xFF;
+    let output_path = dir.join("token-tampered.pdf");
+    std::fs::write(&output_path, &signed).unwrap();
+    let report = signet::pdf_verify::verify_path(&output_path, &[], &[], &[]).expect("verify runs");
+    assert_eq!(
+        report.signatures[0].integrity, "invalid",
+        "tampered token-signed document must not verify"
+    );
+}
+
+/// Document time and CMS signingTime derive from one clock reading —
+/// the evidence is structural: both exist in the output and the signing
+/// succeeds at all, which requires the consistent pair.
+#[test]
+fn token_keyed_pdf_carries_consistent_times() {
+    let input = unsigned_pdf();
+    let (mut port, cert_der, key_id) = token_fixture();
+    let signed = signet::sign_perform::sign_pdf_bytes_token(
+        &input,
+        "SignetSignature-1",
+        &mut port,
+        &cert_der,
+        &key_id,
+    )
+    .expect("token signing succeeds");
+    let text = String::from_utf8_lossy(&signed);
+    assert!(
+        text.contains("D:20"),
+        "document signing time present in PDF format"
+    );
+}

@@ -92,6 +92,54 @@ pub fn sign_pdf_bytes(
     Ok(prepared.bytes)
 }
 
+/// Token-keyed in-memory signing core: identical byte-range discipline
+/// to the synthetic path — the ranges signed are exactly what the
+/// dictionary declares — but the CMS signature comes from the signing
+/// port through the engine's exact input-form discipline. The document
+/// signing time and the CMS signingTime derive from one clock reading
+/// so they can never disagree. Nothing about publishing changes: this
+/// produces bytes only.
+pub fn sign_pdf_bytes_token(
+    input_bytes: &[u8],
+    field_name: &str,
+    port: &mut impl crate::signer::SignerPort,
+    cert_der: &[u8],
+    expected_key_id: &str,
+) -> Result<Vec<u8>, SignBytesError> {
+    let signing_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let signing_time = {
+        let (year, month, day, hour, minute, second) = civil_from_unix(signing_epoch);
+        format!("D:{year:04}{month:02}{day:02}{hour:02}{minute:02}{second:02}Z")
+    };
+    let mut prepared = match prepare_revision(input_bytes, field_name, &signing_time) {
+        Ok(prepared) => prepared,
+        Err(WriteError::Unsupported | WriteError::InvalidFieldName) => {
+            return Err(SignBytesError::UnsupportedInput);
+        }
+        Err(WriteError::RandomUnavailable) => return Err(SignBytesError::SigningFailed),
+    };
+    let [a, b, c, d] = prepared.byte_range;
+    let first = &prepared.bytes[a as usize..(a + b) as usize];
+    let second = &prepared.bytes[c as usize..(c + d) as usize];
+    let cms = match crate::cms_token::sign_detached_token(
+        port,
+        &[first, second],
+        cert_der,
+        signing_epoch,
+        expected_key_id,
+    ) {
+        Ok(cms) => cms,
+        Err(_) => return Err(SignBytesError::SigningFailed),
+    };
+    if embed_cms(&mut prepared, &cms).is_err() {
+        return Err(SignBytesError::SigningFailed);
+    }
+    Ok(prepared.bytes)
+}
+
 /// Current UTC time in PDF date format `D:YYYYMMDDHHmmSSZ`. Charset is
 /// exactly what the writer's validation accepts.
 fn pdf_time_now() -> String {

@@ -1,0 +1,4 @@
+
+thread 'main' (58488) panicked at examples\probe_pdf_sign.rs:71:76:
+verify runs: Open(BoundaryError { class: Invalid, reason: "absolute-drive-path-required" })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
