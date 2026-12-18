@@ -77,8 +77,8 @@ impl Pkcs11SignerPort {
         certificate_sha256: &str,
         pin: Option<&str>,
     ) -> Result<Self, PortError> {
-        let context = cryptoki::context::Pkcs11::new(module_path)
-            .map_err(|_| PortError::ModuleLoadFailed)?;
+        let context =
+            cryptoki::context::Pkcs11::new(module_path).map_err(|_| PortError::ModuleLoadFailed)?;
         context
             .initialize(cryptoki::context::CInitializeArgs::new(
                 cryptoki::context::CInitializeFlags::OS_LOCKING_OK,
