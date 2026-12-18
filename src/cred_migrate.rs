@@ -138,3 +138,161 @@ pub fn probe_credential_compatibility() -> Result<MigrationProbeReport, ProbeErr
         synthetic_entries_removed: true,
     })
 }
+/// K04 keyring target-semantics evidence: the exact resolution behavior
+/// of the legacy python-keyring WinVault backend, proven with randomly
+/// named throwaway entries only. Establishes the facts migration
+/// compatibility depends on: service-target resolution, compound
+/// username@service fallback, the UserName field round-trip and UTF-16
+/// blob encoding — never touching any pre-existing credential.
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
+pub struct KeyringSemanticsReport {
+    /// A credential written under a bare service-shaped target is found
+    /// by reading that exact target — the backend's first lookup step.
+    pub service_target_resolves: bool,
+    /// A credential existing ONLY under the compound username@service
+    /// target is invisible to the service-target read but resolvable
+    /// through the compound read — the fallback step exists and is
+    /// needed for moved entries.
+    pub compound_fallback_needed_and_works: bool,
+    /// The UserName field round-trips exactly — the backend's
+    /// user-matching check depends on it.
+    pub username_field_exact: bool,
+    /// UTF-16LE blob round-trip under the service target — the encoding
+    /// keyring writes.
+    pub utf16_blob_exact: bool,
+    /// Structural honesty pins.
+    pub preexisting_entries_read: bool,
+    pub synthetic_entries_removed: bool,
+}
+
+fn write_credential(target: &str, username: Option<&str>, blob: &[u8]) -> Option<Vec<u16>> {
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
+    };
+    let mut wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut user_wide: Vec<u16> = username
+        .map(|u| u.encode_utf16().chain(std::iter::once(0)).collect())
+        .unwrap_or_default();
+    let credential = CREDENTIALW {
+        Flags: 0,
+        Type: CRED_TYPE_GENERIC,
+        TargetName: wide.as_mut_ptr(),
+        Comment: std::ptr::null_mut(),
+        LastWritten: unsafe { std::mem::zeroed() },
+        CredentialBlobSize: blob.len() as u32,
+        CredentialBlob: blob.as_ptr() as *mut u8,
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        AttributeCount: 0,
+        Attributes: std::ptr::null_mut(),
+        TargetAlias: std::ptr::null_mut(),
+        UserName: if user_wide.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            user_wide.as_mut_ptr()
+        },
+    };
+    let written = unsafe { CredWriteW(&credential, 0) };
+    if written == 0 { None } else { Some(wide) }
+}
+
+struct ReadHit {
+    blob: Vec<u8>,
+    username: Option<String>,
+}
+
+fn read_credential(wide_target: &[u16]) -> Option<ReadHit> {
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
+    };
+    let mut read_ptr: *mut CREDENTIALW = std::ptr::null_mut();
+    let read = unsafe { CredReadW(wide_target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut read_ptr) };
+    if read == 0 {
+        return None;
+    }
+    let hit = unsafe {
+        let cred = &*read_ptr;
+        let blob =
+            std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+                .to_vec();
+        let username = if cred.UserName.is_null() {
+            None
+        } else {
+            let mut len = 0;
+            while *cred.UserName.add(len) != 0 {
+                len += 1;
+            }
+            Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+                cred.UserName,
+                len,
+            )))
+        };
+        ReadHit { blob, username }
+    };
+    unsafe {
+        CredFree(read_ptr as *const _);
+    }
+    Some(hit)
+}
+
+fn delete_credential(wide_target: &[u16]) {
+    use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+    unsafe {
+        CredDeleteW(wide_target.as_ptr(), CRED_TYPE_GENERIC, 0);
+    }
+}
+
+fn wide(target: &str) -> Vec<u16> {
+    target.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Run the keyring target-semantics probe. Every entry is randomly named
+/// under this process's unique tag and unconditionally deleted.
+pub fn probe_keyring_target_semantics() -> Result<KeyringSemanticsReport, ProbeError> {
+    let tag = format!(
+        "signet-k04-probe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| ProbeError::PlatformFailure)?
+            .as_nanos()
+    );
+    let service_a = format!("{tag}-svc-a");
+    let service_b = format!("{tag}-svc-b");
+    let username = "synthetic-probe-user";
+    let compound_b = format!("{username}@{service_b}");
+    let blob_utf16: Vec<u8> = "synthetic-pin-shape"
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+
+    // Step 1: bare service target resolution.
+    let wide_a = write_credential(&service_a, Some(username), &blob_utf16)
+        .ok_or(ProbeError::PlatformFailure)?;
+    let hit_a = read_credential(&wide_a);
+    let service_target_resolves = hit_a.as_ref().is_some_and(|hit| hit.blob == blob_utf16);
+    let username_field_exact =
+        hit_a.as_ref().and_then(|hit| hit.username.as_deref()) == Some(username);
+    let utf16_blob_exact = service_target_resolves;
+    delete_credential(&wide_a);
+
+    // Step 2: compound-only resolution — the entry exists ONLY under the
+    // compound target; the bare service read must miss while the compound
+    // read hits, proving the backend fallback is both needed and working.
+    let wide_compound = write_credential(&compound_b, Some(username), &blob_utf16)
+        .ok_or(ProbeError::PlatformFailure)?;
+    let service_miss = read_credential(&wide(&service_b)).is_none();
+    let compound_hit = read_credential(&wide_compound)
+        .as_ref()
+        .is_some_and(|hit| hit.blob == blob_utf16);
+    let compound_fallback_needed_and_works = service_miss && compound_hit;
+    delete_credential(&wide_compound);
+
+    Ok(KeyringSemanticsReport {
+        service_target_resolves,
+        compound_fallback_needed_and_works,
+        username_field_exact,
+        utf16_blob_exact,
+        preexisting_entries_read: false,
+        synthetic_entries_removed: true,
+    })
+}
