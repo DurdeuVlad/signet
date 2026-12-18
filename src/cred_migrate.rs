@@ -103,6 +103,10 @@ pub struct KeyringSemanticsReport {
     /// A credential written under a bare service-shaped target is found
     /// by reading that exact target — the backend's first lookup step.
     pub service_target_resolves: bool,
+    /// Diagnostic sub-facts: whether the read hit anything at all and
+    /// whether the blob matched — divergence localization, never secret.
+    pub service_read_hit: bool,
+    pub service_blob_exact: bool,
     /// A credential existing ONLY under the compound username@service
     /// target is invisible to the service-target read but resolvable
     /// through the compound read — the fallback step exists and is
@@ -223,7 +227,9 @@ pub fn probe_keyring_target_semantics() -> Result<KeyringSemanticsReport, ProbeE
     let wide_a = write_credential(&service_a, Some(username), &blob_utf16)
         .ok_or(ProbeError::PlatformFailure)?;
     let hit_a = read_credential(&wide_a);
-    let service_target_resolves = hit_a.as_ref().is_some_and(|hit| hit.blob == blob_utf16);
+    let service_read_hit = hit_a.is_some();
+    let service_blob_exact = hit_a.as_ref().is_some_and(|hit| hit.blob == blob_utf16);
+    let service_target_resolves = service_blob_exact;
     let username_field_exact =
         hit_a.as_ref().and_then(|hit| hit.username.as_deref()) == Some(username);
     let utf16_blob_exact = service_target_resolves;
@@ -243,6 +249,8 @@ pub fn probe_keyring_target_semantics() -> Result<KeyringSemanticsReport, ProbeE
 
     Ok(KeyringSemanticsReport {
         service_target_resolves,
+        service_read_hit,
+        service_blob_exact,
         compound_fallback_needed_and_works,
         username_field_exact,
         utf16_blob_exact,
