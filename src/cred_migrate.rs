@@ -107,6 +107,13 @@ pub struct KeyringSemanticsReport {
     /// whether the blob matched — divergence localization, never secret.
     pub service_read_hit: bool,
     pub service_blob_exact: bool,
+    /// Write-durability evidence: zero means the first read after the
+    /// write resolved; a positive count is the number of 25ms
+    /// confirmation retries needed. The store is eventually consistent
+    /// within milliseconds on some Windows configurations — keyring
+    /// itself always reads long after writing, so the semantic
+    /// conclusion is unaffected, but the fact is reported honestly.
+    pub confirmation_retries_needed: u32,
     /// A credential existing ONLY under the compound username@service
     /// target is invisible to the service-target read but resolvable
     /// through the compound read — the fallback step exists and is
@@ -226,7 +233,16 @@ pub fn probe_keyring_target_semantics() -> Result<KeyringSemanticsReport, ProbeE
     // Step 1: bare service target resolution.
     let wide_a = write_credential(&service_a, Some(username), &blob_utf16)
         .ok_or(ProbeError::PlatformFailure)?;
-    let hit_a = read_credential(&wide_a);
+    // Bounded confirmation: read immediately, then retry at 25ms
+    /// intervals up to 40 times (one second total) — measuring whether
+    /// the store is immediately or eventually consistent HERE.
+    let mut confirmation_retries_needed = 0u32;
+    let mut hit_a = read_credential(&wide_a);
+    while hit_a.is_none() && confirmation_retries_needed < 40 {
+        confirmation_retries_needed += 1;
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        hit_a = read_credential(&wide_a);
+    }
     let service_read_hit = hit_a.is_some();
     let service_blob_exact = hit_a.as_ref().is_some_and(|hit| hit.blob == blob_utf16);
     let service_target_resolves = service_blob_exact;
@@ -251,6 +267,7 @@ pub fn probe_keyring_target_semantics() -> Result<KeyringSemanticsReport, ProbeE
         service_target_resolves,
         service_read_hit,
         service_blob_exact,
+        confirmation_retries_needed,
         compound_fallback_needed_and_works,
         username_field_exact,
         utf16_blob_exact,
