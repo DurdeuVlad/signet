@@ -487,6 +487,15 @@ impl SyntheticSigner {
     pub fn sign_rsa_sha256(&self, data: &[u8]) -> Result<Vec<u8>, CmsError> {
         use sha2::Digest as _;
         let digest = sha2::Sha256::digest(data);
+        self.sign_digest_rsa(&digest.into())
+    }
+
+    /// Raw RSASSA-PKCS1-v1_5 over an externally computed SHA-256 digest:
+    /// the primitive CMS/PDF envelope construction requires, where the
+    /// caller owns exactly what is hashed and nothing may be hashed
+    /// twice. Big-endian output, byte-range proof only.
+    pub fn sign_digest_rsa(&self, digest_bytes: &[u8; 32]) -> Result<Vec<u8>, CmsError> {
+        let digest = *digest_bytes;
         let mut hash = 0usize;
         let created =
             unsafe { CryptCreateHash(self._provider.handle, CALG_SHA_256, 0, 0, &mut hash) };

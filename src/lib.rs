@@ -13,6 +13,7 @@ pub mod cms_extract;
 pub mod cms_inspect;
 pub mod cms_preview;
 pub mod cms_sign;
+pub mod cms_token;
 pub mod cms_verify;
 pub mod cred_migrate;
 pub mod diag_report;
